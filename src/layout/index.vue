@@ -1,7 +1,7 @@
 <template>
-  <div class="layout-container">
+  <div class="h-full w-full flex">
     <the-aside />
-    <div class="right-layout">
+    <div class="flex-1 w-0">
       <router-main />
     </div>
   </div>
@@ -11,15 +11,3 @@
 import TheAside from './components/the-aside.vue';
 import RouterMain from '../components/RouterMain.vue';
 </script>
-
-<style lang="scss" scoped>
-.layout-container {
-  height: 100%;
-  width: 100%;
-  display: flex;
-  .right-layout {
-    flex: 1;
-    width: 0;
-  }
-}
-</style>

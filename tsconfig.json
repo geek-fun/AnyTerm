@@ -22,7 +22,12 @@
     "esModuleInterop": true,
 
     /* TS 6 no longer auto-includes all @types packages */
-    "types": ["jest"]
+    "types": ["jest"],
+
+    /* Path aliases */
+    "paths": {
+      "@/*": ["./src/*"]
+    }
   },
   "include": [
     "src/**/*.ts",

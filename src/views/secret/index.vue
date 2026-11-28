@@ -16,5 +16,3 @@ const toolBarEmit = () => {
   addKeyDialogRef.value.showMedal();
 };
 </script>
-
-<style lang="scss" scoped></style>

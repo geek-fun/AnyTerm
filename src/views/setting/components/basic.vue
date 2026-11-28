@@ -1,81 +1,67 @@
 <template>
-  <div class="basic-setting">
-    <n-grid cols="4" item-responsive responsive="screen" x-gap="10" y-gap="10">
-      <n-gi span="4">
-        <div class="title">{{ $t('setting.theme') }}</div>
-        <div class="content">
+  <div class="flex flex-col gap-8 max-w-xl">
+    <div>
+      <div class="font-semibold mb-3">{{ $t('setting.theme') }}</div>
+      <div class="flex flex-wrap gap-3">
+        <div
+          v-for="item in themeTypeList"
+          :key="item.type"
+          class="w-32 cursor-pointer flex flex-col relative"
+          @click="setThemeType(item.type)"
+        >
           <div
-            v-for="item in themeTypeList"
-            :key="item.type"
-            class="content-item"
-            :class="{
-              active: activeType === item.type,
-            }"
-            @click="setThemeType(item.type)"
+            class="flex-center h-24 rounded-md border transition-shadow overflow-hidden"
+            :class="activeType === item.type ? 'ring-2 ring-primary shadow-sm' : ''"
           >
-            <div class="img-box">
-              <img :src="item.img" :alt="item.name" />
-            </div>
-            <div class="item-desc">{{ $t(`setting.${item.name}`) }}</div>
-            <div class="item-checked">
-              <n-icon :size="18" color="#fff">
-                <v-icon name="bi-check-lg" />
-              </n-icon>
-            </div>
+            <component :is="item.icon" class="size-8 text-muted-foreground" />
+          </div>
+          <div
+            class="h-8 leading-8 text-center text-sm"
+            :class="activeType === item.type ? 'font-semibold' : ''"
+          >
+            {{ $t(`setting.${item.name}`) }}
+            <span
+              v-if="activeType === item.type"
+              class="absolute top-1.5 right-1.5 flex-center size-5 rounded-full bg-primary"
+            >
+              <Check class="size-3.5 text-primary-foreground" />
+            </span>
           </div>
         </div>
-      </n-gi>
-      <n-gi span="4">
-        <div class="title">{{ $t('setting.language') }}</div>
-        <div class="content">
-          <n-radio-group v-model:value="langType" name="radiogroup" @update:value="langTypeChange">
-            <n-radio v-for="langItem in langTypeList" :key="langItem.type" :value="langItem.type">
-              {{ langItem.name === 'auto' ? $t('setting.auto') : langItem.name }}
-            </n-radio>
-          </n-radio-group>
-        </div>
-      </n-gi>
-    </n-grid>
+      </div>
+    </div>
+    <div>
+      <div class="font-semibold mb-3">{{ $t('setting.language') }}</div>
+      <RadioGroup v-model="langType" class="flex gap-6" @update:model-value="langTypeChange">
+        <Label
+          v-for="langItem in langTypeList"
+          :key="langItem.type"
+          class="flex items-center gap-2 font-normal cursor-pointer"
+        >
+          <RadioGroupItem :value="langItem.type" />
+          {{ langItem.name === 'auto' ? $t('setting.auto') : langItem.name }}
+        </Label>
+      </RadioGroup>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import lightImg from '../../../assets/img/theme-light.png';
-import darkImg from '../../../assets/img/theme-dark.png';
-import autoImg from '../../../assets/img/theme-auto.png';
+import { Monitor, Moon, Sun, Check } from 'lucide-vue-next';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Label } from '@/components/ui/label';
 import { useAppStore } from '../../../store';
 import { lang } from '../../../lang';
 
 const themeTypeList = [
-  {
-    type: 0,
-    img: autoImg,
-    name: 'auto',
-  },
-  {
-    type: 1,
-    img: darkImg,
-    name: 'dark',
-  },
-  {
-    type: 2,
-    img: lightImg,
-    name: 'light',
-  },
+  { type: 0, icon: Monitor, name: 'auto' },
+  { type: 1, icon: Moon, name: 'dark' },
+  { type: 2, icon: Sun, name: 'light' },
 ];
 const langTypeList = [
-  {
-    type: 'auto',
-    name: 'auto',
-  },
-  {
-    type: 'zhCN',
-    name: '简体中文',
-  },
-  {
-    type: 'enUS',
-    name: 'English',
-  },
+  { type: 'auto', name: 'auto' },
+  { type: 'zhCN', name: '简体中文' },
+  { type: 'enUS', name: 'English' },
 ];
 
 const appStore = useAppStore();
@@ -88,79 +74,10 @@ const setThemeType = (type: number) => {
   appStore.setThemeType(type);
 };
 
-const langTypeChange = (value: string) => {
-  langType.value = value;
-  appStore.setLanguageType(value);
+const langTypeChange = (value: unknown) => {
+  const v = String(value);
+  langType.value = v;
+  appStore.setLanguageType(v);
   lang.global.locale.value = appStore.languageName;
 };
 </script>
-
-<style lang="scss" scoped>
-.basic-setting {
-  .title {
-    font-weight: bold;
-    margin-bottom: 5px;
-  }
-  .content {
-    display: flex;
-    flex-wrap: wrap;
-    .content-item {
-      width: 140px;
-      height: 120px;
-      margin: 10px;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      position: relative;
-      .img-box {
-        flex: 1;
-        height: 0;
-        border-radius: 5px;
-        overflow: hidden;
-        transition: 0.3s;
-        box-shadow: 0 0 8px transparent;
-        img {
-          height: 100%;
-          width: 100%;
-        }
-      }
-      .item-desc {
-        height: 32px;
-        line-height: 32px;
-        text-align: center;
-        transition: 0.3s;
-      }
-      .item-checked {
-        position: absolute;
-        top: 5px;
-        right: 5px;
-        opacity: 0;
-        transition: 0.3s;
-        height: 25px;
-        width: 25px;
-        border-radius: 50%;
-        overflow: hidden;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background-color: var(--theme-color);
-        box-shadow: 0 0 5px rgba(0, 0, 0, 0.5);
-      }
-      &.active {
-        .img-box {
-          box-shadow: 0 0 8px #2478ec;
-        }
-        .item-desc {
-          font-weight: bold;
-        }
-        .item-checked {
-          opacity: 1;
-        }
-      }
-    }
-    .n-radio {
-      margin: 10px;
-    }
-  }
-}
-</style>

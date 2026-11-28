@@ -1,64 +1,74 @@
 <template>
-  <div class="ssh-list-body">
-    <n-card
+  <div class="flex flex-wrap gap-4 p-4">
+    <Card
       v-for="connection in connections"
       :key="connection.id"
-      :title="connection.name"
-      hoverable
+      class="w-72 cursor-pointer hover:border-primary transition-colors"
     >
-      <template #header-extra>
-        <div class="operation" @click.stop="">
-          <n-dropdown
-            trigger="click"
-            :options="options"
-            @select="(args: number) => handleSelect(args, connection)"
-          >
-            <n-icon size="20">
-              <v-icon name="md-morehoriz" />
-            </n-icon>
-          </n-dropdown>
+      <CardHeader class="pb-2">
+        <div class="flex items-center justify-between">
+          <CardTitle class="text-base">{{ connection.name }}</CardTitle>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon-sm">
+                <MoreHorizontal class="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem @click="establishConnect(connection)">
+                {{ $t('ssh.operations.connect') }}
+              </DropdownMenuItem>
+              <DropdownMenuItem @click="editConnect(connection)">
+                {{ $t('ssh.operations.edit') }}
+              </DropdownMenuItem>
+              <DropdownMenuItem class="text-destructive-text" @click="removeConnect(connection)">
+                {{ $t('ssh.operations.remove') }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-      </template>
-    </n-card>
+      </CardHeader>
+    </Card>
+    <DestructiveConfirmDialog
+      :open="confirmOpen"
+      :title="$t('dialogOps.warning')"
+      :message="$t('dialogOps.removeNotice')"
+      :confirm-label="$t('dialogOps.confirm')"
+      @update:open="confirmOpen = $event"
+      @confirm="handleConfirmRemove"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { storeToRefs } from 'pinia';
-import { useLang } from '../../../lang';
+import { MoreHorizontal } from 'lucide-vue-next';
+import { toast } from 'vue-sonner';
+import { Button } from '@/components/ui/button';
+import { Card, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import { Connection, useConnectionStore } from '../../../store';
+import { useLang } from '../../../lang';
 
 const emits = defineEmits(['edit-connect', 'establish-connect']);
 
-const dialog = useDialog();
-const message = useMessage();
-const lang = useLang();
+const { t } = useLang();
 
-const options = reactive([
-  { key: 1, label: lang.t('ssh.operations.connect') },
-  { key: 2, label: lang.t('ssh.operations.edit') },
-  { key: 3, label: lang.t('ssh.operations.remove') },
-]);
 const connectionStore = useConnectionStore();
 const { fetchConnections, removeConnection } = connectionStore;
 const { connections } = storeToRefs(connectionStore);
 fetchConnections();
 
-const handleSelect = (key: number, connection: Connection) => {
-  switch (key) {
-    case 1:
-      establishConnect(connection);
-      break;
-    case 2:
-      editConnect(connection);
-      break;
-    case 3:
-      removeConnect(connection);
-      break;
-  }
-};
+const confirmOpen = ref(false);
+let pendingRemove: Connection | null = null;
 
-const establishConnect = async (connection: Connection) => {
+const establishConnect = (connection: Connection) => {
   emits('establish-connect', connection);
 };
 
@@ -67,31 +77,14 @@ const editConnect = (connection: Connection) => {
   emits('edit-connect', connection);
 };
 const removeConnect = (connection: Connection) => {
-  dialog.warning({
-    title: lang.t('dialogOps.warning'),
-    content: lang.t('dialogOps.removeNotice'),
-    positiveText: lang.t('dialogOps.confirm'),
-    negativeText: lang.t('dialogOps.cancel'),
-    onPositiveClick: () => {
-      removeConnection(connection);
-      message.success(lang.t('dialogOps.removeSuccess'));
-    },
-  });
+  pendingRemove = connection;
+  confirmOpen.value = true;
+};
+const handleConfirmRemove = () => {
+  if (!pendingRemove) return;
+  removeConnection(pendingRemove);
+  toast.success(t('dialogOps.removeSuccess'));
+  confirmOpen.value = false;
+  pendingRemove = null;
 };
 </script>
-
-<style lang="scss" scoped>
-.ssh-list-body {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 16px;
-}
-.n-card {
-  max-width: 300px;
-}
-
-.ssh-list-body .n-card:hover {
-  cursor: pointer;
-}
-</style>

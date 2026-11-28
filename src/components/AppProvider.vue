@@ -1,65 +1,38 @@
 <template>
-  <n-config-provider
-    :theme="getTheme"
-    :locale="locale"
-    :date-locale="dateLocale"
-    :theme-overrides="naiveThemeOverrides"
-  >
-    <n-loading-bar-provider>
-      <n-dialog-provider>
-        <n-notification-provider>
-          <n-message-provider>
-            <slot></slot>
-            <NaiveProviderContent />
-          </n-message-provider>
-        </n-notification-provider>
-      </n-dialog-provider>
-    </n-loading-bar-provider>
-  </n-config-provider>
+  <TooltipProvider :delay-duration="400">
+    <slot></slot>
+    <Toaster :theme="toasterTheme" rich-colors position="top-center" />
+  </TooltipProvider>
 </template>
 
 <script lang="ts" setup>
-import { darkTheme, dateEnUS, dateZhCN, enUS, zhCN } from 'naive-ui';
+import { Toaster } from 'vue-sonner';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { useAppStore } from '../store';
-import { naiveThemeOverrides } from '../assets/theme/naive-theme-overrides';
 
 const appStore = useAppStore();
-// system theme type
+// system theme preference
 const themeMedia = window.matchMedia('(prefers-color-scheme: light)');
-let systemTheme = ref(themeMedia.matches);
+const systemTheme = ref(themeMedia.matches);
 themeMedia.addListener(e => {
   systemTheme.value = e.matches;
 });
 
+// restore the persisted choice (older versions stored the raw number)
 onMounted(() => {
-  let themeType: number = Number(localStorage.getItem('theme-type')) || 0;
+  const themeType: number = Number(localStorage.getItem('theme-type')) || 0;
   if (themeType !== appStore.themeType) {
     appStore.setThemeType(themeType);
   }
 });
 
-const getTheme = computed(() => {
-  let isDark = appStore.themeType === 0 ? !systemTheme.value : appStore.themeType === 1;
-  if (isDark) {
-    document.documentElement.setAttribute('theme', 'dark');
-    return darkTheme;
-  } else {
-    document.documentElement.setAttribute('theme', 'light');
-    return undefined;
-  }
+// resolve "auto" against the system preference, then reflect it on <html>
+const isDark = computed(() =>
+  appStore.themeType === 0 ? !systemTheme.value : appStore.themeType === 1,
+);
+watchEffect(() => {
+  document.documentElement.classList.toggle('dark', isDark.value);
 });
 
-const locale = computed(() => {
-  let langType = appStore.languageName;
-  return langType === 'zhCN' ? zhCN : enUS;
-});
-const dateLocale = computed(() => {
-  let langType = appStore.languageName;
-  return langType === 'zhCN' ? dateZhCN : dateEnUS;
-});
-const NaiveProviderContent = defineComponent({
-  render() {
-    return h('div');
-  },
-});
+const toasterTheme = computed(() => (isDark.value ? 'dark' : 'light'));
 </script>

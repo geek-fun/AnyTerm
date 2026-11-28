@@ -1,36 +1,25 @@
 <template>
-  <div class="left-aside">
-    <div class="main-nav">
+  <div class="w-[60px] box-border h-full flex flex-col border-r border-border">
+    <nav class="flex-1 h-0">
       <the-aside-icon
         v-for="item in mainNavList"
-        :key="item.path"
+        :key="item.id"
         :popover-content="$t(`aside.${item.name}`)"
       >
-        <div
-          class="icon-item"
-          :class="{
-            active: isActive(item),
-          }"
-          @click="navClick(item)"
-        >
-          <n-icon size="26"> <v-icon :name="item.icon" /> </n-icon>
+        <div class="icon-item" :class="{ active: isActive(item) }" @click="navClick(item)">
+          <GithubIcon v-if="item.id === 'github'" class="size-5" />
+          <component :is="item.icon" v-else class="size-5" />
         </div>
       </the-aside-icon>
-    </div>
-    <div class="samll-nav">
+    </nav>
+    <div>
       <the-aside-icon
-        v-for="item in samllNavList"
-        :key="item.path"
+        v-for="item in smallNavList"
+        :key="item.id"
         :popover-content="$t(`aside.${item.name}`)"
       >
-        <div
-          class="icon-item"
-          :class="{
-            active: isActive(item),
-          }"
-          @click="navClick(item)"
-        >
-          <n-icon size="26"> <v-icon :name="item.icon" /> </n-icon>
+        <div class="icon-item" :class="{ active: isActive(item) }" @click="navClick(item)">
+          <component :is="item.icon" class="size-5" />
         </div>
       </the-aside-icon>
     </div>
@@ -38,9 +27,11 @@
 </template>
 
 <script setup lang="ts">
+import { Terminal, Folder, KeyRound, History, CircleUser, Settings } from 'lucide-vue-next';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useAppStore } from '../../store';
 import theAsideIcon from './the-aside-icon.vue';
+import GithubIcon from '../../components/icons/GithubIcon.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -51,51 +42,51 @@ const mainNavList = ref([
     id: 'ssh',
     path: '/ssh',
     name: 'ssh',
-    icon: 'fa-terminal',
+    icon: Terminal,
     isLink: false,
   },
   {
     id: 'file',
     path: '/',
     name: 'file',
-    icon: 'co-folder',
+    icon: Folder,
     isLink: false,
   },
   {
     id: 'secret',
     path: '/secret',
     name: 'secret',
-    icon: 'gi-house-keys',
+    icon: KeyRound,
     isLink: false,
   },
   {
     id: 'history',
     path: '/history',
     name: 'history',
-    icon: 'co-history',
+    icon: History,
     isLink: false,
   },
   {
     id: 'github',
     path: '',
     name: 'github',
-    icon: 'bi-github',
+    icon: null,
     isLink: true,
   },
 ]);
 
-const samllNavList = ref([
+const smallNavList = ref([
   {
     path: '/',
     id: 'user',
-    icon: 'fa-regular-user-circle',
+    icon: CircleUser,
     name: 'user',
     isLink: false,
   },
   {
     path: '/setting',
     id: 'setting',
-    icon: 'co-settings',
+    icon: Settings,
     name: 'setting',
     isLink: false,
   },
@@ -104,7 +95,7 @@ const samllNavList = ref([
 interface RouteItem {
   path: string;
   id: string;
-  icon: string;
+  icon: unknown;
   name: string;
   isLink: boolean;
 }
@@ -127,52 +118,33 @@ const navClick = (item: RouteItem) => {
 };
 </script>
 
-<style lang="scss" scoped>
-.left-aside {
-  --aside-width: 60px;
-  width: var(--aside-width);
-  box-sizing: border-box;
+<style scoped>
+.icon-item {
+  height: 40px;
+  margin: 10px 0;
   display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--border-color);
-  .main-nav {
-    flex: 1;
-    height: 0;
-  }
-  .icon-item {
-    height: var(--aside-width);
-    height: 40px;
-    margin: 10px 0;
-    display: flex;
-    box-sizing: border-box;
-    justify-content: center;
-    align-items: center;
-    color: var(--text-color);
-    cursor: pointer;
-    .n-icon {
-      opacity: 0.4;
-      transition: 0.3s;
-    }
-    &.active {
-      position: relative;
-      &::before {
-        content: '';
-        position: absolute;
-        top: 0;
-        bottom: 0;
-        left: 0;
-        width: 5px;
-        background-color: var(--border-color);
-      }
-      .n-icon {
-        opacity: 1;
-      }
-    }
-    &:hover {
-      .n-icon {
-        opacity: 0.9;
-      }
-    }
-  }
+  box-sizing: border-box;
+  justify-content: center;
+  align-items: center;
+  color: hsl(var(--foreground));
+  cursor: pointer;
+  opacity: 0.4;
+  transition: 0.3s;
+  position: relative;
+}
+.icon-item.active {
+  opacity: 1;
+}
+.icon-item.active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background-color: hsl(var(--primary));
+}
+.icon-item:hover {
+  opacity: 0.9;
 }
 </style>

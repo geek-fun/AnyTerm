@@ -1,196 +1,138 @@
 <template>
-  <n-modal v-model:show="showModal">
-    <n-card
-      style="width: 600px"
-      role="dialog"
-      aria-modal="true"
-      :title="modalTitle"
-      :bordered="false"
-      class="add-connect-modal-card"
-      @mask-click="closeModal"
-    >
-      <template #header-extra>
-        <n-icon size="26" @click="closeModal">
-          <v-icon name="io-close-outline" />
-        </n-icon>
-      </template>
-      <div class="modal-content">
-        <n-form
-          ref="connectFormRef"
-          label-placement="left"
-          label-width="100"
-          :model="formData"
-          :rules="formRules"
-        >
-          <n-grid cols="8" item-responsive responsive="screen" x-gap="10" y-gap="10">
-            <n-grid-item span="8">
-              <n-form-item :label="$t('ssh.name')" path="name">
-                <n-input v-model:value="formData.name" clearable :placeholder="$t('ssh.name')" />
-              </n-form-item>
-            </n-grid-item>
-            <n-grid-item span="5">
-              <n-form-item :label="$t('ssh.host')" path="host">
-                <n-input v-model:value="formData.host" clearable :placeholder="$t('ssh.host')" />
-              </n-form-item>
-            </n-grid-item>
-            <n-grid-item span="3">
-              <n-form-item :label="$t('ssh.port')" path="port">
-                <n-input-number
-                  v-model:value="formData.port"
-                  clearable
-                  :show-button="false"
-                  :placeholder="$t('ssh.port')"
-                />
-              </n-form-item>
-            </n-grid-item>
-            <n-grid-item span="8">
-              <n-form-item :label="$t('ssh.secret')" path="secret">
-                <n-select v-model:value="formData.secretId" :options="options" />
-              </n-form-item>
-            </n-grid-item>
-          </n-grid>
-        </n-form>
-      </div>
-      <template #footer>
-        <div class="card-footer">
-          <div class="left">
-            <n-button
-              type="info"
-              :loading="testLoading"
-              :disabled="!validationPassed"
-              @click="testConnect"
-            >
-              {{ $t('ssh.test') }}
-            </n-button>
+  <Dialog v-model:open="showModal">
+    <DialogContent class="max-w-xl">
+      <DialogHeader>
+        <DialogTitle>{{ modalTitle }}</DialogTitle>
+      </DialogHeader>
+      <div class="grid gap-4">
+        <div class="grid gap-1.5">
+          <Label for="conn-name">{{ $t('ssh.name') }}</Label>
+          <Input id="conn-name" v-model="formData.name" :placeholder="$t('ssh.name')" />
+        </div>
+        <div class="grid grid-cols-5 gap-3">
+          <div class="col-span-3 grid gap-1.5">
+            <Label for="conn-host">{{ $t('ssh.host') }}</Label>
+            <Input id="conn-host" v-model="formData.host" :placeholder="$t('ssh.host')" />
           </div>
-          <div class="right">
-            <n-button @click="closeModal">{{ $t('dialogOps.cancel') }}</n-button>
-            <n-button
-              type="primary"
-              :loading="saveLoading"
-              :disabled="!validationPassed"
-              @click="saveConnect"
-            >
-              {{ $t('dialogOps.confirm') }}
-            </n-button>
+          <div class="col-span-2 grid gap-1.5">
+            <Label for="conn-port">{{ $t('ssh.port') }}</Label>
+            <Input
+              id="conn-port"
+              type="number"
+              :model-value="formData.port ? String(formData.port) : ''"
+              :placeholder="$t('ssh.port')"
+              @update:model-value="v => (formData.port = v ? Number(v) : 0)"
+            />
           </div>
         </div>
-      </template>
-    </n-card>
-  </n-modal>
+        <div class="grid gap-1.5">
+          <Label>{{ $t('ssh.secret') }}</Label>
+          <Select v-model="formData.secretId">
+            <SelectTrigger>
+              <SelectValue :placeholder="$t('ssh.secret')" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="secret in secrets" :key="secret.id" :value="secret.id!">
+                {{ secret.name }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <DialogFooter class="mt-2">
+        <div class="flex w-full justify-between">
+          <Button variant="secondary" :disabled="testLoading" @click="testConnect">
+            {{ $t('ssh.test') }}
+          </Button>
+          <div class="flex gap-2.5">
+            <Button variant="outline" @click="closeModal">{{ $t('dialogOps.cancel') }}</Button>
+            <Button :disabled="!validationPassed" @click="saveConnect">
+              {{ $t('dialogOps.confirm') }}
+            </Button>
+          </div>
+        </div>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </template>
 
 <script setup lang="ts">
+import { storeToRefs } from 'pinia';
+import { toast } from 'vue-sonner';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { CustomError } from '../../../common';
 import { Connection, useConnectionStore, useSecretStore } from '../../../store';
 import { useLang } from '../../../lang';
-import { FormValidationError } from 'naive-ui';
-import { storeToRefs } from 'pinia';
 
 const { testConnection, saveConnection, fetchConnections } = useConnectionStore();
-const lang = useLang();
-// DOM
-const connectFormRef = ref();
-
 const { secrets } = storeToRefs(useSecretStore());
-
-const options = computed(() => secrets.value.map(({ name, id }) => ({ label: name, value: id })));
+const lang = useLang();
 
 const showModal = ref(false);
-const modalTitle = ref(lang.t('ssh.add'));
+const modalTitle = ref('');
 const testLoading = ref(false);
-const saveLoading = ref(false);
 
-const defaultFormData = {
+const defaultFormData = (): Connection => ({
   name: '',
   host: '',
   port: 22,
   username: '',
   secretId: '',
-};
-const formData = ref<Connection>({ ...defaultFormData });
-
-const formRules = reactive({
-  name: [
-    {
-      required: true,
-      renderMessage: () => lang.t('ssh.formValidation.nameRequired'),
-      trigger: ['input', 'blur'],
-    },
-  ],
-  host: [
-    {
-      required: true,
-      renderMessage: () => lang.t('ssh.formValidation.hostRequired'),
-      trigger: ['input', 'blur'],
-    },
-  ],
-  port: [
-    {
-      required: true,
-      renderMessage: () => lang.t('ssh.formValidation.portRequired'),
-      trigger: ['input', 'blur'],
-    },
-  ],
-  secretId: [
-    {
-      required: true,
-      renderMessage: () => lang.t('ssh.formValidation.secretRequired'),
-      trigger: ['input', 'blur'],
-    },
-  ],
 });
-const message = useMessage();
+const formData = ref<Connection>(defaultFormData());
 
-const cleanUp = () => {
-  formData.value = defaultFormData;
-  modalTitle.value = lang.t('ssh.add');
-};
+const validationPassed = computed(
+  () =>
+    !!formData.value.name &&
+    !!formData.value.host &&
+    !!formData.value.port &&
+    !!formData.value.secretId,
+);
+
 const showMedal = (con: Connection | null) => {
-  cleanUp();
+  formData.value = con ? { ...con } : defaultFormData();
+  modalTitle.value = con ? lang.t('ssh.edit') : lang.t('ssh.add');
   showModal.value = true;
-  if (con) {
-    formData.value = con;
-    modalTitle.value = lang.t('ssh.edit');
-  }
 };
 
 const closeModal = () => {
+  formData.value = defaultFormData();
   showModal.value = false;
-  cleanUp();
 };
 
-const validationPassed = watch(formData.value, async () => {
-  try {
-    return await connectFormRef.value?.validate((errors: Array<FormValidationError>) => !errors);
-  } catch {
-    return false;
-  }
-});
-
-const testConnect = async (event: MouseEvent) => {
-  event.preventDefault();
-  testLoading.value = !testLoading.value;
+const testConnect = async () => {
+  testLoading.value = true;
   try {
     await testConnection({ ...formData.value });
-    message.success(lang.t('ssh.testSuccess'));
+    toast.success(lang.t('ssh.testSuccess'));
   } catch (e) {
     const error = e as CustomError;
-    message.error(`status: ${error.status}, details: ${error.details}`, {
-      closable: true,
-      keepAliveOnHover: true,
+    toast.error(`status: ${error.status}, details: ${error.details}`, {
       duration: 10000,
     });
   } finally {
-    testLoading.value = !testLoading.value;
+    testLoading.value = false;
   }
 };
 
-const saveConnect = async (event: MouseEvent) => {
-  event.preventDefault();
-  saveLoading.value = !saveLoading.value;
+const saveConnect = () => {
   saveConnection(formData.value);
-  saveLoading.value = !saveLoading.value;
   showModal.value = false;
 };
 
@@ -198,21 +140,3 @@ defineExpose({ showMedal });
 
 fetchConnections();
 </script>
-<style lang="scss">
-.add-connect-modal-card {
-  .n-card-header {
-    .n-card-header__extra {
-      cursor: pointer;
-    }
-  }
-  .n-card__footer {
-    .card-footer {
-      display: flex;
-      justify-content: space-between;
-      .n-button + .n-button {
-        margin-left: 10px;
-      }
-    }
-  }
-}
-</style>

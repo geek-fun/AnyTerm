@@ -1,12 +1,17 @@
 <template>
-  <n-popover placement="right" trigger="hover" :delay="700">
-    <template #trigger>
+  <Tooltip>
+    <TooltipTrigger as-child>
       <slot />
-    </template>
-    <span>{{ popoverContent }}</span>
-  </n-popover>
+    </TooltipTrigger>
+    <TooltipContent side="right">
+      {{ popoverContent }}
+    </TooltipContent>
+  </Tooltip>
 </template>
-<script lang="ts" setup>
+
+<script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+
 defineProps({
   popoverContent: { type: String, default: '' },
 });
