@@ -1,0 +1,100 @@
+:root {
+  color-scheme: light;
+  --background: 0 0% 100%;
+  --foreground: 222.2 84% 4.9%;
+  --card: 0 0% 100%;
+  --card-foreground: 222.2 84% 4.9%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222.2 84% 4.9%;
+  /* AnyTerm brand accent: the orange from the app icon */
+  --primary: 27 80% 47%;
+  --primary-foreground: 0 0% 100%;
+  --primary-text: 27 80% 42%;
+  --secondary: 210 40% 96.1%;
+  --secondary-foreground: 222.2 47.4% 11.2%;
+  --muted: 210 40% 96.1%;
+  --muted-foreground: 213.3 16.8% 42%;
+  --accent: 210 40% 96.1%;
+  --accent-foreground: 222.2 47.4% 11.2%;
+  --destructive: 0 73.7% 41.8%;
+  --destructive-foreground: 0 0% 100%;
+  --destructive-text: 0 73.7% 41.8%;
+  --border: 214.3 31.8% 91.4%;
+  --input: 214 20% 70%;
+  --ring: 28 80% 45%;
+  --radius: 0.5rem;
+  --selection: 27 80% 92%;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: 220 12% 9.8%;
+  --foreground: 217.5 17.4% 91%;
+  --card: 220 11.4% 15.5%;
+  --card-foreground: 217.5 17.4% 91%;
+  --popover: 220 11.4% 15.5%;
+  --popover-foreground: 217.5 17.4% 91%;
+  --primary: 29 88% 58%;
+  --primary-foreground: 220 12% 9.8%;
+  --primary-text: 29 90% 68%;
+  --secondary: 220 11.4% 15.5%;
+  --secondary-foreground: 217.5 17.4% 91%;
+  --muted: 220 11.4% 15.5%;
+  --muted-foreground: 217.9 11.8% 68.4%;
+  --accent: 216.9 13.1% 19.4%;
+  --accent-foreground: 217.5 17.4% 91%;
+  --destructive: 0 53.5% 47.3%;
+  --destructive-foreground: 0 0% 100%;
+  --destructive-text: 4.8 81.2% 72.9%;
+  --border: 217.5 13.3% 23.5%;
+  --input: 215.6 11.8% 44.9%;
+  --ring: 29 85% 60%;
+  --selection: 27 40% 25%;
+}
+
+* {
+  border-color: hsl(var(--border));
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+body {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-size: 14px;
+}
+
+button:not(:disabled),
+[role='button']:not(:disabled) {
+  cursor: pointer;
+}
+
+/* Thin, subtle scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.25);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.4);
+}
+
+::selection {
+  background-color: hsl(var(--selection));
+  color: hsl(var(--foreground));
+}

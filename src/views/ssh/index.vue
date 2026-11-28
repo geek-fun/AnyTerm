@@ -1,33 +1,55 @@
 <template>
-  <n-tabs
-    v-model:value="currentPanelName"
-    type="card"
-    :addable="addableRef"
-    :closable="closableRef"
-    class="ssh-tab-container"
-    @close="handleClose"
-    @add="handleAdd"
-  >
-    <n-tab-pane
-      v-for="panel in panelsRef"
-      :key="panel.id"
-      :name="panel.name"
-      class="tab-pane-container"
-    >
-      <ssh-terminal v-if="panel.terminal" :connect-ref="panel.terminal" />
-      <ssh-list
-        v-else
-        class="ssh-list"
-        @edit-connect="editSshHandler"
-        @establish-connect="event => establishSshHandler(event, panel)"
-      />
-    </n-tab-pane>
-  </n-tabs>
+  <div class="h-full w-full flex flex-col">
+    <div class="flex items-center gap-1 border-b border-border bg-card px-2">
+      <div
+        v-for="panel in panelsRef"
+        :key="panel.id"
+        class="group flex items-center gap-1.5 rounded-t-md border border-b-0 px-3 py-1.5 text-sm cursor-pointer select-none"
+        :class="
+          panel.name === currentPanelName
+            ? 'border-border bg-background text-primary-text font-medium'
+            : 'border-transparent text-muted-foreground hover:text-foreground'
+        "
+        @click="currentPanelName = panel.name"
+      >
+        <span class="max-w-40 truncate">{{ panel.name }}</span>
+        <X
+          v-if="panelsRef.length > 1 && panel.name !== 'home'"
+          class="size-3.5 opacity-50 hover:opacity-100"
+          @click.stop="handleClose(panel.name)"
+        />
+      </div>
+      <button
+        v-if="panelsRef.length < 10"
+        class="flex-center size-6 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+        @click="handleAdd"
+      >
+        <Plus class="size-4" />
+      </button>
+    </div>
+    <div class="flex-1 min-h-0">
+      <div
+        v-for="panel in panelsRef"
+        v-show="panel.name === currentPanelName"
+        :key="panel.id"
+        class="h-full w-full"
+      >
+        <ssh-terminal v-if="panel.terminal" :connect-ref="panel.terminal" />
+        <ssh-list
+          v-else
+          class="ssh-list"
+          @edit-connect="editSshHandler"
+          @establish-connect="event => establishSshHandler(event, panel)"
+        />
+      </div>
+    </div>
+  </div>
   <ssh-float-menu @add-ssh="addSsh" />
   <ssh-modal ref="sshModalRef" />
 </template>
 
 <script setup lang="ts">
+import { Plus, X } from 'lucide-vue-next';
 import sshModal from './components/ssh-dialog.vue';
 import sshList from './components/ssh-list.vue';
 import sshTerminal from './components/ssh-terminal.vue';
@@ -44,13 +66,11 @@ const sshModalRef = ref();
 const panelsRef = ref<Array<Panel>>([{ id: 0, name: 'home' }]);
 
 const addSsh = () => sshModalRef.value.showMedal();
-const editSshHandler = (row: object) => {
+const editSshHandler = (row: Connection) => {
   sshModalRef.value.showMedal(row);
 };
 const establishSshHandler = (row: Connection, panel: Panel) => {
-  // eslint-disable-next-line no-console
-  console.log('establish emit', row);
-  const exists = panelsRef.value.filter(panel => panel.terminal?.id === row.id);
+  const exists = panelsRef.value.filter(p => p.terminal?.id === row.id);
   const panelIndex = panelsRef.value.findIndex(({ id }) => id === panel.id);
   const panelName = !exists.length ? row.name : `${row.name}-${exists.length}`;
 
@@ -64,15 +84,7 @@ const establishSshHandler = (row: Connection, panel: Panel) => {
 };
 
 const currentPanelName = ref('home');
-const addableRef = computed(() => {
-  return {
-    disabled: panelsRef.value.length >= 10,
-  };
-});
 
-const closableRef = computed(() => {
-  return panelsRef.value.length > 1;
-});
 const handleAdd = () => {
   const exists = panelsRef.value.filter(panel => panel.name.startsWith('SSH List'));
   const name = !exists.length ? 'SSH List' : `SSH List-${exists.length}`;
@@ -91,14 +103,3 @@ const handleClose = (name: string) => {
   }
 };
 </script>
-
-<style lang="scss" scoped>
-.ssh-tab-container {
-  width: 100%;
-  height: 100%;
-  .tab-pane-container {
-    height: 100%;
-    width: 100%;
-  }
-}
-</style>

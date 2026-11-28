@@ -95,7 +95,7 @@ onMounted(async () => {
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .terminal-container {
   width: 100%;
   height: 100%;

@@ -1,44 +1,33 @@
 <template>
-  <div class="setting-container">
-    <n-tabs type="line" placement="left">
-      <n-tab-pane n-tab-pane name="Basic" :tab="$t('setting.basic')">
+  <div class="h-full w-full p-4">
+    <Tabs default-value="basic" class="h-full flex gap-8">
+      <TabsList
+        class="flex flex-col items-stretch h-fit w-40 border-r border-border rounded-none bg-transparent p-0 gap-1 py-4"
+      >
+        <TabsTrigger
+          value="basic"
+          class="w-full justify-end data-[state=active]:bg-transparent data-[state=active]:text-primary-text data-[state=active]:font-semibold rounded-r-md px-4"
+        >
+          {{ $t('setting.basic') }}
+        </TabsTrigger>
+        <TabsTrigger
+          value="about"
+          class="w-full justify-end data-[state=active]:bg-transparent data-[state=active]:text-primary-text data-[state=active]:font-semibold rounded-r-md px-4"
+        >
+          {{ $t('setting.about') }}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="basic" class="mt-0 pt-4">
         <basic-setting />
-      </n-tab-pane>
-      <n-tab-pane n-tab-pane name="About" :tab="$t('setting.about')">
+      </TabsContent>
+      <TabsContent value="about" class="mt-0 pt-4">
         <basic-setting />
-      </n-tab-pane>
-    </n-tabs>
+      </TabsContent>
+    </Tabs>
   </div>
 </template>
 
 <script setup lang="ts">
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import BasicSetting from './components/basic.vue';
 </script>
-
-<style lang="scss" scoped>
-.setting-container {
-  height: 100%;
-  width: 100%;
-  :deep(.n-tabs) {
-    height: 100%;
-    .n-tabs-nav {
-      padding: 15px 0;
-      border-right: 1px solid var(--border-color);
-    }
-    .n-tabs-nav-scroll-content {
-      height: 100%;
-      width: 200px;
-      border-right: unset !important;
-      .n-tabs-wrapper {
-        width: 100%;
-      }
-      .n-tabs-tab {
-        justify-content: flex-end;
-      }
-    }
-    .n-tab-pane {
-      padding: 15px 0 15px 30px;
-    }
-  }
-}
-</style>

@@ -3,40 +3,10 @@ import App from './App.vue';
 import router from './router';
 import store from './store';
 import { lang } from './lang';
-import { addIcons, OhVueIcon } from 'oh-vue-icons';
-import './assets/styles/normalize.css';
-import './assets/styles/theme.scss';
-import {
-  IoCloseOutline,
-  RiFileSearchLine,
-  BiGithub,
-  CoSettings,
-  FaRegularUserCircle,
-  CoHistory,
-  CoFolder,
-  BiCheckLg,
-  GiHouseKeys,
-  FaTerminal,
-  MdMorehoriz,
-  HiSolidPlus,
-} from 'oh-vue-icons/icons';
+import 'virtual:uno.css';
+import './assets/styles/index.css';
 
 const app = createApp(App);
-addIcons(
-  IoCloseOutline,
-  BiCheckLg,
-  RiFileSearchLine,
-  BiGithub,
-  CoSettings,
-  FaRegularUserCircle,
-  CoHistory,
-  CoFolder,
-  GiHouseKeys,
-  FaTerminal,
-  MdMorehoriz,
-  HiSolidPlus,
-);
-app.component('VIcon', OhVueIcon);
 
 app.use(router);
 app.use(store);
