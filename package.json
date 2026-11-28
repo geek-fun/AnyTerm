@@ -3,6 +3,10 @@
   "private": true,
   "version": "0.0.5",
   "type": "module",
+  "engines": {
+    "node": ">=24",
+    "npm": ">=10"
+  },
   "description": "Lightweight SSH client & terminal for macOS, Windows and Linux. Save hosts and credentials once, then run commands over SSH in multi-tab xterm.js sessions. Privacy-first, open-source, built with Tauri (Rust).",
   "keywords": [
     "ssh",
@@ -18,7 +22,8 @@
     "vue",
     "vue3",
     "typescript",
-    "naive-ui",
+    "unocss",
+    "shadcn",
     "cross-platform",
     "desktop-app",
     "open-source",

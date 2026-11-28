@@ -97,7 +97,7 @@ AnyTerm is built with [Tauri v2](https://v2.tauri.org/) (Rust), Vue 3 + TypeScri
 
 ### Prerequisites
 
-- Node.js >= 20.19
+- Node.js >= 24
 - NPM >= 10
 - Rust toolchain (for Tauri)
 

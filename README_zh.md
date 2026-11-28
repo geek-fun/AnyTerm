@@ -97,7 +97,7 @@ AnyTerm 基于 [Tauri v2](https://v2.tauri.org/)（Rust）、Vue 3 + TypeScript�
 
 ### 环境要求
 
-- Node.js >= 20.19
+- Node.js >= 24
 - NPM >= 10
 - Rust 工具链（用于 Tauri）
 
