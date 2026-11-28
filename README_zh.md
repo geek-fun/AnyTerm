@@ -182,7 +182,7 @@ npm run tauri build   # 构建当前平台的安装包
 <details>
 <summary><strong>终端是完整的交互式 Shell 吗？</strong></summary>
 
-还不是。您输入的每一行命令都会通过 SSH 在最近打开的连接上执行，并在标签页中打印输出。暂不支持交互式、全屏程序。
+是的。每个标签页都是一条真实的 PTY SSH 会话，交互式与全屏程序（vim、htop、less）、Ctrl+C/Ctrl+D、Tab 补全和彩色输出均可正常使用。主机钥在首次连接时记录（TOFU），密钥变更会被拒绝。
 </details>
 
 <details>

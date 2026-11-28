@@ -182,7 +182,7 @@ Not yet. You can save an SSH key pair as a secret, but connections currently sig
 <details>
 <summary><strong>Is the terminal a full interactive shell?</strong></summary>
 
-Not yet. Each line you enter is run over SSH on your most recently opened connection and its output is printed in the tab. Interactive, full-screen programs are not supported.
+Yes. Each tab runs a real PTY-based SSH session, so interactive and full-screen programs (vim, htop, less), Ctrl+C/Ctrl+D, tab completion and colors all work. Host keys are verified on first connect (TOFU) and a changed key is rejected.
 </details>
 
 <details>
