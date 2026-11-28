@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { buttonVariants } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { TriangleAlert } from 'lucide-vue-next';
 import { cn } from '@/lib/utils';
 
 const props = withDefaults(
@@ -68,7 +69,7 @@ const confirmButtonClass =
                 : 'bg-destructive/10 text-destructive'
             "
           >
-            <span class="i-carbon-warning h-5 w-5" />
+            <TriangleAlert class="h-5 w-5" />
           </div>
           <div class="flex-1 space-y-1">
             <AlertDialogTitle>{{ props.title }}</AlertDialogTitle>

@@ -60,6 +60,9 @@ export default [
           varsIgnorePattern: '^_',
           caughtErrors: 'all',
           caughtErrorsIgnorePattern: '^_',
+          // intentional destructuring-with-rest, e.g.
+          // `const { class: _, ...delegated } = props`
+          ignoreRestSiblings: true,
         },
       ],
     },
@@ -196,8 +199,19 @@ export default [
           varsIgnorePattern: '^_',
           caughtErrors: 'all',
           caughtErrorsIgnorePattern: '^_',
+          ignoreRestSiblings: true,
         },
       ],
+    },
+  },
+
+  // shadcn-vue primitives (src/components/ui): upstream convention keeps
+  // `class?:` and variant props optional without defaults — relax the
+  // default-value rule for that directory only
+  {
+    files: ['src/components/ui/**'],
+    rules: {
+      'vue/require-default-prop': 'off',
     },
   },
 
