@@ -3,11 +3,14 @@
 </template>
 
 <script setup lang="ts">
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, Channel } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import '@xterm/xterm/css/xterm.css';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import { Connection, useSecretStore } from '../../../store';
+import { useLang } from '../../../lang';
+import { ulid } from 'ulidx';
 
 const props = defineProps({
   connectRef: {
@@ -18,80 +21,90 @@ const props = defineProps({
 
 const secretStore = useSecretStore();
 const { getSecret, loadSecrets } = secretStore;
-
-const terminal = new Terminal({
-  cursorBlink: true, // 光标闪烁
-  cursorStyle: 'bar',
-  cursorInactiveStyle: 'underline', // 光标样式
-  convertEol: true, // 回车换行
-});
-const fitAddon = new FitAddon();
+const lang = useLang();
 
 const terminalContainer = ref();
+let disposed = false;
 
-const sequenceMap: { [key: string]: string } = {
-  enter: '\r\n',
-  backspace: '\b \b',
-};
-const commands: Array<string> = [];
-let command = '';
-// Handle the key event
-terminal.onKey(e => {
-  const code = e.domEvent.code.toLowerCase();
-
-  const sequence = sequenceMap[code];
-
-  if (code === 'enter') {
-    commands.push(command);
-    terminal.write(sequence);
-    exec(command);
-    command = '';
-  } else if (code === 'backspace') {
-    command = command.slice(0, -1);
-    terminal.write(sequence);
-  } else {
-    terminal.write(e.key);
-    command += e.key;
-  }
-});
-
-const exec = (command: string) => {
-  invoke('execute_ssh_command', { command })
-    .then(res => {
-      // eslint-disable-next-line
-      console.log(`exec res ${res}`);
-      terminal.writeln(res as string);
-      terminal.writeln('');
-    })
-    .catch(e => {
-      terminal.writeln(e);
-      terminal.writeln('');
-    });
+// base64 -> raw bytes: keeps multi-byte characters intact across chunk boundaries
+const b64ToBytes = (b64: string): Uint8Array => {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
 };
 
 onMounted(async () => {
   await loadSecrets();
+  const terminal = new Terminal({
+    cursorBlink: true,
+    fontSize: 13,
+    fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+  });
+  const fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
-  // Attach the terminal to the container
   terminal.open(terminalContainer.value);
   fitAddon.fit();
   terminal.focus();
 
-  // Example: Write text to the terminal
-  terminal.write('Welcome to AnyTerm!\r\n');
-  // Optional: Add terminal handling logic, e.g., for executing commands
-  // terminal.onData((data: string) => {
-  //   terminal.write(data);
-  //   console.log('terminal on data', data);
-  // });
+  const sessionId = ulid();
   const { host, port, secretId } = props.connectRef;
   const secret = await getSecret(secretId);
-  // Invoke the command
-  invoke('connect_ssh', { host, port, username: secret?.username, password: secret?.password })
-    // eslint-disable-next-line no-console
-    .then(res => console.log(`ssh connect res: ${res}`))
-    // eslint-disable-next-line no-console
-    .catch(e => console.error(`ssh connect err: ${e}`));
+
+  // remote output arrives as base64 over a Tauri channel
+  const onEvent = new Channel<string>();
+  onEvent.onmessage = (b64: string) => {
+    terminal.write(b64ToBytes(b64));
+  };
+
+  // keyboard input goes straight into the SSH channel
+  terminal.onData(data => {
+    invoke('ssh_write', { sessionId, data }).catch(() => {});
+  });
+  // keep the remote PTY size in sync with the rendered grid
+  terminal.onResize(({ cols, rows }) => {
+    invoke('ssh_resize', { sessionId, cols, rows }).catch(() => {});
+  });
+
+  const unlistenClosed = await listen<string>('ssh-closed', event => {
+    if (event.payload === sessionId) {
+      terminal.write('\r\n\x1b[31m[connection closed]\x1b[0m\r\n');
+    }
+  });
+
+  const resizeObserver = new ResizeObserver(() => fitAddon.fit());
+  resizeObserver.observe(terminalContainer.value);
+
+  try {
+    await invoke('ssh_connect', {
+      sessionId,
+      host,
+      port,
+      username: secret?.username,
+      password: secret?.password,
+      onEvent,
+    });
+    const dim = fitAddon.proposeDimensions();
+    if (dim) {
+      invoke('ssh_resize', { sessionId, cols: dim.cols, rows: dim.rows }).catch(() => {});
+    }
+  } catch (e) {
+    const msg = String(e);
+    if (msg.startsWith('AUTH_FAILED')) {
+      terminal.write(`\r\n\x1b[31m${lang.t('ssh.unAuthorized')}\x1b[0m\r\n`);
+    } else {
+      terminal.write(`\r\n\x1b[31m${msg}\x1b[0m\r\n`);
+    }
+  }
+
+  onUnmounted(() => {
+    if (disposed) return;
+    disposed = true;
+    resizeObserver.disconnect();
+    unlistenClosed();
+    invoke('ssh_disconnect', { sessionId }).catch(() => {});
+    terminal.dispose();
+  });
 });
 </script>
 
