@@ -41,6 +41,12 @@ export const zhCN = {
       remove: '删除',
     },
     unAuthorized: '认证失败，请输入正确的用户名和密码！',
+    connecting: '正在连接…',
+    connectionClosed: '连接已关闭',
+    connectTimeout: '连接 {target} 超时',
+    requestDenied: '服务器拒绝了 {request} 请求',
+    hostKeyChanged:
+      '该服务器的主机密钥与首次连接时记录的不一致，连接已被拒绝。若确认服务器已重装或主机密钥已更换，请删除 {path} 中该主机的记录后重新连接。',
   },
   dialogOps: {
     warning: '提示',

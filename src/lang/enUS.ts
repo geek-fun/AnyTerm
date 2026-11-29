@@ -42,6 +42,12 @@ export const enUS = {
       remove: 'Remove',
     },
     unAuthorized: 'Authorization failed, ensure your username and password are correct',
+    connecting: 'Connecting…',
+    connectionClosed: 'Connection closed',
+    connectTimeout: 'Timed out connecting to {target}',
+    requestDenied: 'The server refused the {request} request',
+    hostKeyChanged:
+      'The host key of this server differs from the one recorded on first connect, so the connection was refused. If you have verified that the server was reinstalled or its key was rotated, delete the entry for this host from {path} and connect again.',
   },
   dialogOps: {
     warning: 'Warning',
