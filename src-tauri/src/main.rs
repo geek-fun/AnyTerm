@@ -2,18 +2,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use base64::Engine;
-use russh::ChannelWriteHalf;
-use russh::client::{self, Handle};
+use russh::client::{self, DisconnectReason, Handle};
 use russh::keys::check_known_hosts_path;
 use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tauri::{AppHandle, Emitter, Manager, State, ipc::Channel};
+use std::time::Duration;
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
+
+/// Upper bound for the whole connect sequence: TCP, key exchange, auth and shell setup.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Probe an idle connection at this interval and drop it after `KEEPALIVE_MAX` missed probes.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const KEEPALIVE_MAX: usize = 3;
 
 /// Everything needed to route SSH stream events for one tab.
 struct ForwardingHandler {
@@ -24,6 +31,27 @@ struct ForwardingHandler {
     on_event: Channel<String>,
     app: AppHandle,
     host_key_rejected: Arc<AtomicBool>,
+    close: CloseSignal,
+}
+
+/// Reports the end of a session to its tab: once per session, and only once the tab owns it
+/// (a session that ends earlier is reported through the connect error instead).
+#[derive(Clone, Default)]
+struct CloseSignal {
+    live: Arc<AtomicBool>,
+    notified: Arc<AtomicBool>,
+}
+
+impl CloseSignal {
+    fn set_live(&self) {
+        self.live.store(true, Ordering::SeqCst);
+    }
+
+    fn notify(&self, app: &AppHandle, session_id: &str) {
+        if self.live.load(Ordering::SeqCst) && !self.notified.swap(true, Ordering::SeqCst) {
+            let _ = app.emit("ssh-closed", session_id);
+        }
+    }
 }
 
 impl client::Handler for ForwardingHandler {
@@ -72,14 +100,28 @@ impl client::Handler for ForwardingHandler {
         Ok(())
     }
 
-    // The shell channel closed: tell the tab so it can show a notice.
+    // The shell channel closed (e.g. `exit`): tell the tab so it can show a notice.
     async fn channel_close(
         &mut self,
         _channel: russh::ChannelId,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        let _ = self.app.emit("ssh-closed", self.session_id.clone());
+        self.close.notify(&self.app, &self.session_id);
         Ok(())
+    }
+
+    // The connection itself ended: network drop, keepalive timeout, a disconnect from either
+    // side. russh reports this here, not as a channel close.
+    async fn disconnected(
+        &mut self,
+        reason: DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        self.close.notify(&self.app, &self.session_id);
+        match reason {
+            // an error has to be returned again for the session's join handle to see it too
+            DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            DisconnectReason::Error(e) => Err(e),
+        }
     }
 }
 
@@ -91,6 +133,20 @@ struct SshSession {
 #[derive(Default)]
 struct SshSessions(AsyncMutex<HashMap<String, SshSession>>);
 
+/// Arguments of `ssh_connect`, sent by the webview as a single `args` object.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectArgs {
+    session_id: String,
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    /// Size of the terminal that is already rendered, so the shell starts on the right grid.
+    cols: u32,
+    rows: u32,
+}
+
 fn known_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -99,75 +155,118 @@ fn known_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("known_hosts"))
 }
 
+/// Waits for the server's answer to a channel request that asked for one.
+async fn expect_reply(read_half: &mut ChannelReadHalf, request: &str) -> Result<(), String> {
+    loop {
+        match read_half.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            Some(ChannelMsg::Failure) => return Err(format!("REQUEST_DENIED: {request}")),
+            // window adjustments and early output need no answer here
+            Some(_) => continue,
+            None => {
+                return Err(format!(
+                    "SSH_CONNECT_FAILED: channel closed before the {request} reply"
+                ))
+            }
+        }
+    }
+}
+
 #[tauri::command]
 async fn ssh_connect(
     app: AppHandle,
     sessions: State<'_, SshSessions>,
-    session_id: String,
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
+    args: ConnectArgs,
     on_event: Channel<String>,
 ) -> Result<(), String> {
+    let ConnectArgs {
+        session_id,
+        host,
+        port,
+        username,
+        password,
+        cols,
+        rows,
+    } = args;
     let known_hosts = known_hosts_path(&app)?;
     let config = Arc::new(client::Config {
-        keepalive_interval: Some(std::time::Duration::from_secs(30)),
-        keepalive_max: 3,
+        keepalive_interval: Some(KEEPALIVE_INTERVAL),
+        keepalive_max: KEEPALIVE_MAX,
+        // keystrokes must not wait in Nagle's small-packet queue
+        nodelay: true,
         ..Default::default()
     });
     let handler = ForwardingHandler {
         session_id: session_id.clone(),
         host: host.clone(),
         port,
-        known_hosts,
+        known_hosts: known_hosts.clone(),
         on_event,
         app: app.clone(),
         host_key_rejected: Arc::new(AtomicBool::new(false)),
+        close: CloseSignal::default(),
     };
     let key_rejected = handler.host_key_rejected.clone();
+    let close = handler.close.clone();
 
-    let mut handle = client::connect(config, (host.clone(), port), handler)
-        .await
-        .map_err(|e| {
-            if key_rejected.load(Ordering::SeqCst) {
-                format!(
-                    "HOST_KEY_CHANGED: the host key presented by {host}:{port} differs from the \
-                     one recorded on first connect. The connection was refused for safety. If \
-                     you verified the new key, remove the saved entry for this host."
-                )
-            } else {
-                format!("SSH_CONNECT_FAILED: {e}")
-            }
-        })?;
+    let connect = async {
+        let mut handle = client::connect(config, (host.clone(), port), handler)
+            .await
+            .map_err(|e| {
+                if key_rejected.load(Ordering::SeqCst) {
+                    // the webview turns this code plus path into a localized message
+                    format!("HOST_KEY_CHANGED: {}", known_hosts.display())
+                } else {
+                    format!("SSH_CONNECT_FAILED: {e}")
+                }
+            })?;
 
-    let authenticated = handle
-        .authenticate_password(username, password)
-        .await
-        .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-    if !authenticated.success() {
-        return Err("AUTH_FAILED: authorization failed".into());
-    }
+        let authenticated = handle
+            .authenticate_password(username, password)
+            .await
+            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
+        if !authenticated.success() {
+            return Err("AUTH_FAILED: authorization failed".to_string());
+        }
 
-    let channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-    channel
-        .request_pty(true, "xterm-256color", 80, 24, 0, 0, &[])
-        .await
-        .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-    channel
-        .request_shell(true)
-        .await
-        .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-    let (_, write) = channel.split();
+        let channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
+        let (mut read_half, write) = channel.split();
 
-    sessions
-        .0
-        .lock()
+        write
+            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+            .await
+            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
+        expect_reply(&mut read_half, "pty").await?;
+
+        write
+            .request_shell(true)
+            .await
+            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
+        expect_reply(&mut read_half, "shell").await?;
+        // output is streamed through Handler::data, so the read half has no consumer
+        drop(read_half);
+
+        // from here on the tab owns the session and has to hear when it ends
+        close.set_live();
+        if handle.is_closed() {
+            // it ended before going live, so the handler skipped the notice
+            close.notify(&app, &session_id);
+        }
+        Ok(SshSession {
+            handle: Arc::new(handle),
+            write: Arc::new(write),
+        })
+    };
+
+    // one `?` for the timeout, one for the connect result
+    let session = tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
-        .insert(session_id, SshSession { handle: Arc::new(handle), write: Arc::new(write) });
+        .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {host}:{port}"))??;
+
+    sessions.0.lock().await.insert(session_id, session);
     Ok(())
 }
 
