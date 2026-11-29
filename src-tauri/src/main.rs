@@ -30,10 +30,13 @@ impl client::Handler for ForwardingHandler {
     type Error = russh::Error;
 
     // TOFU host key verification: learn on first connect, block on change.
+    // Host certificates are handled uniformly via `.public_key()` (russh wraps
+    // the certificate's key), so the same pinning applies to both.
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        let server_public_key = &server_public_key.public_key();
         let known = match check_known_hosts_path(
             &self.host,
             self.port,
