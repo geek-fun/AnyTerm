@@ -182,7 +182,13 @@ npm run tauri build   # 构建当前平台的安装包
 <details>
 <summary><strong>终端是完整的交互式 Shell 吗？</strong></summary>
 
-是的。每个标签页都是一条真实的 PTY SSH 会话，交互式与全屏程序（vim、htop、less）、Ctrl+C/Ctrl+D、Tab 补全和彩色输出均可正常使用。主机钥在首次连接时记录（TOFU），密钥变更会被拒绝。
+是的。每个标签页都是一条真实的 PTY SSH 会话，交互式与全屏程序（vim、htop、less）、Ctrl+C/Ctrl+D、Tab 补全和彩色输出均可正常使用。主机密钥在首次连接时记录（TOFU），主机密钥变更会被拒绝。
+</details>
+
+<details>
+<summary><strong>连接被拒绝并提示 HOST_KEY_CHANGED 是怎么回事？</strong></summary>
+
+AnyTerm 会在首次连接时把服务器的主机密钥记录到数据目录下的 `known_hosts` 文件中，之后密钥一旦变化就拒绝连接。这通常意味着服务器已重装或更换了密钥，但也可能是中间人攻击，请先向管理员核实新密钥。确认无误后，删除文件中该主机的对应行（错误信息中给出了文件路径）即可重新连接。数据目录在 macOS 上为 `~/Library/Application Support/club.geekfun.anyterm/`，Windows 上为 `%APPDATA%\club.geekfun.anyterm\`，Linux 上为 `~/.local/share/club.geekfun.anyterm/`。
 </details>
 
 <details>
