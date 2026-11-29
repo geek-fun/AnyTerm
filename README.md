@@ -186,6 +186,12 @@ Yes. Each tab runs a real PTY-based SSH session, so interactive and full-screen 
 </details>
 
 <details>
+<summary><strong>Why was a connection refused with HOST_KEY_CHANGED?</strong></summary>
+
+AnyTerm records each server's host key in a `known_hosts` file inside its data directory on first connect, and refuses to connect when that key later changes. This usually means the server was reinstalled or its key was rotated, but it can also be a man-in-the-middle, so confirm the new key with the server's administrator first. If it is legitimate, delete that host's line from the file (the error names the exact path) and connect again. The data directory is `~/Library/Application Support/club.geekfun.anyterm/` on macOS, `%APPDATA%\club.geekfun.anyterm\` on Windows and `~/.local/share/club.geekfun.anyterm/` on Linux.
+</details>
+
+<details>
 <summary><strong>How do I report a bug or request a feature?</strong></summary>
 
 Open an issue on <a href="https://github.com/geek-fun/AnyTerm/issues">GitHub Issues</a>.
