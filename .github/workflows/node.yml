@@ -17,14 +17,13 @@ jobs:
         node-version: [24.x]
 
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Github checkout
         uses: actions/checkout@v5
       - name: install Rust stable
         uses: dtolnay/rust-toolchain@stable
-        if: matrix.os == 'ubuntu-latest'
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v5
         with:
@@ -49,6 +48,10 @@ jobs:
           verbose: true
           fail_ci_if_error: false
       - run: npm run build
+      # tauri-action does not build on pull_request, so the Rust side is compiled here
+      # (needs the frontend bundle from the previous step)
+      - name: Check Rust
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
