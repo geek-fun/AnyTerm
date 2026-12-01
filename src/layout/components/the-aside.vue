@@ -1,47 +1,81 @@
 <template>
-  <aside class="sidebar">
-    <div class="brand">
-      <span><Terminal :size="15" aria-hidden="true" /></span>AnyTerm
+  <aside class="sidebar" :data-collapsed="app.sidebarCollapsed">
+    <div class="sidebar-heading">
+      <div v-if="!app.sidebarCollapsed" class="brand">
+        <span><Terminal :size="15" aria-hidden="true" /></span>AnyTerm
+      </div>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <button
+            type="button"
+            class="sidebar-toggle"
+            :aria-label="$t(toggleLabel)"
+            :aria-expanded="!app.sidebarCollapsed"
+            aria-controls="app-navigation"
+            @click="app.sidebarCollapsed = !app.sidebarCollapsed"
+          >
+            <component
+              :is="app.sidebarCollapsed ? PanelLeftOpen : PanelLeftClose"
+              :size="17"
+              aria-hidden="true"
+            />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="right">{{ $t(toggleLabel) }}</TooltipContent>
+      </Tooltip>
     </div>
-    <nav class="navigation" :aria-label="$t('navigation.main')">
-      <RouterLink v-for="item in navigation" :key="item.name" :to="{ name: item.name }">
-        <component :is="item.icon" :size="16" aria-hidden="true" />
-        {{ $t(item.label) }}
-      </RouterLink>
+    <nav id="app-navigation" class="navigation" :aria-label="$t('navigation.main')">
+      <Tooltip v-for="item in navigation" :key="item.name">
+        <TooltipTrigger as-child>
+          <RouterLink :to="{ name: item.name }" :aria-label="$t(item.label)">
+            <component :is="item.icon" :size="16" aria-hidden="true" />
+            <span v-if="!app.sidebarCollapsed">{{ $t(item.label) }}</span>
+          </RouterLink>
+        </TooltipTrigger>
+        <TooltipContent v-if="app.sidebarCollapsed" side="right">
+          {{ $t(item.label) }}
+        </TooltipContent>
+      </Tooltip>
     </nav>
     <div class="sidebar-footer">
-      <RouterLink :to="{ name: 'Settings' }">
-        <Settings :size="16" aria-hidden="true" />
-        {{ $t('navigation.settings') }}
-      </RouterLink>
-      <button type="button" @click="toggleTheme">
-        <SunMoon :size="16" aria-hidden="true" />
-        {{ $t(isDark ? 'appearance.useLight' : 'appearance.useDark') }}
-      </button>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <RouterLink :to="{ name: 'Settings' }" :aria-label="$t('navigation.settings')">
+            <Settings :size="16" aria-hidden="true" />
+            <span v-if="!app.sidebarCollapsed">{{ $t('navigation.settings') }}</span>
+          </RouterLink>
+        </TooltipTrigger>
+        <TooltipContent v-if="app.sidebarCollapsed" side="right">
+          {{ $t('navigation.settings') }}
+        </TooltipContent>
+      </Tooltip>
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
-import { Activity, Bot, House, Settings, SunMoon, Terminal } from 'lucide-vue-next';
-import { useAppStore } from '../../store';
+import {
+  Activity,
+  Bot,
+  House,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Terminal,
+} from 'lucide-vue-next';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAppStore } from '@/store';
 
 const app = useAppStore();
-const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
-const systemIsDark = ref(systemTheme.matches);
-const isDark = computed(() => (app.themeType === 0 ? systemIsDark.value : app.themeType === 1));
-const updateSystemTheme = (event: MediaQueryListEvent) => (systemIsDark.value = event.matches);
-onMounted(() => systemTheme.addEventListener('change', updateSystemTheme));
-onUnmounted(() => systemTheme.removeEventListener('change', updateSystemTheme));
-
+const toggleLabel = computed(() =>
+  app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar',
+);
 const navigation = [
   { name: 'Home', icon: House, label: 'navigation.home' },
   { name: 'Terminal', icon: Terminal, label: 'navigation.terminal' },
   { name: 'Monitoring', icon: Activity, label: 'navigation.monitoring' },
   { name: 'Agents', icon: Bot, label: 'navigation.agents' },
 ];
-
-const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
 </script>
 
 <style scoped>
@@ -49,17 +83,25 @@ const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   border-inline-end: 1px solid hsl(var(--border));
   background: hsl(var(--sidebar));
-  padding: 17px 6px 10px;
+  padding: 12px 6px 10px;
+}
+
+.sidebar-heading {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-inline-start: 6px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin-inline: 6px;
+  gap: 7px;
   font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.02em;
@@ -86,10 +128,10 @@ const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
 }
 
 .sidebar a,
-.sidebar button {
+.sidebar-toggle {
   position: relative;
   display: flex;
-  min-height: 34px;
+  min-height: 36px;
   align-items: center;
   gap: 8px;
   border-radius: 5px;
@@ -97,6 +139,13 @@ const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
   color: hsl(var(--muted-foreground));
   text-align: start;
   white-space: nowrap;
+}
+
+.sidebar-toggle {
+  width: 36px;
+  flex: 0 0 36px;
+  justify-content: center;
+  padding: 0;
 }
 
 .sidebar svg {
@@ -123,6 +172,18 @@ const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
   content: '';
 }
 
+.sidebar[data-collapsed='true'] .sidebar-heading {
+  justify-content: center;
+  padding-inline-start: 0;
+}
+
+.sidebar[data-collapsed='true'] a {
+  width: 36px;
+  justify-content: center;
+  margin-inline: auto;
+  padding-inline: 0;
+}
+
 @media (max-width: 790px) {
   .sidebar {
     flex-flow: row wrap;
@@ -130,7 +191,11 @@ const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
     gap: 4px 10px;
     border-inline-end: 0;
     border-block-end: 1px solid hsl(var(--border));
-    padding: 8px 10px;
+    padding: 6px 10px;
+  }
+
+  .sidebar-heading {
+    padding-inline-start: 0;
   }
 
   .navigation,
@@ -146,12 +211,12 @@ const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
 }
 
 @media (max-width: 560px) {
-  .navigation {
+  .sidebar[data-collapsed='false'] .navigation {
     order: 1;
     width: 100%;
   }
 
-  .navigation a {
+  .sidebar[data-collapsed='false'] .navigation a {
     flex: 1 0 auto;
     justify-content: center;
     padding-inline: 5px;

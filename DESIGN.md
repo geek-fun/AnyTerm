@@ -1,6 +1,6 @@
 # AnyTerm desktop design
 
-AnyTerm opens on Home with the host inventory and keychains in adjacent columns. Terminal, Monitoring, Agents, and Settings are always available in the main navigation. At smaller widths the navigation wraps above the active view and two-column pages stack.
+AnyTerm opens on Home with the host inventory and keychains in adjacent columns. Terminal, Monitoring, Agents, and Settings are always available in the main navigation. The sidebar toggle keeps every destination available as an icon and remembers the chosen width. At smaller widths navigation moves above the active view and two-column pages stack.
 
 ## Color and typography
 
@@ -15,3 +15,4 @@ AnyTerm opens on Home with the host inventory and keychains in adjacent columns.
 - Terminal keeps active PTYs and scrollback alive while the user visits other views. Status and recovery actions belong next to the host identity. The session tools panel links to Agents.
 - Monitoring samples connected Linux hosts while the view is active. The selected host has a CPU history and current memory, root disk, latency, and uptime details. The host table switches the selection, and Open terminal returns to the associated session.
 - Agents provides Activity and Client access surfaces. Their empty and unavailable states reflect the current vault and agent bridge availability.
+- Settings has a section list beside its detail panel. General contains language, Appearance contains theme, and About contains app details.
