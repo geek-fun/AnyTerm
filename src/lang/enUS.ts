@@ -18,6 +18,7 @@ export const enUS = {
     retry: 'Retry',
   },
   home: {
+    addItem: 'Add host or keychain',
     hosts: 'Hosts',
     keychains: 'Keychains',
     keychain: 'Keychain',

@@ -49,7 +49,7 @@
         </Select>
       </div>
 
-      <div v-else-if="activeSection.id === 'appearance'" class="setting-row">
+      <div v-else-if="activeSection.id === 'appearance'" class="setting-row theme-setting">
         <div class="setting-label">
           <h3 id="settings-theme-label">{{ $t('setting.theme') }}</h3>
           <p id="settings-theme-help">{{ $t('setting.themeHelp') }}</p>
@@ -62,15 +62,20 @@
           aria-describedby="settings-theme-help"
           @update:model-value="setTheme"
         >
-          <Label
+          <RadioGroupItem
             v-for="theme in themes"
             :key="theme.value"
+            :value="theme.value"
             class="theme-option"
-            :data-selected="String(app.themeType) === theme.value"
           >
-            <RadioGroupItem :value="theme.value" :aria-label="$t(theme.label)" />
-            {{ $t(theme.label) }}
-          </Label>
+            <ThemePreview :mode="theme.preview" />
+            <span class="theme-caption">
+              {{ $t(theme.label) }}
+              <RadioGroupIndicator as-child
+                ><Check :size="15" aria-hidden="true"
+              /></RadioGroupIndicator>
+            </span>
+          </RadioGroupItem>
         </RadioGroup>
       </div>
 
@@ -95,13 +100,15 @@
 </template>
 
 <script setup lang="ts">
-import { ArrowUpRight, Info, SlidersHorizontal, SunMoon } from 'lucide-vue-next';
+import { ArrowUpRight, Check, Info, SlidersHorizontal, SunMoon } from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
 import { isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { RadioGroup } from '@/components/ui/radio-group';
+import { RadioGroupIndicator, RadioGroupItem } from 'radix-vue';
+import ThemePreview from './components/theme-preview.vue';
 import {
   Select,
   SelectContent,
@@ -141,10 +148,10 @@ const activeSection = computed(
 );
 
 const themes = [
-  { value: '0', label: 'setting.auto' },
-  { value: '2', label: 'setting.light' },
-  { value: '1', label: 'setting.dark' },
-];
+  { value: '0', label: 'setting.auto', preview: 'system' },
+  { value: '2', label: 'setting.light', preview: 'light' },
+  { value: '1', label: 'setting.dark', preview: 'dark' },
+] as const;
 
 function setTheme(value: unknown) {
   const theme = themes.find(option => option.value === value);
@@ -263,27 +270,50 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
   max-width: 100%;
 }
 
+.theme-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
 .theme-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .theme-option {
-  display: flex;
-  min-height: 34px;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  min-width: 0;
+  gap: 9px;
   border: 1px solid hsl(var(--border));
-  border-radius: 5px;
-  padding: 4px 8px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
+  border-radius: 8px;
+  background: hsl(var(--surface));
+  padding: 8px;
+  text-align: start;
 }
 
-.theme-option:is(:hover, [data-selected='true']) {
+.theme-option:hover {
   background: hsl(var(--accent));
+}
+
+.theme-option[data-state='checked'] {
+  border-color: hsl(var(--ring));
+}
+
+.theme-caption {
+  display: flex;
+  min-height: 23px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 5px;
+  padding-inline: 2px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.theme-caption svg {
+  color: hsl(var(--primary-text));
 }
 
 @media (max-width: 620px) {
