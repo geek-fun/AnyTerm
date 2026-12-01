@@ -1,157 +1,163 @@
 <template>
-  <div ref="terminalContainer" class="terminal-container"></div>
+  <div ref="container" class="terminal-container"></div>
 </template>
 
 <script setup lang="ts">
-import { invoke, Channel } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import '@xterm/xterm/css/xterm.css';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from 'xterm-addon-fit';
-import { Connection, useSecretStore } from '../../../store';
-import { useLang } from '../../../lang';
-import { ulid } from 'ulidx';
+import '@xterm/xterm/css/xterm.css';
+import { useLang } from '@/lang';
+import { useSecretStore } from '@/store';
+import { useSessionStore } from '@/store/sessionStore';
+import type { TerminalSession } from '@/store/sessionStore';
+import { sshCredentials, sshErrorText } from '@/common/ssh';
 
-const props = defineProps({
-  connectRef: {
-    type: Object as () => Connection,
-    required: true,
-  },
-});
-
+const props = defineProps<{ session: TerminalSession; active: boolean }>();
+const { t } = useLang();
+const store = useSessionStore();
 const secretStore = useSecretStore();
-const { getSecret, loadSecrets } = secretStore;
-const lang = useLang();
-
-const terminalContainer = ref();
-const sessionId = ulid();
-// set the moment the tab is unmounted; everything below resumes from an await with a check
+const container = ref<HTMLElement>();
+const sessionId = props.session.id;
 let disposed = false;
-let unlistenClosed: UnlistenFn | undefined;
-let resizeObserver: ResizeObserver | undefined;
+let opened = false;
+let started = false;
+let disconnected = false;
+let unlisten: UnlistenFn | undefined;
+let observer: ResizeObserver | undefined;
+let themeObserver: MutationObserver | undefined;
+let queue: Promise<unknown> = Promise.resolve();
+let connectRequest: Promise<unknown> | undefined;
 
+const readToken = (name: string) =>
+  `hsl(${getComputedStyle(document.documentElement).getPropertyValue(name).trim()})`;
+const terminalTheme = () => ({
+  background: readToken('--terminal-background'),
+  foreground: readToken('--terminal-foreground'),
+  cursor: readToken('--terminal-foreground'),
+  selectionBackground: '#536782',
+  brightBlack: '#a5abb4',
+  red: '#ee8f93',
+});
 const terminal = new Terminal({
   cursorBlink: true,
   fontSize: 13,
-  fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+  fontFamily: 'Menlo, Consolas, "Courier New", monospace',
+  theme: terminalTheme(),
 });
 const fitAddon = new FitAddon();
 terminal.loadAddon(fitAddon);
-
-// base64 -> raw bytes: keeps multi-byte characters intact across chunk boundaries
-const b64ToBytes = (b64: string): Uint8Array => {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
+const channel = new Channel<string>();
+channel.onmessage = output => {
+  if (!disposed)
+    terminal.write(Uint8Array.from(atob(output), character => character.charCodeAt(0)));
 };
 
-// backend errors are `CODE: detail`; the codes a user can act on get a localized message
-const errorText = (e: unknown): string => {
-  const [code, ...detail] = String(e).split(': ');
-  switch (code) {
-    case 'AUTH_FAILED':
-      return lang.t('ssh.unAuthorized');
-    case 'HOST_KEY_CHANGED':
-      return lang.t('ssh.hostKeyChanged', { path: detail.join(': ') });
-    case 'REQUEST_DENIED':
-      return lang.t('ssh.requestDenied', { request: detail.join(': ') });
-    case 'SSH_CONNECT_TIMEOUT':
-      return lang.t('ssh.connectTimeout', { target: detail.join(': ') });
-    default:
-      return String(e);
-  }
-};
+function enqueue(command: string, args: Record<string, string | number>) {
+  if (props.session.status !== 'connected') return;
+  queue = queue
+    .then(() => {
+      if (!disposed && !disconnected) return invoke(command, { sessionId, ...args });
+    })
+    .catch(() => {});
+}
 
-// remote output arrives as base64 over a Tauri channel
-const onEvent = new Channel<string>();
-onEvent.onmessage = (b64: string) => {
-  if (!disposed) terminal.write(b64ToBytes(b64));
-};
-// releasing a JS-created channel is missing from Tauri's typings; the method exists at
-// runtime, and the optional call keeps an API change from ever breaking unmount
-const releaseChannel = (channel: Channel<string>) =>
+terminal.onData(data => enqueue('ssh_write', { data }));
+terminal.onResize(({ cols, rows }) => enqueue('ssh_resize', { cols, rows }));
+
+function fit(focus = false) {
+  if (!opened || !props.active || !container.value?.clientWidth || !container.value.clientHeight)
+    return;
+  fitAddon.fit();
+  if (focus) terminal.focus();
+}
+
+watch(
+  () => props.active,
+  active => {
+    if (active) fit(true);
+  },
+  { flush: 'post' },
+);
+onActivated(() => nextTick(() => fit(true)));
+
+const disconnect = () => invoke('ssh_disconnect', { sessionId }).catch(() => {});
+function releaseChannel() {
   (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
+}
 
-// the backend runs every invoke on its own task, so concurrent calls are not ordered:
-// each write and resize waits for the previous one to keep the input stream intact
-let queue: Promise<unknown> = Promise.resolve();
-const enqueue = (action: () => Promise<unknown>) => {
-  queue = queue.then(action).catch(() => {});
-};
-
-// keyboard input goes straight into the SSH channel
-terminal.onData(data => {
-  enqueue(() => invoke('ssh_write', { sessionId, data }));
-});
-// keep the remote PTY size in sync with the rendered grid
-terminal.onResize(({ cols, rows }) => {
-  enqueue(() => invoke('ssh_resize', { sessionId, cols, rows }));
-});
-
-// registered synchronously: Vue ignores lifecycle hooks registered after an await
 onUnmounted(() => {
   disposed = true;
-  resizeObserver?.disconnect();
-  unlistenClosed?.();
+  observer?.disconnect();
+  themeObserver?.disconnect();
+  unlisten?.();
   terminal.dispose();
-  invoke('ssh_disconnect', { sessionId })
-    .catch(() => {})
-    // once the backend has let go of the session, its channel has no consumer left
-    .finally(() => releaseChannel(onEvent));
+  if (started) {
+    void Promise.resolve(connectRequest)
+      .catch(() => {})
+      .then(disconnect)
+      .finally(releaseChannel);
+  } else {
+    releaseChannel();
+  }
 });
 
 onMounted(async () => {
-  await loadSecrets();
-  if (disposed) return;
-
-  const { host, port, secretId } = props.connectRef;
-  const secret = await getSecret(secretId);
-  if (disposed) return;
-
-  terminal.open(terminalContainer.value);
-  fitAddon.fit();
-  terminal.focus();
-  terminal.write(`\x1b[90m${lang.t('ssh.connecting')}\x1b[0m\r\n`);
-
-  unlistenClosed = await listen<string>('ssh-closed', event => {
-    if (event.payload === sessionId) {
-      terminal.write(`\r\n\x1b[31m${lang.t('ssh.connectionClosed')}\x1b[0m\r\n`);
-    }
+  if (!container.value) return;
+  terminal.open(container.value);
+  opened = true;
+  fit(true);
+  observer = new ResizeObserver(() => fit());
+  observer.observe(container.value);
+  themeObserver = new MutationObserver(() => {
+    terminal.options.theme = terminalTheme();
   });
-  if (disposed) {
-    unlistenClosed();
-    return;
-  }
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  terminal.writeln(`\x1b[90m${t('ssh.connecting')}\x1b[0m`);
 
-  resizeObserver = new ResizeObserver(() => fitAddon.fit());
-  resizeObserver.observe(terminalContainer.value);
-
-  const dim = fitAddon.proposeDimensions();
   try {
-    await invoke('ssh_connect', {
-      args: {
-        sessionId,
-        host,
-        port,
-        username: secret?.username,
-        password: secret?.password,
-        cols: dim?.cols ?? 80,
-        rows: dim?.rows ?? 24,
-      },
-      onEvent,
+    if (!isTauri()) throw new Error(t('sessions.desktopRequired'));
+    await secretStore.loadSecrets();
+    if (disposed) return;
+    const connection = props.session.connection;
+    const credentials = sshCredentials(
+      connection,
+      secretStore.secrets.find(secret => secret.id === connection.secretId),
+    );
+    unlisten = await listen<string>('ssh-closed', event => {
+      if (event.payload !== sessionId || disposed) return;
+      disconnected = true;
+      store.update(sessionId, 'disconnected');
+      terminal.writeln(`\r\n\x1b[90m${t('ssh.connectionClosed')}\x1b[0m`);
+      void Promise.resolve(connectRequest)
+        .catch(() => {})
+        .then(disconnect);
     });
-  } catch (e) {
-    if (!disposed) terminal.write(`\r\n\x1b[31m${errorText(e)}\x1b[0m\r\n`);
+    if (disposed) {
+      unlisten();
+      return;
+    }
+
+    started = true;
+    connectRequest = invoke('ssh_connect', {
+      args: { ...credentials, sessionId, cols: terminal.cols, rows: terminal.rows },
+      onEvent: channel,
+    });
+    await connectRequest;
+    if (disposed) return;
+    if (disconnected) {
+      await disconnect();
+      return;
+    }
+    store.update(sessionId, 'connected', { username: credentials.username });
+    enqueue('ssh_resize', { cols: terminal.cols, rows: terminal.rows });
+  } catch (error) {
+    if (disposed) return;
+    const detail = sshErrorText(error, (key, values) => t(key, values ?? {}));
+    store.update(sessionId, 'error', { error: detail });
+    terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
   }
-  // a resize during the handshake could not reach the session yet, so sync the size once more
-  const size = fitAddon.proposeDimensions();
-  if (size && !disposed) {
-    enqueue(() => invoke('ssh_resize', { sessionId, cols: size.cols, rows: size.rows }));
-  }
-  // the tab may have been closed while connecting: the disconnect sent on unmount can no
-  // longer race ahead of the session registration, so make sure one lands
-  if (disposed) invoke('ssh_disconnect', { sessionId }).catch(() => {});
 });
 </script>
 
@@ -159,5 +165,6 @@ onMounted(async () => {
 .terminal-container {
   width: 100%;
   height: 100%;
+  padding: 10px 12px;
 }
 </style>

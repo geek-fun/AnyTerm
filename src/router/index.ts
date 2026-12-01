@@ -1,52 +1,34 @@
 import { createMemoryHistory, createRouter } from 'vue-router';
 
-const router = createRouter({
+export default createRouter({
   history: createMemoryHistory(),
-  scrollBehavior: () => ({ left: 0, top: 0 }),
   routes: [
     {
       path: '/',
-      name: 'Layout',
-      meta: {
-        keepAlive: false,
-      },
       component: () => import('../layout/index.vue'),
-      redirect: '/ssh',
       children: [
+        { path: '', name: 'Home', component: () => import('../views/home/index.vue') },
         {
-          name: 'SSH',
-          path: '/ssh',
-          meta: {
-            keepAlive: false,
-          },
-          component: () => import('../views/./ssh/index.vue'),
+          path: 'terminal',
+          alias: '/ssh',
+          name: 'Terminal',
+          component: () => import('../views/ssh/index.vue'),
         },
         {
-          name: 'Secret',
-          path: '/secret',
-          meta: {
-            keepAlive: false,
-          },
-          component: () => import('../views/secret/index.vue'),
+          path: 'monitoring',
+          name: 'Monitoring',
+          component: () => import('../views/monitoring/index.vue'),
         },
+        { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
         {
-          name: 'History',
-          path: '/history',
-          meta: {
-            keepAlive: false,
-          },
-          component: () => import('../views/history/index.vue'),
-        },
-        {
-          name: 'Setting',
-          path: '/setting',
-          meta: {
-            keepAlive: false,
-          },
+          path: 'settings',
+          alias: '/setting',
+          name: 'Settings',
           component: () => import('../views/setting/index.vue'),
         },
+        { path: 'secret', redirect: { name: 'Home' } },
+        { path: 'history', redirect: { name: 'Home' } },
       ],
     },
   ],
 });
-export default router;

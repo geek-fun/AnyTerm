@@ -3,6 +3,7 @@
     <DialogContent class="max-w-lg">
       <DialogHeader>
         <DialogTitle>{{ modalTitle }}</DialogTitle>
+        <DialogDescription>{{ $t('home.keychainDescription') }}</DialogDescription>
       </DialogHeader>
       <div class="grid gap-4">
         <div class="grid gap-1.5">
@@ -19,8 +20,8 @@
         @update:model-value="value => (formData.type = value as SecretType)"
       >
         <TabsList class="w-full">
-          <TabsTrigger value="SSH_KEY" class="flex-1">SSH Keys</TabsTrigger>
-          <TabsTrigger value="PASSWORD" class="flex-1">Username/Password</TabsTrigger>
+          <TabsTrigger value="SSH_KEY" class="flex-1">{{ $t('home.sshKey') }}</TabsTrigger>
+          <TabsTrigger value="PASSWORD" class="flex-1">{{ $t('home.password') }}</TabsTrigger>
         </TabsList>
         <TabsContent value="SSH_KEY" class="grid gap-4">
           <div class="grid gap-1.5">
@@ -62,10 +63,11 @@
           </div>
         </TabsContent>
       </Tabs>
+      <p v-if="error" class="text-sm text-destructive-text" role="alert">{{ error }}</p>
       <DialogFooter class="mt-2">
         <Button variant="outline" @click="closeModal">{{ $t('dialogOps.cancel') }}</Button>
         <Button :disabled="saveLoading" @click="submitSaveSecret">
-          {{ $t('dialogOps.confirm') }}
+          {{ $t('common.save') }}
         </Button>
       </DialogFooter>
     </DialogContent>
@@ -76,6 +78,7 @@
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -95,10 +98,11 @@ const showModal = ref(false);
 const modalTitle = ref('');
 const saveLoading = ref(false);
 const submitted = ref(false);
+const error = ref('');
 
 const defaultFormData = (): Secret => ({
   name: '',
-  type: SecretType.SSH_KEY,
+  type: SecretType.PASSWORD,
   priKey: '',
   pubKey: '',
   username: '',
@@ -106,10 +110,11 @@ const defaultFormData = (): Secret => ({
 });
 const formData = ref<Secret>(defaultFormData());
 
-const showMedal = (secret: Secret | null) => {
+const open = (secret?: Secret) => {
   submitted.value = false;
+  error.value = '';
   formData.value = secret ? { ...defaultFormData(), ...secret } : defaultFormData();
-  modalTitle.value = secret ? t('secret.edit') : t('secret.new');
+  modalTitle.value = secret ? t('home.editKeychain') : t('home.addKeychain');
   showModal.value = true;
 };
 
@@ -119,13 +124,33 @@ const closeModal = () => {
 };
 
 const submitSaveSecret = async () => {
+  if (saveLoading.value) return;
   submitted.value = true;
-  if (!formData.value.name) return;
+  error.value = '';
+  const secret = { ...formData.value, name: formData.value.name.trim() };
+  if (!secret.name) return;
+  if (secret.type === SecretType.PASSWORD && !secret.username?.trim()) {
+    error.value = t('secret.formValidation.usernameRequired');
+    return;
+  }
+  if (secret.type === SecretType.PASSWORD && !secret.password) {
+    error.value = t('secret.formValidation.passwordRequired');
+    return;
+  }
+  if (secret.type === SecretType.SSH_KEY && !secret.priKey?.trim()) {
+    error.value = t('secret.formValidation.priKeyRequired');
+    return;
+  }
   saveLoading.value = true;
-  await saveSecret({ ...formData.value });
-  closeModal();
-  saveLoading.value = false;
+  try {
+    await saveSecret(secret);
+    closeModal();
+  } catch {
+    error.value = t('home.saveFailed');
+  } finally {
+    saveLoading.value = false;
+  }
 };
 
-defineExpose({ showMedal });
+defineExpose({ open });
 </script>
