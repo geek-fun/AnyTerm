@@ -26,26 +26,22 @@ export const useSecretStore = defineStore('secretStore', {
     };
   },
   persist: true,
-  getters: {},
   actions: {
     async loadSecrets() {
       const secrets = (await secretDataSource.getSecrets()) || this.secrets;
       this.secrets = secrets as Secret[];
     },
     async saveSecret(secret: Secret) {
-      if (!secret.id) {
-        secret.id = ulid();
-        this.secrets.push(secret);
-      } else {
-        const index = this.secrets.findIndex(s => s.id === secret.id);
-        this.secrets[index] = secret;
-      }
-      await secretDataSource.saveSecret(secret);
+      const saved = { ...secret, id: secret.id ?? ulid() };
+      await secretDataSource.saveSecret(saved);
+      const index = this.secrets.findIndex(entry => entry.id === saved.id);
+      if (index < 0) this.secrets.push(saved);
+      else this.secrets[index] = saved;
     },
     async removeSecret(secret: Secret) {
-      const index = this.secrets.findIndex(s => s.id === secret.id);
-      this.secrets.splice(index, 1);
+      if (!secret.id) return;
       await secretDataSource.removeSecret(secret);
+      this.secrets = this.secrets.filter(entry => entry.id !== secret.id);
     },
     async getSecret(secretId: string) {
       return this.secrets.find(({ id }) => id === secretId);

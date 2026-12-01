@@ -1,33 +1,44 @@
 <template>
-  <div class="h-full w-full p-4">
-    <Tabs default-value="basic" class="h-full flex gap-8">
-      <TabsList
-        class="flex flex-col items-stretch h-fit w-40 border-r border-border rounded-none bg-transparent p-0 gap-1 py-4"
-      >
-        <TabsTrigger
-          value="basic"
-          class="w-full justify-end data-[state=active]:bg-transparent data-[state=active]:text-primary-text data-[state=active]:font-semibold rounded-r-md px-4"
-        >
-          {{ $t('setting.basic') }}
-        </TabsTrigger>
-        <TabsTrigger
-          value="about"
-          class="w-full justify-end data-[state=active]:bg-transparent data-[state=active]:text-primary-text data-[state=active]:font-semibold rounded-r-md px-4"
-        >
-          {{ $t('setting.about') }}
-        </TabsTrigger>
-      </TabsList>
-      <TabsContent value="basic" class="mt-0 pt-4">
-        <basic-setting />
-      </TabsContent>
-      <TabsContent value="about" class="mt-0 pt-4">
-        <basic-setting />
-      </TabsContent>
-    </Tabs>
-  </div>
+  <section>
+    <header class="page-header">
+      <h1>{{ $t('navigation.settings') }}</h1>
+    </header>
+    <div class="settings-content">
+      <BasicSetting />
+      <section class="about">
+        <h2>{{ $t('setting.about') }}</h2>
+        <Button variant="link" class="px-0" @click="openRepository">
+          {{ $t('aside.github') }} <ArrowUpRight :size="14" aria-hidden="true" />
+        </Button>
+      </section>
+    </div>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ArrowUpRight } from 'lucide-vue-next';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { Button } from '@/components/ui/button';
 import BasicSetting from './components/basic.vue';
+
+const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
 </script>
+
+<style scoped>
+.settings-content {
+  display: grid;
+  max-width: 650px;
+  gap: 24px;
+  padding: 20px var(--page-gutter);
+}
+
+.about {
+  border-block-start: 1px solid hsl(var(--border));
+  padding-block-start: 16px;
+}
+
+.about h2 {
+  font-size: 15px;
+  font-weight: 630;
+}
+</style>

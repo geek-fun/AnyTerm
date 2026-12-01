@@ -13,6 +13,8 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
+
+mod monitoring;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -24,14 +26,25 @@ const KEEPALIVE_MAX: usize = 3;
 
 /// Everything needed to route SSH stream events for one tab.
 struct ForwardingHandler {
-    session_id: String,
     host: String,
     port: u16,
     known_hosts: PathBuf,
-    on_event: Channel<String>,
-    app: AppHandle,
+
     host_key_rejected: Arc<AtomicBool>,
-    close: CloseSignal,
+    close: Option<ShellClose>,
+}
+
+#[derive(Clone)]
+struct ShellClose {
+    app: AppHandle,
+    session_id: String,
+    signal: CloseSignal,
+}
+
+impl ShellClose {
+    fn notify(&self) {
+        self.signal.notify(&self.app, &self.session_id);
+    }
 }
 
 /// Reports the end of a session to its tab: once per session, and only once the tab owns it
@@ -87,36 +100,15 @@ impl client::Handler for ForwardingHandler {
         Ok(false)
     }
 
-    // Remote output -> base64 (byte-safe across chunk boundaries) -> webview
-    async fn data(
-        &mut self,
-        _channel: russh::ChannelId,
-        data: &[u8],
-        _session: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        let _ = self
-            .on_event
-            .send(base64::engine::general_purpose::STANDARD.encode(data));
-        Ok(())
-    }
-
-    // The shell channel closed (e.g. `exit`): tell the tab so it can show a notice.
-    async fn channel_close(
-        &mut self,
-        _channel: russh::ChannelId,
-        _session: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        self.close.notify(&self.app, &self.session_id);
-        Ok(())
-    }
-
     // The connection itself ended: network drop, keepalive timeout, a disconnect from either
     // side. russh reports this here, not as a channel close.
     async fn disconnected(
         &mut self,
         reason: DisconnectReason<Self::Error>,
     ) -> Result<(), Self::Error> {
-        self.close.notify(&self.app, &self.session_id);
+        if let Some(close) = &self.close {
+            close.notify();
+        }
         match reason {
             // an error has to be returned again for the session's join handle to see it too
             DisconnectReason::ReceivedDisconnect(_) => Ok(()),
@@ -133,16 +125,21 @@ struct SshSession {
 #[derive(Default)]
 struct SshSessions(AsyncMutex<HashMap<String, SshSession>>);
 
+#[derive(serde::Deserialize)]
+struct AuthArgs {
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+}
+
 /// Arguments of `ssh_connect`, sent by the webview as a single `args` object.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectArgs {
     session_id: String,
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
-    /// Size of the terminal that is already rendered, so the shell starts on the right grid.
+    #[serde(flatten)]
+    authentication: AuthArgs,
     cols: u32,
     rows: u32,
 }
@@ -155,21 +152,90 @@ fn known_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("known_hosts"))
 }
 
-/// Waits for the server's answer to a channel request that asked for one.
-async fn expect_reply(read_half: &mut ChannelReadHalf, request: &str) -> Result<(), String> {
+fn emit_terminal_data(on_event: &Channel<String>, data: &[u8]) {
+    let _ = on_event.send(base64::engine::general_purpose::STANDARD.encode(data));
+}
+
+/// Waits for a PTY or shell reply and preserves data sent before the reply.
+async fn expect_reply(
+    read_half: &mut ChannelReadHalf,
+    request: &str,
+    on_event: &Channel<String>,
+) -> Result<(), String> {
     loop {
         match read_half.wait().await {
             Some(ChannelMsg::Success) => return Ok(()),
             Some(ChannelMsg::Failure) => return Err(format!("REQUEST_DENIED: {request}")),
-            // window adjustments and early output need no answer here
-            Some(_) => continue,
-            None => {
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                emit_terminal_data(on_event, &data);
+            }
+            Some(ChannelMsg::Close) | None => {
                 return Err(format!(
                     "SSH_CONNECT_FAILED: channel closed before the {request} reply"
                 ))
             }
+            _ => {}
         }
     }
+}
+
+async fn connect_authenticated(
+    known_hosts: PathBuf,
+    args: AuthArgs,
+    close: Option<ShellClose>,
+) -> Result<Handle<ForwardingHandler>, String> {
+    let AuthArgs {
+        host,
+        port,
+        username,
+        password,
+    } = args;
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE_INTERVAL),
+        keepalive_max: KEEPALIVE_MAX,
+        nodelay: true,
+        ..Default::default()
+    });
+    let key_rejected = Arc::new(AtomicBool::new(false));
+    let handler = ForwardingHandler {
+        host: host.clone(),
+        port,
+        known_hosts: known_hosts.clone(),
+        host_key_rejected: key_rejected.clone(),
+        close,
+    };
+    let mut handle = client::connect(config, (host, port), handler)
+        .await
+        .map_err(|error| {
+            if key_rejected.load(Ordering::SeqCst) {
+                format!("HOST_KEY_CHANGED: {}", known_hosts.display())
+            } else {
+                format!("SSH_CONNECT_FAILED: {error}")
+            }
+        })?;
+    let authenticated = handle
+        .authenticate_password(username, password)
+        .await
+        .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+    if !authenticated.success() {
+        return Err("AUTH_FAILED: authorization failed".to_string());
+    }
+    Ok(handle)
+}
+
+#[tauri::command]
+async fn ssh_test_connection(app: AppHandle, args: AuthArgs) -> Result<(), String> {
+    let target = format!("{}:{}", args.host, args.port);
+    let handle = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        connect_authenticated(known_hosts_path(&app)?, args, None),
+    )
+    .await
+    .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))??;
+    let _ = handle
+        .disconnect(russh::Disconnect::ByApplication, "", "en")
+        .await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -181,92 +247,62 @@ async fn ssh_connect(
 ) -> Result<(), String> {
     let ConnectArgs {
         session_id,
-        host,
-        port,
-        username,
-        password,
+        authentication,
         cols,
         rows,
     } = args;
-    let known_hosts = known_hosts_path(&app)?;
-    let config = Arc::new(client::Config {
-        keepalive_interval: Some(KEEPALIVE_INTERVAL),
-        keepalive_max: KEEPALIVE_MAX,
-        // keystrokes must not wait in Nagle's small-packet queue
-        nodelay: true,
-        ..Default::default()
-    });
-    let handler = ForwardingHandler {
-        session_id: session_id.clone(),
-        host: host.clone(),
-        port,
-        known_hosts: known_hosts.clone(),
-        on_event,
+    let target = format!("{}:{}", authentication.host, authentication.port);
+    let close = ShellClose {
         app: app.clone(),
-        host_key_rejected: Arc::new(AtomicBool::new(false)),
-        close: CloseSignal::default(),
+        session_id: session_id.clone(),
+        signal: CloseSignal::default(),
     };
-    let key_rejected = handler.host_key_rejected.clone();
-    let close = handler.close.clone();
-
-    let connect = async {
-        let mut handle = client::connect(config, (host.clone(), port), handler)
-            .await
-            .map_err(|e| {
-                if key_rejected.load(Ordering::SeqCst) {
-                    // the webview turns this code plus path into a localized message
-                    format!("HOST_KEY_CHANGED: {}", known_hosts.display())
-                } else {
-                    format!("SSH_CONNECT_FAILED: {e}")
-                }
-            })?;
-
-        let authenticated = handle
-            .authenticate_password(username, password)
-            .await
-            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-        if !authenticated.success() {
-            return Err("AUTH_FAILED: authorization failed".to_string());
-        }
-
+    let known_hosts = known_hosts_path(&app)?;
+    let setup = async {
+        let handle =
+            connect_authenticated(known_hosts, authentication, Some(close.clone())).await?;
         let channel = handle
             .channel_open_session()
             .await
-            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-        let (mut read_half, write) = channel.split();
-
+            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+        let (mut read, write) = channel.split();
         write
             .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
             .await
-            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-        expect_reply(&mut read_half, "pty").await?;
-
+            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+        expect_reply(&mut read, "pty", &on_event).await?;
         write
             .request_shell(true)
             .await
-            .map_err(|e| format!("SSH_CONNECT_FAILED: {e}"))?;
-        expect_reply(&mut read_half, "shell").await?;
-        // output is streamed through Handler::data, so the read half has no consumer
-        drop(read_half);
+            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+        expect_reply(&mut read, "shell", &on_event).await?;
+        Ok::<_, String>((handle, read, write))
+    };
+    let (handle, mut read, write) = tokio::time::timeout(CONNECT_TIMEOUT, setup)
+        .await
+        .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))??;
 
-        // from here on the tab owns the session and has to hear when it ends
-        close.set_live();
-        if handle.is_closed() {
-            // it ended before going live, so the handler skipped the notice
-            close.notify(&app, &session_id);
-        }
-        Ok(SshSession {
+    sessions.0.lock().await.insert(
+        session_id,
+        SshSession {
             handle: Arc::new(handle),
             write: Arc::new(write),
-        })
-    };
-
-    // one `?` for the timeout, one for the connect result
-    let session = tokio::time::timeout(CONNECT_TIMEOUT, connect)
-        .await
-        .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {host}:{port}"))??;
-
-    sessions.0.lock().await.insert(session_id, session);
+        },
+    );
+    close.signal.set_live();
+    // Read the PTY channel only. Exec-channel output belongs to its own consumer.
+    tauri::async_runtime::spawn(async move {
+        while let Some(message) = read.wait().await {
+            match message {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    emit_terminal_data(&on_event, &data);
+                }
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        close.notify();
+    });
     Ok(())
 }
 
@@ -345,6 +381,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ssh_connect,
+            ssh_test_connection,
+            monitoring::ssh_sample_resources,
             ssh_write,
             ssh_resize,
             ssh_disconnect

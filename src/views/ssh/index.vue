@@ -1,105 +1,347 @@
 <template>
-  <div class="h-full w-full flex flex-col">
-    <div class="flex items-center gap-1 border-b border-border bg-card px-2">
-      <div
-        v-for="panel in panelsRef"
-        :key="panel.id"
-        class="group flex items-center gap-1.5 rounded-t-md border border-b-0 px-3 py-1.5 text-sm cursor-pointer select-none"
-        :class="
-          panel.name === currentPanelName
-            ? 'border-border bg-background text-primary-text font-medium'
-            : 'border-transparent text-muted-foreground hover:text-foreground'
-        "
-        @click="currentPanelName = panel.name"
+  <section class="terminal-page">
+    <header class="page-header">
+      <h1>{{ $t('navigation.terminal') }}</h1>
+      <Button
+        variant="outline"
+        class="gap-1.5"
+        :disabled="activeSession?.status !== 'connected'"
+        @click="monitorHost"
       >
-        <span class="max-w-40 truncate">{{ panel.name }}</span>
-        <X
-          v-if="panelsRef.length > 1 && panel.name !== 'home'"
-          class="size-3.5 opacity-50 hover:opacity-100"
-          @click.stop="handleClose(panel.name)"
-        />
-      </div>
-      <button
-        v-if="panelsRef.length < 10"
-        class="flex-center size-6 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-        @click="handleAdd"
-      >
-        <Plus class="size-4" />
-      </button>
+        <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
+      </Button>
+    </header>
+
+    <div v-if="!sessions.length" class="empty-page">
+      <Terminal :size="22" aria-hidden="true" />
+      <h2>{{ $t('sessions.empty') }}</h2>
+      <p>{{ $t('sessions.emptyDescription') }}</p>
+      <Button as-child>
+        <RouterLink :to="{ name: 'Home' }">{{ $t('sessions.browseHosts') }}</RouterLink>
+      </Button>
     </div>
-    <div class="flex-1 min-h-0">
-      <div
-        v-for="panel in panelsRef"
-        v-show="panel.name === currentPanelName"
-        :key="panel.id"
-        class="h-full w-full"
-      >
-        <ssh-terminal v-if="panel.terminal" :connect-ref="panel.terminal" />
-        <ssh-list
-          v-else
-          class="ssh-list"
-          @edit-connect="editSshHandler"
-          @establish-connect="event => establishSshHandler(event, panel)"
-        />
-      </div>
+
+    <div v-else class="terminal-columns">
+      <section class="terminal-session" :aria-label="$t('sessions.shell')">
+        <div class="session-bar">
+          <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
+            <div
+              v-for="session in sessions"
+              :key="session.id"
+              class="session-tab"
+              :data-active="activeId === session.id"
+            >
+              <button
+                type="button"
+                :aria-pressed="activeId === session.id"
+                class="session-tab-select"
+                @click="activeId = session.id"
+              >
+                {{ session.connection.name }}
+              </button>
+              <button
+                type="button"
+                class="session-tab-close"
+                :aria-label="$t('sessions.closeTab', { name: session.connection.name })"
+                @click="sessionStore.close(session.id)"
+              >
+                <X :size="14" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                :aria-label="$t('sessions.newTab')"
+                :disabled="sessions.length >= MAX_TERMINAL_SESSIONS"
+              >
+                <Plus :size="17" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="max-h-72 overflow-auto">
+              <DropdownMenuItem
+                v-for="host in hostStore.connections"
+                :key="host.id"
+                @select="sessionStore.open(host, true)"
+              >
+                {{ host.name }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                v-if="!hostStore.connections.length"
+                @select="router.push({ name: 'Home' })"
+              >
+                {{ $t('sessions.browseHosts') }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        <template v-if="activeSession">
+          <div class="session-header">
+            <strong>
+              {{
+                activeSession.username
+                  ? `${activeSession.username}@${activeSession.connection.host}`
+                  : activeSession.connection.host
+              }}
+            </strong>
+            <div class="session-actions">
+              <span class="status" :data-tone="statusTone" role="status">
+                {{ $t(`sessions.status.${activeSession.status}`) }}
+              </span>
+              <Button
+                v-if="canReconnect"
+                type="button"
+                size="sm"
+                variant="outline"
+                @click="reconnect"
+              >
+                {{ $t('sessions.reconnect') }}
+              </Button>
+            </div>
+          </div>
+        </template>
+
+        <p v-if="activeSession?.error" class="page-notice" role="alert">
+          {{ activeSession.error }}
+        </p>
+
+        <div class="terminal-body">
+          <SshTerminal
+            v-for="session in sessions"
+            v-show="activeId === session.id"
+            :key="session.id"
+            :session="session"
+            :active="route.name === 'Terminal' && activeId === session.id"
+          />
+        </div>
+      </section>
+
+      <aside class="terminal-dock" :aria-label="$t('sessions.tools')">
+        <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
+          <button
+            v-for="item in tools"
+            :key="item.id"
+            type="button"
+            :aria-pressed="tool === item.id"
+            @click="tool = item.id"
+          >
+            {{ $t(item.label) }}
+          </button>
+        </div>
+        <div class="terminal-dock-content">
+          <p class="subtle">{{ activeSession?.connection.name }}</p>
+          <h2>{{ $t(tool === 'assistant' ? 'agents.assistant' : 'agents.activity') }}</h2>
+          <p>
+            {{
+              $t(
+                tool === 'assistant'
+                  ? 'agents.assistantUnavailable'
+                  : 'agents.sessionActivityEmpty',
+              )
+            }}
+          </p>
+          <Button as-child variant="outline" size="sm">
+            <RouterLink
+              :to="{
+                name: 'Agents',
+                query: { view: tool === 'assistant' ? 'access' : 'activity' },
+              }"
+            >
+              {{ $t('agents.open') }}
+            </RouterLink>
+          </Button>
+        </div>
+      </aside>
     </div>
-  </div>
-  <ssh-float-menu @add-ssh="addSsh" />
-  <ssh-modal ref="sshModalRef" />
+  </section>
 </template>
 
 <script setup lang="ts">
-import { Plus, X } from 'lucide-vue-next';
-import sshModal from './components/ssh-dialog.vue';
-import sshList from './components/ssh-list.vue';
-import sshTerminal from './components/ssh-terminal.vue';
-import SshFloatMenu from './components/ssh-float-menu.vue';
-import { Connection } from '../../store';
-type Panel = {
-  id: number;
-  name: string;
-  terminal?: Connection;
-};
-// DOM
-const sshModalRef = ref();
+import { Activity, Plus, Terminal, X } from 'lucide-vue-next';
+import { storeToRefs } from 'pinia';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { useConnectionStore } from '@/store';
+import { MAX_TERMINAL_SESSIONS, useSessionStore } from '@/store/sessionStore';
+import SshTerminal from './components/ssh-terminal.vue';
 
-const panelsRef = ref<Array<Panel>>([{ id: 0, name: 'home' }]);
+defineOptions({ name: 'TerminalView' });
 
-const addSsh = () => sshModalRef.value.showMedal();
-const editSshHandler = (row: Connection) => {
-  sshModalRef.value.showMedal(row);
-};
-const establishSshHandler = (row: Connection, panel: Panel) => {
-  const exists = panelsRef.value.filter(p => p.terminal?.id === row.id);
-  const panelIndex = panelsRef.value.findIndex(({ id }) => id === panel.id);
-  const panelName = !exists.length ? row.name : `${row.name}-${exists.length}`;
+const sessionStore = useSessionStore();
+const hostStore = useConnectionStore();
+const { sessions, activeId, activeSession } = storeToRefs(sessionStore);
+const route = useRoute();
+const router = useRouter();
+const tool = ref<'assistant' | 'activity'>('assistant');
+const tools = [
+  { id: 'assistant', label: 'agents.assistant' },
+  { id: 'activity', label: 'agents.activity' },
+] as const;
+const canReconnect = computed(
+  () => activeSession.value?.status === 'disconnected' || activeSession.value?.status === 'error',
+);
+const statusTone = computed(() => {
+  if (activeSession.value?.status === 'connected') return 'success';
+  if (activeSession.value?.status === 'error') return 'error';
+  return undefined;
+});
 
-  if (panel.id === 0) {
-    panelsRef.value.push({ id: panelsRef.value.length + 1, name: panelName, terminal: row });
-  } else {
-    panelsRef.value[panelIndex] = { id: panel.id, name: panelName, terminal: row };
-  }
+function monitorHost() {
+  if (!activeSession.value) return;
+  return router.push({ name: 'Monitoring', query: { session: activeSession.value.id } });
+}
 
-  currentPanelName.value = panelName;
-};
-
-const currentPanelName = ref('home');
-
-const handleAdd = () => {
-  const exists = panelsRef.value.filter(panel => panel.name.startsWith('SSH List'));
-  const name = !exists.length ? 'SSH List' : `SSH List-${exists.length}`;
-
-  panelsRef.value.push({ id: panelsRef.value.length, name });
-  currentPanelName.value = name;
-};
-
-const handleClose = (name: string) => {
-  const { value: panels } = panelsRef;
-  const nameIndex = panels.findIndex(({ name: panelName }) => panelName === name);
-  if (!~nameIndex) return;
-  panels.splice(nameIndex, 1);
-  if (name === currentPanelName.value) {
-    currentPanelName.value = panels[Math.min(nameIndex, panels.length - 1)].name;
-  }
-};
+function reconnect() {
+  const session = activeSession.value;
+  if (!session) return;
+  const saved = hostStore.connections.find(connection => connection.id === session.connection.id);
+  sessionStore.reconnect(session.id, saved ?? session.connection);
+}
 </script>
+
+<style scoped>
+.terminal-page {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.terminal-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(215px, 28%);
+  min-height: 0;
+  flex: 1;
+}
+
+.terminal-session {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.session-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  border-block-end: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  padding: 5px 8px;
+}
+
+.session-tabs {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+}
+
+.session-tab {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+  color: hsl(var(--muted-foreground));
+}
+
+.session-tab:is(:hover, [data-active='true']) {
+  background: hsl(var(--accent));
+  color: hsl(var(--foreground));
+}
+
+.session-tab[data-active='true'] {
+  font-weight: 600;
+}
+
+.session-tab-select {
+  max-width: 150px;
+  overflow: hidden;
+  padding: 5px 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-tab-close {
+  margin-inline-end: 3px;
+  border-radius: 4px;
+  padding: 3px;
+}
+
+.session-tab-close:hover {
+  background: hsl(var(--border));
+}
+
+.session-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 10px;
+  min-height: 43px;
+  padding: 6px 13px;
+  overflow-wrap: anywhere;
+}
+
+.session-header strong {
+  font-weight: 600;
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.terminal-body {
+  min-height: 0;
+  flex: 1;
+  background: hsl(var(--terminal-background));
+}
+
+.terminal-dock {
+  min-width: 0;
+  overflow: auto;
+  border-inline-start: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+}
+
+.terminal-dock > .segmented {
+  border-block-end: 1px solid hsl(var(--border));
+  padding: 8px 11px;
+}
+
+.terminal-dock-content {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 16px;
+}
+
+.terminal-dock-content p {
+  color: hsl(var(--muted-foreground));
+}
+
+@media (max-width: 640px) {
+  .terminal-columns {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(210px, 1fr) auto;
+  }
+
+  .terminal-dock {
+    max-height: 35vh;
+    border-inline-start: 0;
+    border-block-start: 1px solid hsl(var(--border));
+  }
+}
+</style>

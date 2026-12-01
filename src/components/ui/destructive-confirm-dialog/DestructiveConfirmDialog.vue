@@ -2,7 +2,6 @@
 import type { HTMLAttributes } from 'vue';
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -10,7 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { TriangleAlert } from 'lucide-vue-next';
 import { cn } from '@/lib/utils';
@@ -48,11 +47,6 @@ function handleOpenChange(open: boolean) {
 function handleConfirm() {
   emit('confirm');
 }
-
-const confirmButtonClass =
-  props.confirmVariant === 'warning'
-    ? buttonVariants({ variant: 'default' })
-    : buttonVariants({ variant: 'destructive' });
 </script>
 
 <template>
@@ -89,15 +83,18 @@ const confirmButtonClass =
       </div>
 
       <AlertDialogFooter class="gap-2 sm:justify-end">
-        <AlertDialogCancel :disabled="props.loading"> Cancel </AlertDialogCancel>
-        <AlertDialogAction
-          :class="confirmButtonClass"
+        <AlertDialogCancel :disabled="props.loading">
+          {{ $t('dialogOps.cancel') }}
+        </AlertDialogCancel>
+        <Button
+          type="button"
+          :variant="props.confirmVariant === 'warning' ? 'default' : 'destructive'"
           :disabled="props.loading"
-          @click.prevent="handleConfirm"
+          @click="handleConfirm"
         >
           <Spinner v-if="props.loading" size="sm" class="mr-1.5" />
           {{ props.confirmLabel }}
-        </AlertDialogAction>
+        </Button>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>

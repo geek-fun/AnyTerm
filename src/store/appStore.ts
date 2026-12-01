@@ -5,7 +5,6 @@ export const useAppStore = defineStore('app', {
       themeType: 0, // 0 auto, 1: dark, 2: light
       languageType: 'auto', // 0: auto, 1: zhCN, 2: enUS
       languageName: 'zhCN', // zhCN || enUS
-      connectPannel: true, //
     };
   },
   actions: {
@@ -22,13 +21,10 @@ export const useAppStore = defineStore('app', {
         this.languageName = args;
       }
     },
-    setConnectPannel() {
-      this.connectPannel = !this.connectPannel;
-    },
   },
   persist: {
     // 设置为 true 表示在页面刷新时，Pinia 状态仍然会被保存。
-    pick: ['themeType', 'languageType', 'languageName', 'connectPannel'],
+    pick: ['themeType', 'languageType', 'languageName'],
     storage: localStorage,
   },
 });

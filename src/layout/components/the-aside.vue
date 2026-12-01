@@ -1,150 +1,160 @@
 <template>
-  <div class="w-[60px] box-border h-full flex flex-col border-r border-border">
-    <nav class="flex-1 h-0">
-      <the-aside-icon
-        v-for="item in mainNavList"
-        :key="item.id"
-        :popover-content="$t(`aside.${item.name}`)"
-      >
-        <div class="icon-item" :class="{ active: isActive(item) }" @click="navClick(item)">
-          <GithubIcon v-if="item.id === 'github'" class="size-5" />
-          <component :is="item.icon" v-else class="size-5" />
-        </div>
-      </the-aside-icon>
-    </nav>
-    <div>
-      <the-aside-icon
-        v-for="item in smallNavList"
-        :key="item.id"
-        :popover-content="$t(`aside.${item.name}`)"
-      >
-        <div class="icon-item" :class="{ active: isActive(item) }" @click="navClick(item)">
-          <component :is="item.icon" class="size-5" />
-        </div>
-      </the-aside-icon>
+  <aside class="sidebar">
+    <div class="brand">
+      <span><Terminal :size="15" aria-hidden="true" /></span>AnyTerm
     </div>
-  </div>
+    <nav class="navigation" :aria-label="$t('navigation.main')">
+      <RouterLink v-for="item in navigation" :key="item.name" :to="{ name: item.name }">
+        <component :is="item.icon" :size="16" aria-hidden="true" />
+        {{ $t(item.label) }}
+      </RouterLink>
+    </nav>
+    <div class="sidebar-footer">
+      <RouterLink :to="{ name: 'Settings' }">
+        <Settings :size="16" aria-hidden="true" />
+        {{ $t('navigation.settings') }}
+      </RouterLink>
+      <button type="button" @click="toggleTheme">
+        <SunMoon :size="16" aria-hidden="true" />
+        {{ $t(isDark ? 'appearance.useLight' : 'appearance.useDark') }}
+      </button>
+    </div>
+  </aside>
 </template>
 
 <script setup lang="ts">
-import { Terminal, Folder, KeyRound, History, CircleUser, Settings } from 'lucide-vue-next';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { Activity, Bot, House, Settings, SunMoon, Terminal } from 'lucide-vue-next';
 import { useAppStore } from '../../store';
-import theAsideIcon from './the-aside-icon.vue';
-import GithubIcon from '../../components/icons/GithubIcon.vue';
 
-const router = useRouter();
-const route = useRoute();
-const appStore = useAppStore();
+const app = useAppStore();
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+const systemIsDark = ref(systemTheme.matches);
+const isDark = computed(() => (app.themeType === 0 ? systemIsDark.value : app.themeType === 1));
+const updateSystemTheme = (event: MediaQueryListEvent) => (systemIsDark.value = event.matches);
+onMounted(() => systemTheme.addEventListener('change', updateSystemTheme));
+onUnmounted(() => systemTheme.removeEventListener('change', updateSystemTheme));
 
-const mainNavList = ref([
-  {
-    id: 'ssh',
-    path: '/ssh',
-    name: 'ssh',
-    icon: Terminal,
-    isLink: false,
-  },
-  {
-    id: 'file',
-    path: '/',
-    name: 'file',
-    icon: Folder,
-    isLink: false,
-  },
-  {
-    id: 'secret',
-    path: '/secret',
-    name: 'secret',
-    icon: KeyRound,
-    isLink: false,
-  },
-  {
-    id: 'history',
-    path: '/history',
-    name: 'history',
-    icon: History,
-    isLink: false,
-  },
-  {
-    id: 'github',
-    path: '',
-    name: 'github',
-    icon: null,
-    isLink: true,
-  },
-]);
+const navigation = [
+  { name: 'Home', icon: House, label: 'navigation.home' },
+  { name: 'Terminal', icon: Terminal, label: 'navigation.terminal' },
+  { name: 'Monitoring', icon: Activity, label: 'navigation.monitoring' },
+  { name: 'Agents', icon: Bot, label: 'navigation.agents' },
+];
 
-const smallNavList = ref([
-  {
-    path: '/',
-    id: 'user',
-    icon: CircleUser,
-    name: 'user',
-    isLink: false,
-  },
-  {
-    path: '/setting',
-    id: 'setting',
-    icon: Settings,
-    name: 'setting',
-    isLink: false,
-  },
-]);
-
-interface RouteItem {
-  path: string;
-  id: string;
-  icon: unknown;
-  name: string;
-  isLink: boolean;
-}
-const isActive = (item: RouteItem) => {
-  return item.path === route.path;
-};
-// nav click handler method
-const navClick = (item: RouteItem) => {
-  if (item.isLink && item.id === 'github') {
-    openUrl('https://github.com/geek-fun/AnyTerm');
-  } else {
-    if (route.path === item.path) {
-      appStore.setConnectPannel();
-    } else {
-      router.push({
-        path: item.path,
-      });
-    }
-  }
-};
+const toggleTheme = () => app.setThemeType(isDark.value ? 2 : 1);
 </script>
 
 <style scoped>
-.icon-item {
-  height: 40px;
-  margin: 10px 0;
+.sidebar {
   display: flex;
-  box-sizing: border-box;
-  justify-content: center;
+  min-width: 0;
+  flex-direction: column;
+  gap: 18px;
+  border-inline-end: 1px solid hsl(var(--border));
+  background: hsl(var(--sidebar));
+  padding: 17px 6px 10px;
+}
+
+.brand {
+  display: flex;
   align-items: center;
-  color: hsl(var(--foreground));
-  cursor: pointer;
-  opacity: 0.4;
-  transition: 0.3s;
+  gap: 9px;
+  margin-inline: 6px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.brand span {
+  display: grid;
+  width: 27px;
+  height: 27px;
+  place-items: center;
+  border-radius: 6px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+
+.navigation,
+.sidebar-footer {
+  display: grid;
+  gap: 3px;
+}
+
+.sidebar-footer {
+  margin-block-start: auto;
+}
+
+.sidebar a,
+.sidebar button {
   position: relative;
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  border-radius: 5px;
+  padding: 5px 10px;
+  color: hsl(var(--muted-foreground));
+  text-align: start;
+  white-space: nowrap;
 }
-.icon-item.active {
-  opacity: 1;
+
+.sidebar svg {
+  flex-shrink: 0;
 }
-.icon-item.active::before {
-  content: '';
+
+.sidebar :is(a, button):hover,
+.sidebar a[aria-current='page'] {
+  background: hsl(var(--accent));
+  color: hsl(var(--foreground));
+}
+
+.sidebar a[aria-current='page'] {
+  font-weight: 600;
+}
+
+.sidebar a[aria-current='page']::before {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 4px;
-  background-color: hsl(var(--primary));
+  inset-block: 8px;
+  inset-inline-start: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: hsl(var(--ring));
+  content: '';
 }
-.icon-item:hover {
-  opacity: 0.9;
+
+@media (max-width: 790px) {
+  .sidebar {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 4px 10px;
+    border-inline-end: 0;
+    border-block-end: 1px solid hsl(var(--border));
+    padding: 8px 10px;
+  }
+
+  .navigation,
+  .sidebar-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+  }
+
+  .sidebar-footer {
+    margin: 0 0 0 auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .navigation {
+    order: 1;
+    width: 100%;
+  }
+
+  .navigation a {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 5px;
+  }
 }
 </style>
