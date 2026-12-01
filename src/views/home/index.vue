@@ -2,9 +2,27 @@
   <section class="home-page">
     <header class="page-header">
       <h1>{{ $t('navigation.home') }}</h1>
-      <Button type="button" class="gap-1.5" @click="hostDialog?.open()">
-        <Plus :size="16" aria-hidden="true" />{{ $t('home.addHost') }}
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button
+            type="button"
+            size="icon"
+            class="add-menu-trigger"
+            :aria-label="$t('home.addItem')"
+            :title="$t('home.addItem')"
+          >
+            <Plus :size="18" aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" class="min-w-36">
+          <DropdownMenuItem class="gap-2" @select="hostDialog?.open()">
+            <Server :size="15" aria-hidden="true" />{{ $t('home.addHost') }}
+          </DropdownMenuItem>
+          <DropdownMenuItem class="gap-2" @select="keyDialog?.open()">
+            <KeyRound :size="15" aria-hidden="true" />{{ $t('home.addKeychain') }}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </header>
     <div v-if="loadError" class="page-notice" role="alert">
       {{ $t('home.loadFailed') }}
@@ -100,9 +118,6 @@
       >
         <div class="section-heading">
           <h2 id="keychains-heading">{{ $t('home.keychains') }}</h2>
-          <Button type="button" variant="outline" class="gap-1.5" @click="keyDialog?.open()">
-            <Plus :size="14" aria-hidden="true" />{{ $t('home.addKeychain') }}
-          </Button>
         </div>
         <ul class="keychain-list">
           <li v-for="secret in secrets" :key="secret.id">
@@ -176,7 +191,7 @@
 </template>
 
 <script setup lang="ts">
-import { Ellipsis, KeyRound, LockKeyhole, Plus, Search } from 'lucide-vue-next';
+import { Ellipsis, KeyRound, LockKeyhole, Plus, Search, Server } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
 import { Button } from '@/components/ui/button';
@@ -286,6 +301,10 @@ onMounted(load);
   display: flex;
   min-height: 100%;
   flex-direction: column;
+}
+
+.add-menu-trigger {
+  inline-size: 32px;
 }
 
 .home-columns {

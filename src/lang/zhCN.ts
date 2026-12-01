@@ -18,6 +18,7 @@ export const zhCN = {
     retry: '重试',
   },
   home: {
+    addItem: '添加主机或钥匙串',
     hosts: '主机',
     keychains: '钥匙串',
     keychain: '钥匙串',
