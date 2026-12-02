@@ -4,12 +4,20 @@ export const useAppStore = defineStore('app', {
     return {
       sidebarCollapsed: false,
       keychainsCollapsed: false,
+      updateChecksEnabled: false,
+      updateDiagnosticsEnabled: false,
       themeType: 0, // 0 auto, 1: dark, 2: light
       languageType: 'auto', // 0: auto, 1: zhCN, 2: enUS
       languageName: 'zhCN', // zhCN || enUS
     };
   },
   actions: {
+    setUpdateChecksEnabled(enabled: boolean) {
+      this.updateChecksEnabled = enabled;
+    },
+    setUpdateDiagnosticsEnabled(enabled: boolean) {
+      this.updateDiagnosticsEnabled = enabled;
+    },
     setThemeType(args: number) {
       this.themeType = args;
       localStorage.setItem('theme-type', String(args));
@@ -26,7 +34,15 @@ export const useAppStore = defineStore('app', {
   },
   persist: {
     // 设置为 true 表示在页面刷新时，Pinia 状态仍然会被保存。
-    pick: ['sidebarCollapsed', 'keychainsCollapsed', 'themeType', 'languageType', 'languageName'],
+    pick: [
+      'sidebarCollapsed',
+      'keychainsCollapsed',
+      'themeType',
+      'languageType',
+      'languageName',
+      'updateChecksEnabled',
+      'updateDiagnosticsEnabled',
+    ],
     storage: localStorage,
   },
 });

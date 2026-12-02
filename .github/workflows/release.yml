@@ -1,81 +1,196 @@
 name: distributions release
 
 on:
+  pull_request:
+    branches: [master]
   push:
-    branches:  [master]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  pre-release:
-    strategy:
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-        node-version: [24.x]
-    runs-on: ${{ matrix.os }}
-
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
-      - name: Github checkout
-        uses: actions/checkout@v5
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        if: matrix.os == 'ubuntu-latest'
-      - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v5
+      - uses: actions/checkout@v5
+      - name: Resolve release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::package.json must contain a stable release version (major.minor.patch)"
+            exit 1
+          fi
+
+          tag="v$version"
+          publish=false
+          if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            tag_ref=$(git ls-remote --tags origin "refs/tags/$tag")
+            if [[ -z "$tag_ref" ]]; then
+              publish=true
+            else
+              gh release view "$tag" --json isDraft --jq '.isDraft == false' | grep -qx true
+            fi
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Package ${{ matrix.platform }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            runner: macos-15
+            target: universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - platform: Windows
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            rust-targets: x86_64-pc-windows-msvc
+          - platform: Linux
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust-targets: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'npm'
-      - name: install dependencies (ubuntu only)
-        if: matrix.os == 'ubuntu-latest'
+          toolchain: 1.97.1
+          targets: ${{ matrix.rust-targets }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf
-      - name: install frontend dependencies
-        run: npm ci
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
+      - run: npm ci
       - run: npm run lint:check
       - run: npm audit --audit-level=critical
       - run: npm run test:ci
-      - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v3
+      - name: Build and sign bundles
+        shell: bash
         env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-      - run: npm run build
-      - name: Generate changelog
-        uses: jaywcjlove/changelog-generator@main
-        id: changelog
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag Release
-        uses: jaywcjlove/create-tag-action@main
-        id: tag_release
-        with:
-          prerelease: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-          body: |
-            ${{ steps.changelog.outputs.compareurl }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+          TARGET: ${{ matrix.target }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_DEVELOPER_ID_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_NOTARIZATION_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_NOTARIZATION_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_NOTARIZATION_TEAM_ID || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          mkdir -p release-assets
+          if [[ "$RUNNER_OS" == macOS && -z "$APPLE_CERTIFICATE" && -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            export APPLE_SIGNING_IDENTITY=-
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            : "${APPLE_CERTIFICATE:?Missing Developer ID certificate}"
+            : "${APPLE_CERTIFICATE_PASSWORD:?Missing Developer ID certificate password}"
+            [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]] || {
+              echo "::error::macOS signing requires a Developer ID Application identity"
+              exit 1
+            }
+            : "${APPLE_ID:?Missing Apple notarization account}"
+            : "${APPLE_PASSWORD:?Missing Apple notarization password}"
+            : "${APPLE_TEAM_ID:?Missing Apple notarization team ID}"
+          fi
 
-            ${{ steps.changelog.outputs.changelog }}
-      - name: Release App
-        uses: tauri-apps/tauri-action@v0
-        if: steps.tag_release.outputs.successful
+          if [[ "$PUBLISH" == true ]]; then
+            : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+            : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
+            node -p "require('./src-tauri/tauri.conf.json').plugins.updater.pubkey" > release-assets/updater.pub
+          else
+            # Validation packages use one disposable key per runner.
+            key_dir=$(mktemp -d)
+            npm run tauri -- signer generate --ci --password '' --write-keys "$key_dir/updater.key" >/dev/null
+            export TAURI_SIGNING_PRIVATE_KEY="$(cat "$key_dir/updater.key")"
+            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
+            cp "$key_dir/updater.key.pub" release-assets/updater.pub
+          fi
+
+          node -e 'const fs = require("node:fs"); fs.writeFileSync("updater-config.local.json", JSON.stringify({
+            bundle: { createUpdaterArtifacts: true },
+            plugins: { updater: { pubkey: fs.readFileSync("release-assets/updater.pub", "utf8").trim() } }
+          }))'
+          npm run tauri -- build --ci --target "$TARGET" --config updater-config.local.json -- --locked
+          node scripts/release-assets.mjs collect "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+
+  validate:
+    name: Verify update signatures and manifest
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          path: platform-assets
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Verify release assets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-#          APPLE_ID: ${{ secrets.APPLE_ID }}
-#          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-#          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_PUBLISH: ${{ needs.plan.outputs.publish }}
+        run: node scripts/release-assets.mjs verify
+      - uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ steps.tag_release.outputs.version }}
-          releaseName: ${{ steps.tag_release.outputs.version }}
-          appVersion: "${{ steps.tag_release.outputs.versionNumber }}"
-          releaseBody: |
-            ${{ steps.changelog.outputs.compareurl }}
+          name: verified-release-assets
+          path: release-assets/
+          if-no-files-found: error
 
-            ${{ steps.changelog.outputs.changelog }}
+  publish:
+    name: Publish verified release
+    needs: [plan, validate]
+    if: github.ref == 'refs/heads/master' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release-assets
+          path: release-assets
+      - name: Publish packages and changelog together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          # The generated notes also appear in the in-app updater.
+          if ! gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > release-state.json 2>/dev/null; then
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AnyTerm $RELEASE_TAG" --generate-notes --draft
+            gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > release-state.json
+          fi
 
-          releaseDraft: false
-          prerelease: false
+          jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' release-state.json >/dev/null
+          gh release view "$RELEASE_TAG" --json body --jq .body > release-notes.md
+          node scripts/release-assets.mjs notes
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest

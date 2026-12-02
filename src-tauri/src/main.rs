@@ -15,6 +15,7 @@ use std::sync::{
 use std::time::Duration;
 
 mod monitoring;
+mod updates;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -369,6 +370,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(updates::diagnostic_logger())
         .manage(SshSessions::default())
         .setup(|app| {
             #[cfg(debug_assertions)] // only include this code on debug builds
@@ -385,7 +389,9 @@ fn main() {
             monitoring::ssh_sample_resources,
             ssh_write,
             ssh_resize,
-            ssh_disconnect
+            ssh_disconnect,
+            updates::check_app_update,
+            updates::install_app_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
