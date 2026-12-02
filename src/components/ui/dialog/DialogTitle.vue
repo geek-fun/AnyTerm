@@ -16,7 +16,12 @@ const delegatedProps = computed(() => {
 <template>
   <DialogTitle
     v-bind="delegatedProps"
-    :class="cn('text-base font-semibold leading-none tracking-tight', props.class)"
+    :class="
+      cn(
+        'flex items-center gap-2 text-base font-semibold leading-none tracking-tight [&>svg]:shrink-0 [&>svg]:text-muted-foreground',
+        props.class,
+      )
+    "
   >
     <slot />
   </DialogTitle>

@@ -11,7 +11,10 @@ export const zhCN = {
   },
   common: {
     save: '保存',
+    saving: '正在保存…',
     remove: '删除',
+    removing: '正在删除…',
+    close: '关闭',
     open: '打开',
     actions: '操作',
     loading: '正在加载…',

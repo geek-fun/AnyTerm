@@ -29,6 +29,9 @@
   --status-warning: 34.7 80.6% 28.2%;
   --terminal-background: 216 6.8% 14.3%;
   --terminal-foreground: 195 12.5% 93.7%;
+  --terminal-selection: 214.5 22.1% 41.8%;
+  --terminal-muted: 216 9.1% 67.6%;
+  --terminal-error: 357.5 73.6% 74.7%;
   --radius: 0.5rem;
   --page-gutter: clamp(13px, 2vw, 24px);
 }
@@ -130,6 +133,52 @@ body {
   outline-offset: 2px;
 }
 
+:where(.ui-pressable, .segmented button) {
+  position: relative;
+}
+
+:where(.ui-pressable[data-state='open'], :is(.ui-pressable, .segmented button):active):where(
+    :not(:disabled, [aria-disabled='true'], [data-disabled])
+  )::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  content: '';
+  opacity: 0.16;
+  pointer-events: none;
+}
+
+.ui-pressable[data-state='open']:not(:active)::after {
+  opacity: 0.1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-button {
+    transition:
+      background-color 150ms ease-out,
+      color 150ms ease-out;
+  }
+}
+
+.ui-field[aria-invalid='true'] {
+  --control-focus: var(--destructive-text);
+
+  border-color: hsl(var(--destructive-text));
+}
+
+:is(.ui-field:focus, :is(a, button).ui-pressable:focus-visible):not(:disabled) {
+  border-color: transparent;
+  outline: 2px solid hsl(var(--control-focus, var(--ring)));
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  :is(.ui-field:focus, :is(a, button).ui-pressable:focus-visible):not(:disabled) {
+    outline-color: Highlight;
+  }
+}
+
 .page-header {
   display: flex;
   min-height: 74px;
@@ -207,6 +256,16 @@ body {
   background: hsl(var(--surface));
   padding: 8px var(--page-gutter);
   color: hsl(var(--status-warning));
+}
+
+.page-notice[role='alert'] {
+  color: hsl(var(--destructive-text));
+}
+
+.app-dialog {
+  inline-size: calc(100% - 24px);
+  max-block-size: calc(100% - 24px);
+  overflow: auto;
 }
 
 .segmented {

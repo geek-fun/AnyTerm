@@ -25,4 +25,6 @@ dist-ssr
 /.idea/
 /AnyTerm.iml
 /coverage/
+/test-results/
+/playwright-report/
 /.env

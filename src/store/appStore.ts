@@ -3,6 +3,7 @@ export const useAppStore = defineStore('app', {
   state() {
     return {
       sidebarCollapsed: false,
+      keychainsCollapsed: false,
       themeType: 0, // 0 auto, 1: dark, 2: light
       languageType: 'auto', // 0: auto, 1: zhCN, 2: enUS
       languageName: 'zhCN', // zhCN || enUS
@@ -25,7 +26,7 @@ export const useAppStore = defineStore('app', {
   },
   persist: {
     // 设置为 true 表示在页面刷新时，Pinia 状态仍然会被保存。
-    pick: ['sidebarCollapsed', 'themeType', 'languageType', 'languageName'],
+    pick: ['sidebarCollapsed', 'keychainsCollapsed', 'themeType', 'languageType', 'languageName'],
     storage: localStorage,
   },
 });

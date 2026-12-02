@@ -17,7 +17,9 @@
       <h2>{{ $t('sessions.empty') }}</h2>
       <p>{{ $t('sessions.emptyDescription') }}</p>
       <Button as-child>
-        <RouterLink :to="{ name: 'Home' }">{{ $t('sessions.browseHosts') }}</RouterLink>
+        <RouterLink id="terminal-browse-hosts" :to="{ name: 'Home' }">
+          {{ $t('sessions.browseHosts') }}
+        </RouterLink>
       </Button>
     </div>
 
@@ -32,18 +34,19 @@
               :data-active="activeId === session.id"
             >
               <button
+                :id="`session-tab-${session.id}`"
                 type="button"
                 :aria-pressed="activeId === session.id"
-                class="session-tab-select"
+                class="session-tab-select ui-pressable"
                 @click="activeId = session.id"
               >
                 {{ session.connection.name }}
               </button>
               <button
                 type="button"
-                class="session-tab-close"
+                class="session-tab-close ui-pressable"
                 :aria-label="$t('sessions.closeTab', { name: session.connection.name })"
-                @click="sessionStore.close(session.id)"
+                @click="closeSession(session.id)"
               >
                 <X :size="14" aria-hidden="true" />
               </button>
@@ -89,7 +92,11 @@
               }}
             </strong>
             <div class="session-actions">
-              <span class="status" :data-tone="statusTone" role="status">
+              <span
+                class="status"
+                :data-tone="sessionStatusTone(activeSession.status)"
+                role="status"
+              >
                 {{ $t(`sessions.status.${activeSession.status}`) }}
               </span>
               <Button
@@ -170,8 +177,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useConnectionStore } from '@/store';
-import { MAX_TERMINAL_SESSIONS, useSessionStore } from '@/store/sessionStore';
+import {
+  MAX_TERMINAL_SESSIONS,
+  sessionStatusTone,
+  useConnectionStore,
+  useSessionStore,
+} from '@/store';
 import SshTerminal from './components/ssh-terminal.vue';
 
 defineOptions({ name: 'TerminalView' });
@@ -189,11 +200,13 @@ const tools = [
 const canReconnect = computed(
   () => activeSession.value?.status === 'disconnected' || activeSession.value?.status === 'error',
 );
-const statusTone = computed(() => {
-  if (activeSession.value?.status === 'connected') return 'success';
-  if (activeSession.value?.status === 'error') return 'error';
-  return undefined;
-});
+const closeSession = async (id: string) => {
+  const wasActive = id === activeId.value;
+  sessionStore.close(id);
+  await nextTick();
+  if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
+  else if (!wasActive) document.getElementById(`session-tab-${activeId.value}`)?.focus();
+};
 
 function monitorHost() {
   if (!activeSession.value) return;
@@ -273,9 +286,12 @@ function reconnect() {
 }
 
 .session-tab-close {
+  display: grid;
+  inline-size: 24px;
+  block-size: 24px;
+  place-items: center;
   margin-inline-end: 3px;
   border-radius: 4px;
-  padding: 3px;
 }
 
 .session-tab-close:hover {

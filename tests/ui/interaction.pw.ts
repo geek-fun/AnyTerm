@@ -1,0 +1,341 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { installDesktopFixture } from './desktop-fixture';
+
+const openHome = async (page: Page, failInitialHostLoad = false) => {
+  await page.addInitScript(installDesktopFixture, { failInitialHostLoad });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  if (!failInitialHostLoad)
+    await expect(page.getByText('Example host', { exact: true })).toBeVisible();
+};
+
+const holdRequest = (page: Page, command: string) =>
+  page.evaluate(name => window.anytermFixture.defer(name), command);
+
+const finishRequest = (page: Page, command: string, failure?: string) =>
+  page.evaluate(({ name, failure }) => window.anytermFixture.settle(name, failure), {
+    name: command,
+    failure,
+  });
+
+const callCount = (page: Page, command: string) =>
+  page.evaluate(name => window.anytermFixture.calls.filter(call => call === name).length, command);
+
+const pressLayer = (control: Locator) =>
+  control.evaluate(el => getComputedStyle(el, '::after').content);
+
+const expectSingleFocus = async (control: Locator) => {
+  await expect(control).toBeFocused();
+  await expect(control).toHaveCSS('outline-style', 'solid');
+  await expect(control).toHaveCSS('outline-width', '2px');
+  await expect(control).toHaveCSS('outline-offset', '-2px');
+  await expect(control).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+  await expect(control).toHaveCSS('box-shadow', 'none');
+};
+
+const sampleWidths = (toggle: Locator, selector: string, reverse = false) =>
+  toggle.evaluate(
+    async (control, { selector, reverse }) => {
+      const element = document.querySelector(selector)!;
+      const width = () => element.getBoundingClientRect().width;
+      const initial = width();
+      const points = [initial];
+      let reversed = false;
+      control.click();
+      const start = performance.now();
+      while (performance.now() - start < 350) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const current = width();
+        points.push(current);
+        if (reverse && !reversed && current !== initial) {
+          control.click();
+          reversed = true;
+        }
+      }
+      return points;
+    },
+    { selector, reverse },
+  );
+
+test('pointer-down feedback precedes activation, and input and keyboard focus stay visible', async ({
+  page,
+}) => {
+  await openHome(page);
+  const add = page.getByRole('button', { name: 'Add host or keychain' });
+  const search = page.getByRole('searchbox');
+  await add.hover();
+  expect(await pressLayer(add)).toBe('none');
+  const initialSize = await add.boundingBox();
+  await page.mouse.down();
+  expect(await pressLayer(add)).toBe('""');
+  expect(await add.boundingBox()).toEqual(initialSize);
+  await expect(page.getByRole('menu')).toBeHidden();
+  await page.getByRole('heading', { name: 'Home', exact: true }).hover();
+  await page.mouse.up();
+  await expect(page.getByRole('menu')).toBeHidden();
+
+  const border = await search.evaluate(el => getComputedStyle(el).borderTopColor);
+  await search.click();
+  await expectSingleFocus(search);
+  await expect(search).not.toHaveCSS('border-top-color', border);
+  await page.keyboard.press('Tab');
+  const keychains = page.getByRole('button', { name: 'Keychains', exact: true });
+  await expectSingleFocus(keychains);
+  await expect(keychains).toHaveCSS('transition-property', 'background-color, color');
+  await page.keyboard.down('Space');
+  expect(await pressLayer(keychains)).toBe('""');
+  await page.keyboard.up('Space');
+  await expect(keychains).toHaveAttribute('aria-expanded', 'false');
+  await expectSingleFocus(keychains);
+
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const language = page.getByRole('combobox', { name: 'Language' });
+  await language.press('Space');
+  await expect(page.getByRole('listbox')).toBeVisible();
+  const languageTrigger = page.locator('#settings-language');
+  await expect(languageTrigger).toHaveAttribute('aria-expanded', 'true');
+  expect(await pressLayer(languageTrigger)).toBe('""');
+  await page.keyboard.press('Escape');
+  await expectSingleFocus(language);
+  await page.getByRole('link', { name: 'Appearance' }).click();
+  const dark = page.getByRole('radio', { name: 'Dark', exact: true });
+  await dark.press('Space');
+  await expect(dark).toBeChecked();
+  await expectSingleFocus(dark);
+});
+
+test('add dialog titles reuse action icons and their fields have one focus stroke', async ({
+  page,
+}) => {
+  await openHome(page);
+  const add = page.getByRole('button', { name: 'Add host or keychain' });
+  await add.click();
+  await page.getByRole('menuitem', { name: 'Add host' }).click();
+  const host = page.getByRole('dialog', { name: 'Add host', exact: true });
+  await expect(
+    host
+      .getByRole('heading', { name: 'Add host' })
+      .locator('svg.lucide-server[aria-hidden="true"]'),
+  ).toBeVisible();
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Name', exact: true }));
+  await page.keyboard.press('Tab');
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Host', exact: true }));
+  await page.keyboard.press('Escape');
+  await expect(host).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 385, height: 650 });
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  await add.click();
+  await page.getByRole('menuitem', { name: 'Add keychain' }).click();
+  const keychain = page.getByRole('dialog', { name: 'Add keychain', exact: true });
+  await expect(
+    keychain
+      .getByRole('heading', { name: 'Add keychain' })
+      .locator('svg.lucide-key-round[aria-hidden="true"]'),
+  ).toBeVisible();
+  await expectSingleFocus(keychain.getByRole('textbox', { name: 'Key Name' }));
+  await keychain.getByRole('tab', { name: 'SSH key' }).click();
+  const privateKey = keychain.getByRole('textbox', { name: 'Private Key' });
+  await privateKey.click();
+  await expectSingleFocus(privateKey);
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(privateKey).toHaveCSS('outline-style', 'solid');
+});
+
+test('saving keeps action and cancel bounds stable and handles one request at a time', async ({
+  page,
+}) => {
+  await openHome(page);
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit host' });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  await expect(save).toBeEnabled();
+  const originalAction = await save.boundingBox();
+  const originalCancel = await cancel.boundingBox();
+  const command = 'plugin:store|set';
+  await holdRequest(page, command);
+  await save.click();
+  const pending = dialog.getByRole('button', { name: 'Saving…', exact: true });
+  await expect(pending).toBeDisabled();
+  await expect(pending).toHaveAttribute('aria-busy', 'true');
+  await expect(dialog.getByRole('status')).toHaveText('Saving…');
+  expect(await pending.boundingBox()).toEqual(originalAction);
+  expect(await cancel.boundingBox()).toEqual(originalCancel);
+  const spinner = pending.locator('svg');
+  await expect(spinner).not.toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(spinner).toHaveCSS('animation-name', 'none');
+  await expect(pending).toHaveAccessibleName('Saving…');
+  await expect.poll(() => callCount(page, command)).toBe(1);
+  await dialog.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit());
+  expect(await callCount(page, command)).toBe(1);
+  await finishRequest(page, command, 'Could not save');
+  await expect(dialog.getByRole('alert')).toHaveText('Could not save the changes. Try again.');
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Actions for host Example host' })).toBeFocused();
+});
+
+test('keychain validation focuses and identifies the first invalid field', async ({ page }) => {
+  await openHome(page);
+  await page.getByRole('button', { name: 'Add host or keychain' }).click();
+  await page.getByRole('menuitem', { name: 'Add keychain' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add keychain' });
+  const name = dialog.getByRole('textbox', { name: 'Key Name' });
+  await name.fill('   ');
+  const outline = await name.evaluate(el => getComputedStyle(el).outlineColor);
+  await name.press('Enter');
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAttribute('aria-invalid', 'true');
+  await expect(name).toHaveAccessibleDescription(await dialog.getByRole('alert').innerText());
+  await expectSingleFocus(name);
+  await expect(name).not.toHaveCSS('outline-color', outline);
+  await name.fill('New keychain');
+  await expect(name).not.toHaveAttribute('aria-invalid');
+  await name.press('Enter');
+  await expect(dialog.getByRole('textbox', { name: 'Username' })).toBeFocused();
+});
+
+test('a failed load keeps the banner and action stable through retry', async ({ page }) => {
+  await openHome(page, true);
+  const notice = page.getByRole('alert');
+  const retry = notice.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeEnabled();
+  const original = await retry.boundingBox();
+  const command = 'plugin:store|values';
+  await holdRequest(page, command);
+  await retry.click();
+  const pending = notice.getByRole('button', { name: 'Loading…' });
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(original);
+  await expect.poll(() => callCount(page, command)).toBeGreaterThan(2);
+  await finishRequest(page, command);
+  await expect(notice).toBeHidden();
+  await expect(page.getByText('Example host', { exact: true })).toBeVisible();
+});
+
+test('Keychains eases between widths and skips movement under reduced motion', async ({ page }) => {
+  await openHome(page);
+  const panel = page.getByRole('region', { name: 'Keychains', exact: true });
+  const toggle = page.getByRole('button', { name: 'Keychains', exact: true });
+  const hosts = page.getByRole('region', { name: 'Hosts', exact: true });
+  const originalWidth = (await hosts.boundingBox())!.width;
+  const points = await sampleWidths(toggle, '#home-hosts');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel).toBeHidden();
+  const fullWidth = (await hosts.boundingBox())!.width;
+  expect(fullWidth).toBeGreaterThan(originalWidth);
+  expect(points.filter(width => width > originalWidth && width < fullWidth).length).toBeGreaterThan(
+    2,
+  );
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel).toBeVisible();
+  await expect(page.locator('.home-columns')).toHaveCSS('transition-duration', '0s');
+  expect((await hosts.boundingBox())!.width).toBe(originalWidth);
+});
+
+test('the sidebar reverses from an intermediate width and keeps compact page height steady', async ({
+  page,
+}) => {
+  await openHome(page);
+  const toggle = page.getByRole('button', { name: /sidebar/ });
+  const sidebar = page.locator('.sidebar');
+  const initial = (await sidebar.boundingBox())!.width;
+  const points = await sampleWidths(toggle, '.sidebar');
+  const collapsed = (await sidebar.boundingBox())!.width;
+  expect(points.filter(width => width > collapsed && width < initial).length).toBeGreaterThan(2);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const reversed = await sampleWidths(toggle, '.sidebar', true);
+  expect(reversed.some(width => width > collapsed && width < initial)).toBe(true);
+  expect(reversed.at(-1)).toBe(collapsed);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  await page.setViewportSize({ width: 385, height: 641 });
+  const main = page.getByRole('main');
+  const top = (await main.boundingBox())!.y;
+  await toggle.press('Space');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect((await main.boundingBox())!.y).toBe(top);
+  await expect(toggle).toBeFocused();
+});
+
+test('navigation eases the new destination into view without shifting compact links', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 385, height: 650 });
+  await openHome(page);
+  const links = page.locator('.sidebar a');
+  const positions = () =>
+    links.evaluateAll(anchors =>
+      anchors.map(anchor => {
+        const { x, y, width, height } = anchor.getBoundingClientRect();
+        return [x, y, width, height];
+      }),
+    );
+  const original = await positions();
+  const monitoring = page.getByRole('link', { name: 'Monitoring', exact: true });
+  const frames = await monitoring.evaluate(async link => {
+    const main = document.querySelector('main')!;
+    const frames: { opacity: number; markerScale: number; markerOpacity: number; title: string }[] =
+      [];
+    link.focus();
+    link.click();
+    const start = performance.now();
+    while (performance.now() - start < 1200) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (link.getAttribute('aria-current') !== 'page') continue;
+      const marker = getComputedStyle(link, '::before');
+      const opacity = Number(getComputedStyle(main).opacity);
+      frames.push({
+        opacity,
+        markerScale: new DOMMatrixReadOnly(marker.transform).m22,
+        markerOpacity: Number(marker.opacity),
+        title: main.querySelector('h1')?.textContent?.trim() ?? '',
+      });
+      if (opacity === 1 && frames.length > 1) break;
+    }
+    return frames;
+  });
+  expect(frames.some(frame => frame.opacity > 0.8 && frame.opacity < 1)).toBe(true);
+  expect(frames.some(frame => frame.markerScale > 0.4 && frame.markerScale < 1)).toBe(true);
+  expect(frames.every(frame => frame.markerOpacity === 1 && frame.title === 'Monitoring')).toBe(
+    true,
+  );
+  expect(frames.at(-1)?.opacity).toBe(1);
+  expect(await positions()).toEqual(original);
+  await expect(monitoring).toBeFocused();
+});
+
+test('navigation leaves settings sections immediate and respects reduced motion', async ({
+  page,
+}) => {
+  await openHome(page);
+  const main = page.getByRole('main');
+  const animationCount = () => main.evaluate(el => el.getAnimations().length);
+  await page.getByRole('link', { name: 'Settings', exact: true }).press('Enter');
+  await expect(main.getByRole('heading', { name: 'General' })).toBeVisible();
+  await expect.poll(animationCount).toBe(0);
+  await page.getByRole('link', { name: 'Appearance', exact: true }).press('Enter');
+  await expect(main.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+  expect(await animationCount()).toBe(0);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const agents = page.getByRole('link', { name: 'Agents', exact: true });
+  await agents.press('Enter');
+  await expect(main.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
+  await expect(agents).toHaveAttribute('aria-current', 'page');
+  await expect(agents).toBeFocused();
+  expect(await animationCount()).toBe(0);
+  await expect(main).toHaveCSS('opacity', '1');
+  expect(await agents.evaluate(el => getComputedStyle(el, '::before').transitionDuration)).toBe(
+    '0s',
+  );
+});

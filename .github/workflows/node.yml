@@ -37,6 +37,11 @@ jobs:
       - name: install frontend dependencies
         run: npm ci
       - run: npm run lint:check
+      - name: Test desktop interactions in Chromium
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:ui
       - run: npm audit --audit-level=critical
       - run: npm run test:ci
       - name: Upload coverage reports to Codecov
@@ -48,8 +53,9 @@ jobs:
           verbose: true
           fail_ci_if_error: false
       - run: npm run build
+        if: matrix.os != 'ubuntu-latest'
       # tauri-action does not build on pull_request, so the Rust side is compiled here
-      # (needs the frontend bundle from the previous step)
+      # using the frontend bundle built by the steps above.
       - name: Check Rust
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked
       - uses: tauri-apps/tauri-action@v0

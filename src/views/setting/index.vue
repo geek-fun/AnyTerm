@@ -66,7 +66,7 @@
             v-for="theme in themes"
             :key="theme.value"
             :value="theme.value"
-            class="theme-option"
+            class="theme-option ui-pressable"
           >
             <ThemePreview :mode="theme.preview" />
             <span class="theme-caption">
@@ -297,7 +297,11 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
 }
 
 .theme-option[data-state='checked'] {
-  border-color: hsl(var(--ring));
+  background: hsl(var(--accent));
+}
+
+.theme-option[data-state='checked']:not(:focus-visible) {
+  border-color: hsl(var(--muted-foreground));
 }
 
 .theme-caption {
@@ -310,10 +314,6 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
   padding-inline: 2px;
   font-size: 13px;
   font-weight: 550;
-}
-
-.theme-caption svg {
-  color: hsl(var(--primary-text));
 }
 
 @media (max-width: 620px) {

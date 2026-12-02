@@ -9,3 +9,4 @@ export default store;
 export * from './appStore';
 export * from './connectionStore';
 export * from './secretStore';
+export * from './sessionStore';

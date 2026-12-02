@@ -1,6 +1,6 @@
-import { isTauri } from '../common';
+import { isTauri } from '@tauri-apps/api/core';
 import { connectionClient } from './clients/storeClient.ts';
-import { Connection } from '../store';
+import type { Connection } from '@/store';
 
 const getConnections = async () => {
   if (isTauri()) {

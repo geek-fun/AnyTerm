@@ -11,7 +11,10 @@ export const enUS = {
   },
   common: {
     save: 'Save',
+    saving: 'Saving…',
     remove: 'Remove',
+    removing: 'Removing…',
+    close: 'Close',
     open: 'Open',
     actions: 'Actions',
     loading: 'Loading…',
@@ -163,7 +166,7 @@ export const enUS = {
     queryParameters: 'query parameters',
     add: 'Add SSH',
     edit: 'Edit SSH',
-    testSuccess: 'connect success',
+    testSuccess: 'Connection test succeeded.',
     formValidation: {
       nameRequired: 'Name is required',
       hostRequired: 'Host is required',
