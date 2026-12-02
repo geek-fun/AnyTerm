@@ -1,0 +1,59 @@
+name: Installed update smoke test
+
+on:
+  push:
+    branches: [codex/anyterm-updater-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  install-update:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            bundle: nsis
+          - runner: windows-2022
+            bundle: msi
+          - runner: ubuntu-22.04
+            bundle: appimage
+          - runner: ubuntu-22.04
+            bundle: deb
+    name: Install signed update (${{ matrix.bundle }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb xauth
+      - run: npm ci
+      - name: Build two versions and exercise their installed update
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          AWS_LC_SYS_PREBUILT_NASM: ${{ runner.os == 'Windows' && '1' || '' }}
+          SMOKE_BUNDLE: ${{ matrix.bundle }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a python3 -u tests/update-smoke/run.py "$SMOKE_BUNDLE"
+          else
+            python3 -u tests/update-smoke/run.py "$SMOKE_BUNDLE"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-smoke-${{ matrix.bundle }}
+          path: smoke-evidence/*.log
+          if-no-files-found: ignore
