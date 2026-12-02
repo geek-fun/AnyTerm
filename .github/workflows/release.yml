@@ -101,6 +101,8 @@ jobs:
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_NOTARIZATION_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_NOTARIZATION_TEAM_ID || '' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          # Use the locked aws-lc-sys crate's packaged assembly on Windows runners without NASM.
+          AWS_LC_SYS_PREBUILT_NASM: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           mkdir -p release-assets
           if [[ "$RUNNER_OS" == macOS && -z "$APPLE_CERTIFICATE" && -z "$APPLE_SIGNING_IDENTITY" ]]; then
