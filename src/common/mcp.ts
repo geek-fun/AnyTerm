@@ -1,0 +1,51 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { shallowRef } from 'vue';
+
+export type Grant = { readOutput: boolean; openSession: boolean; runCommand: boolean };
+export type McpAccess = { enabled: boolean; hosts: Record<string, Grant> };
+export type McpRequest = {
+  id: string;
+  name: string;
+  client: string;
+  connectionId: string;
+  hostLabel: string;
+  sessionId?: string;
+  command?: string;
+};
+export type McpStatus = {
+  revision: number;
+  access: McpAccess;
+  port: number | null;
+  shared: string[];
+  requests: McpRequest[];
+};
+export type McpAudit = {
+  time: number;
+  client: string;
+  operation: string;
+  connectionId: string | null;
+  status: number;
+};
+
+export const mcpState = shallowRef<McpStatus>({
+  revision: 0,
+  access: { enabled: false, hosts: {} },
+  port: null,
+  shared: [],
+  requests: [],
+});
+export const applyMcpState = (state: McpStatus) => {
+  if (state.revision >= mcpState.value.revision) mcpState.value = state;
+};
+export const refreshMcp = async () => {
+  if (isTauri()) applyMcpState(await invoke<McpStatus>('get_mcp_state'));
+};
+export const mcpOperationKey = (operation: string) => {
+  const keys: Record<string, string> = {
+    anyterm__list_connections: 'mcp.listHosts',
+    anyterm__open_session: 'mcp.openSession',
+    anyterm__read_terminal_output: 'mcp.readOutput',
+    anyterm__run_command: 'mcp.runCommand',
+  };
+  return keys[operation] ?? 'mcp.unknownOperation';
+};

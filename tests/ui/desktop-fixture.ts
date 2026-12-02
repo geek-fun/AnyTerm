@@ -2,8 +2,10 @@ type Fixture = {
   calls: string[];
   updateChecks: boolean[];
   setUpdate: (_update: { rid: number; version: string; notes: string } | null) => void;
+  arguments: [string, unknown][];
   defer: (_command: string) => void;
   settle: (_command: string, _failure?: string) => void;
+  requestCommand: () => void;
 };
 
 declare global {
@@ -12,7 +14,11 @@ declare global {
   }
 }
 
-export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
+export const installDesktopFixture = ({
+  failInitialHostLoad = false,
+  assistant = false,
+  ultimate = true,
+}) => {
   const hosts = new Map<string, unknown>([
     [
       'host-1',
@@ -41,10 +47,30 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
   const calls: string[] = [];
   const updateChecks: boolean[] = [];
   let update: { rid: number; version: string; notes: string } | null = null;
-  let nextCallback = 0;
+  const argumentsList: [string, unknown][] = [];
   const deferred = new Map<string, Promise<void>>();
   const settlers = new Map<string, (_failure?: string) => void>();
+  const callbacks = new Map<number, (_payload: unknown) => void>();
+  const listeners = new Map<string, Set<number>>();
+  let callbackId = 0;
   let failHostLoad = failInitialHostLoad;
+  let hasUltimate = ultimate;
+  let signingIn = false;
+  let usedTokens = 30;
+  let access = { enabled: false, hosts: {} };
+  let revision = 0;
+  let requests: unknown[] = [];
+  const announceMcp = () => {
+    revision++;
+    listeners.get('mcp-state-changed')?.forEach(id => callbacks.get(id)?.({ payload: null }));
+  };
+  const mcpStatus = () => ({
+    revision,
+    access,
+    port: access.enabled ? 9122 : null,
+    shared: [],
+    requests,
+  });
 
   window.anytermFixture = {
     calls,
@@ -52,6 +78,7 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
     setUpdate: value => {
       update = value;
     },
+    arguments: argumentsList,
     defer: command => {
       deferred.set(
         command,
@@ -64,17 +91,48 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
       settlers.get(command)?.(failure);
       settlers.delete(command);
     },
+    requestCommand: () => {
+      requests = [
+        {
+          id: 'approval-1',
+          name: 'anyterm__run_command',
+          client: 'Fixture MCP',
+          connectionId: 'host-1',
+          hostLabel: 'ssh.example.test:22',
+          sessionId: 'fixture-terminal',
+          command: 'pwd',
+        },
+      ];
+      announceMcp();
+    },
   };
 
   Object.assign(window, {
     isTauri: true,
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {
-      transformCallback: () => ++nextCallback,
+      transformCallback: (callback: (_payload: unknown) => void) => {
+        ++callbackId;
+        callbacks.set(callbackId, callback);
+        return callbackId;
+      },
+      unregisterCallback: (id: number) => callbacks.delete(id),
       invoke: async (
         command: string,
-        args: { path?: string; rid?: number; key?: string; value?: unknown; diagnostics?: boolean },
+        args: {
+          path?: string;
+          rid?: number;
+          key?: string;
+          value?: unknown;
+          diagnostics?: boolean;
+          handler?: number;
+          event?: string;
+          access?: typeof access;
+          onEvent?: { id: number };
+        },
       ) => {
         calls.push(command);
+        argumentsList.push([command, args]);
         const pending = deferred.get(command);
         deferred.delete(command);
         if (pending) await pending;
@@ -97,6 +155,77 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
             return;
           case 'plugin:store|save':
           case 'ssh_test_connection':
+          case 'ssh_disconnect':
+          case 'ssh_write':
+          case 'ssh_resize':
+          case 'validate_assistant_suggestion':
+          case 'plugin:event|unlisten':
+            return;
+          case 'plugin:event|listen':
+            if (args.event && args.handler !== undefined) {
+              const registered = listeners.get(args.event) ?? new Set<number>();
+              registered.add(args.handler);
+              listeners.set(args.event, registered);
+            }
+            return args.handler;
+          case 'ssh_connect':
+            callbacks.get(args.onEvent!.id)?.({ index: 0, message: btoa('\x1b[?2004hfixture$ ') });
+            return 'example';
+          case 'get_assistant_provider':
+            return assistant
+              ? { kind: 'ollama', model: 'fixture', endpoint: 'http://127.0.0.1:11434' }
+              : null;
+          case 'get_anyterm_account':
+            return {
+              signedIn: hasUltimate,
+              signingIn,
+              ultimate: hasUltimate,
+              expiresAt: null,
+              error: null,
+            };
+          case 'start_anyterm_sign_in':
+            signingIn = true;
+            return;
+          case 'sign_out_anyterm':
+            hasUltimate = false;
+            signingIn = false;
+            return;
+          case 'assistant_terminal_excerpt':
+            return 'API_TOKEN=[redacted]\nexample error';
+          case 'get_agent_context_usage':
+            return { usedTokens, capacity: 4000 };
+          case 'compact_agent_session':
+            usedTokens = 45;
+            return { usedTokens, capacity: 4000 };
+          case 'run_agent_loop': {
+            const stream = callbacks.get(args.onEvent!.id);
+            usedTokens = 120;
+            stream?.({ index: 0, message: { kind: 'delta', content: 'Here is a suggestion.' } });
+            stream?.({
+              index: 1,
+              message: {
+                kind: 'suggestion',
+                suggestion: { command: 'pwd', explanation: 'Show the current directory.' },
+              },
+            });
+            stream?.({
+              index: 2,
+              message: { kind: 'context', usage: { usedTokens, capacity: 4000 } },
+            });
+            stream?.({ index: 3, end: true });
+            return;
+          }
+          case 'get_mcp_state':
+            return mcpStatus();
+          case 'save_mcp_access':
+            access = args.access!;
+            revision++;
+            return mcpStatus();
+          case 'get_mcp_audit':
+            return [];
+          case 'resolve_mcp_request':
+            requests = [];
+            announceMcp();
             return;
           case 'check_app_update':
             updateChecks.push(args.diagnostics === true);

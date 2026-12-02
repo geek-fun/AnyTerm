@@ -121,6 +121,7 @@
             v-for="session in sessions"
             v-show="activeId === session.id"
             :key="session.id"
+            ref="terminals"
             :session="session"
             :active="route.name === 'Terminal' && activeId === session.id"
           />
@@ -133,32 +134,46 @@
             v-for="item in tools"
             :key="item.id"
             type="button"
-            :aria-pressed="tool === item.id"
+            :aria-pressed="activeTool === item.id"
             @click="tool = item.id"
           >
             {{ $t(item.label) }}
           </button>
         </div>
-        <div class="terminal-dock-content">
+        <template v-if="assistantProvider">
+          <TerminalAssistant
+            v-for="session in sessions"
+            v-show="activeTool === 'assistant' && session.id === activeId"
+            :key="session.id"
+            :session="session"
+            :visible="
+              activeTool === 'assistant' && session.id === activeId && route.name === 'Terminal'
+            "
+            :insert-command="insertSuggestion"
+          />
+        </template>
+        <div v-if="activeTool === 'activity'" class="terminal-dock-content">
           <p class="subtle">{{ activeSession?.connection.name }}</p>
-          <h2>{{ $t(tool === 'assistant' ? 'agents.assistant' : 'agents.activity') }}</h2>
-          <p>
-            {{
-              $t(
-                tool === 'assistant'
-                  ? 'agents.assistantUnavailable'
-                  : 'agents.sessionActivityEmpty',
-              )
-            }}
-          </p>
+          <h2>{{ $t('agents.activity') }}</h2>
+          <p>{{ $t('agents.sessionActivityEmpty') }}</p>
           <Button as-child variant="outline" size="sm">
             <RouterLink
               :to="{
                 name: 'Agents',
-                query: { view: tool === 'assistant' ? 'access' : 'activity' },
+                query: { view: 'activity' },
               }"
             >
               {{ $t('agents.open') }}
+            </RouterLink>
+          </Button>
+          <Button v-if="!accountStatus?.ultimate" as-child variant="ghost" size="sm">
+            <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
+              {{ $t('account.manageAccess') }}
+            </RouterLink>
+          </Button>
+          <Button v-else-if="!assistantProvider" as-child variant="ghost" size="sm">
+            <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
+              {{ $t('assistant.configure') }}
             </RouterLink>
           </Button>
         </div>
@@ -184,6 +199,9 @@ import {
   useSessionStore,
 } from '@/store';
 import SshTerminal from './components/ssh-terminal.vue';
+import TerminalAssistant from './components/terminal-assistant.vue';
+import { assistantProvider, loadAssistantProvider } from '@/common/assistant';
+import { accountStatus, refreshAccount } from '@/common/account';
 
 defineOptions({ name: 'TerminalView' });
 
@@ -193,10 +211,25 @@ const { sessions, activeId, activeSession } = storeToRefs(sessionStore);
 const route = useRoute();
 const router = useRouter();
 const tool = ref<'assistant' | 'activity'>('assistant');
-const tools = [
+const sessionTools = [
   { id: 'assistant', label: 'agents.assistant' },
   { id: 'activity', label: 'agents.activity' },
 ] as const;
+const tools = computed(() =>
+  sessionTools.filter(item => item.id === 'activity' || assistantAvailable.value),
+);
+const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
+const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
+const terminals = useTemplateRef<InstanceType<typeof SshTerminal>[]>('terminals');
+const insertSuggestion = async (sessionId: string, command: string) => {
+  const terminal = terminals.value?.find(item => item.sessionId === sessionId);
+  if (!terminal) throw new Error('SSH_SESSION_NOT_FOUND');
+  await terminal.insertSuggestion(command);
+};
+onActivated(() => {
+  void loadAssistantProvider().catch(() => {});
+  void refreshAccount().catch(() => {});
+});
 const canReconnect = computed(
   () => activeSession.value?.status === 'disconnected' || activeSession.value?.status === 'error',
 );

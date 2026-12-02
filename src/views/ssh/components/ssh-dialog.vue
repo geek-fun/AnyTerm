@@ -200,11 +200,7 @@ const test = async () => {
   testSucceeded.value = false;
   testing.value = true;
   try {
-    const connection = payload();
-    await testSshConnection(
-      connection,
-      secrets.value.find(secret => secret.id === connection.secretId),
-    );
+    await testSshConnection(payload());
     if (attempt === testAttempt) testSucceeded.value = true;
   } catch (failure) {
     if (attempt === testAttempt)

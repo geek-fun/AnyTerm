@@ -1,0 +1,1004 @@
+use crate::{agent, hosts, terminal_context, SshSessions};
+use axum::{
+    extract::State as HttpState,
+    http::{header, HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
+use russh::ChannelMsg;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+    path::Path,
+    sync::Mutex,
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_store::StoreExt;
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use uuid::Uuid;
+
+const PORT: u16 = 9122;
+const ACCESS_STORE: &str = ".mcp.st";
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(22);
+const CHANGE_EVENT: &str = "mcp-state-changed";
+const LIST: &str = "anyterm__list_connections";
+const OPEN: &str = "anyterm__open_session";
+const READ: &str = "anyterm__read_terminal_output";
+const RUN: &str = "anyterm__run_command";
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Grant {
+    pub read_output: bool,
+    pub open_session: bool,
+    pub run_command: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Access {
+    enabled: bool,
+    hosts: BTreeMap<String, Grant>,
+}
+
+impl Access {
+    fn allows(&self, name: &str, id: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.hosts.get(id).is_some_and(|grant| match name {
+            READ => grant.read_output,
+            OPEN => grant.open_session,
+            RUN => grant.run_command,
+            LIST => grant.read_output || grant.open_session || grant.run_command,
+            _ => false,
+        })
+    }
+}
+
+struct Server {
+    port: u16,
+    token: String,
+    task: JoinHandle<()>,
+}
+
+#[derive(Default)]
+pub(crate) struct Runtime {
+    update: tokio::sync::Mutex<()>,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    access: Access,
+    server: Option<Server>,
+    shared: BTreeMap<String, String>,
+    pending: BTreeMap<String, Pending>,
+    revision: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestView {
+    id: String,
+    name: String,
+    client: String,
+    connection_id: String,
+    host_label: String,
+    session_id: Option<String>,
+    command: Option<String>,
+}
+
+struct Pending {
+    view: RequestView,
+    decision: oneshot::Sender<Option<String>>,
+}
+
+struct PendingGuard {
+    app: AppHandle,
+    id: String,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        let state = self.app.state::<Runtime>();
+        let mut inner = state.inner.lock().unwrap();
+        if inner.pending.remove(&self.id).is_some() {
+            drop(inner);
+            changed(&self.app);
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Status {
+    revision: u64,
+    access: Access,
+    port: Option<u16>,
+    shared: BTreeSet<String>,
+    requests: Vec<RequestView>,
+}
+
+#[derive(Deserialize)]
+struct Invocation {
+    name: String,
+    connection_id: Option<String>,
+    #[serde(default)]
+    args: Value,
+}
+
+#[derive(Serialize)]
+struct Response {
+    status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+impl Response {
+    fn ok(data: Value) -> Self {
+        Self {
+            status: 200,
+            data: Some(data),
+            message: None,
+        }
+    }
+
+    fn error(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            data: None,
+            message: Some(message.into()),
+        }
+    }
+}
+
+fn changed(app: &AppHandle) {
+    app.state::<Runtime>().inner.lock().unwrap().revision += 1;
+    let _ = app.emit(CHANGE_EVENT, ());
+}
+
+fn is_authenticated(inner: &Inner, headers: &HeaderMap) -> bool {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|header| header.strip_prefix("Bearer "));
+    inner.access.enabled
+        && !headers.contains_key(header::ORIGIN)
+        && inner
+            .server
+            .as_ref()
+            .is_some_and(|server| Some(server.token.as_str()) == token)
+}
+
+fn grants_request(inner: &Inner, headers: &HeaderMap, tool: &str, host_id: &str) -> bool {
+    is_authenticated(inner, headers) && inner.access.allows(tool, host_id)
+}
+
+pub(crate) fn catalog() -> Vec<Value> {
+    [
+        (LIST, "List approved saved SSH hosts and their opaque connection IDs.", "safe", &[][..]),
+        (OPEN, "Open a terminal for an approved host. Waits for approval in AnyTerm.", "elevated", &["connection_id"][..]),
+        (READ, "Read recent redacted output from a terminal explicitly shared in AnyTerm.", "safe", &["connection_id", "session_id"][..]),
+        (RUN, "Request execution of one command in an active SSH connection. An operator must approve the exact command in AnyTerm.", "destructive", &["connection_id", "session_id", "command"][..]),
+    ]
+    .map(|(name, description, risk, fields)| {
+        let properties: BTreeMap<_, _> = fields.iter().map(|field| (*field, json!({"type":"string"}))).collect();
+        json!({"name": name, "description": description, "metadata":{"riskLevel":risk},
+          "inputSchema":{"type":"object","properties":properties,"required":fields,"additionalProperties":false}})
+    }).into()
+}
+
+async fn tools(
+    HttpState(app): HttpState<AppHandle>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    let state = app.state::<Runtime>();
+    if !is_authenticated(&state.inner.lock().unwrap(), &headers) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    crate::account::require(&app)
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    if !is_authenticated(&state.inner.lock().unwrap(), &headers) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(json!({"tools": catalog(), "connections": []})))
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({"status":"ok", "app":"anyterm"}))
+}
+
+fn header_value(headers: &HeaderMap, key: &str, max: usize) -> String {
+    headers
+        .get(key)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(max)
+        .collect()
+}
+
+async fn invoke(
+    HttpState(app): HttpState<AppHandle>,
+    headers: HeaderMap,
+    Json(input): Json<Invocation>,
+) -> Json<Response> {
+    let state = app.state::<Runtime>();
+    if !is_authenticated(&state.inner.lock().unwrap(), &headers) {
+        return Json(Response::error(
+            403,
+            "AnyTerm client access is disabled or unauthorized.",
+        ));
+    }
+    let client = header_value(&headers, "x-data-studio-client", 100);
+    let client_id = header_value(&headers, "x-data-studio-session", 100);
+    let Ok(audit) = begin_audit(&app, &input, &client, &client_id).await else {
+        return Json(Response::error(
+            503,
+            "The AnyTerm request history is unavailable.",
+        ));
+    };
+    let still_authorized = is_authenticated(&state.inner.lock().unwrap(), &headers);
+    let response = if still_authorized {
+        match crate::account::require(&app).await {
+            Ok(()) => dispatch(&app, &state, &headers, &input, &client).await,
+            Err(_) => Response::error(
+                403,
+                "AnyTerm MCP access requires an active Ultimate subscription.",
+            ),
+        }
+    } else {
+        Response::error(403, "AnyTerm client access changed during the request.")
+    };
+    if finish_audit(&audit.0, audit.1, response.status).is_err() {
+        log::error!("Could not record the AnyTerm MCP request outcome");
+    }
+    Json(response)
+}
+
+async fn dispatch(
+    app: &AppHandle,
+    state: &Runtime,
+    headers: &HeaderMap,
+    input: &Invocation,
+    client: &str,
+) -> Response {
+    let name = input.name.as_str();
+    if name == LIST {
+        return match hosts::summaries(app) {
+            Ok(hosts) => {
+                let state = state.inner.lock().unwrap();
+                if !is_authenticated(&state, headers) {
+                    return Response::error(
+                        403,
+                        "AnyTerm client access changed during the request.",
+                    );
+                }
+                let allowed: Vec<_> = hosts
+                    .into_iter()
+                    .filter(|host| state.access.allows(LIST, &host.id))
+                    .collect();
+                Response::ok(json!(allowed))
+            }
+            Err(_) => Response::error(500, "Could not load the saved hosts."),
+        };
+    }
+    if !matches!(name, OPEN | READ | RUN) {
+        return Response::error(404, "Unknown AnyTerm capability.");
+    }
+    let Some(connection_id) = input.connection_id.as_deref() else {
+        return Response::error(400, "connection_id is required.");
+    };
+    let is_granted = || grants_request(&state.inner.lock().unwrap(), headers, name, connection_id);
+    if !is_granted() {
+        return Response::error(
+            403,
+            "This host or capability has not been granted access in AnyTerm.",
+        );
+    }
+    let Ok(target) = hosts::review_identity(app, connection_id) else {
+        return Response::error(404, "The approved host is no longer available.");
+    };
+    let sessions = app.state::<SshSessions>();
+    let is_target = |session: &crate::SshSession| {
+        session.connection_id == connection_id && session.host_identity == target
+    };
+    let still_same_host =
+        || hosts::review_identity(app, connection_id).ok().as_ref() == Some(&target);
+    let session_id = input.args.get("session_id").and_then(Value::as_str);
+    if name != OPEN {
+        let Some(session_id) = session_id else {
+            return Response::error(400, "session_id is required.");
+        };
+        if name == READ && !state.inner.lock().unwrap().shared.contains_key(session_id) {
+            return Response::error(403, "This terminal tab has not been shared in AnyTerm.");
+        }
+        let output = sessions
+            .0
+            .lock()
+            .await
+            .get(session_id)
+            .filter(|session| is_target(session))
+            .map(|session| session.output.clone());
+        let Some(output) = output else {
+            return Response::error(404, "No active SSH session matches these identifiers.");
+        };
+        if name == READ {
+            let excerpt = output.excerpt();
+            if !state.inner.lock().is_ok_and(|inner| {
+                grants_request(&inner, headers, READ, connection_id)
+                    && inner
+                        .shared
+                        .get(session_id)
+                        .is_some_and(|id| id == connection_id)
+            }) || !still_same_host()
+            {
+                return Response::error(403, "Terminal access was revoked.");
+            }
+            return Response::ok(json!({"output": excerpt}));
+        }
+    }
+
+    let command = input.args.get("command").and_then(Value::as_str);
+    let command_policy = app.state::<terminal_context::CommandPolicy>();
+    if name == RUN && command.is_none_or(|command| command_policy.validate(command).is_err()) {
+        return Response::error(400, "The command is invalid or blocked by AnyTerm.");
+    }
+    // Request review presents the actual endpoint. A saved host can be edited
+    // while a confirmation is open, so its identity is checked again afterward.
+    let request = RequestView {
+        id: Uuid::new_v4().to_string(),
+        name: name.into(),
+        client: client.into(),
+        connection_id: connection_id.into(),
+        host_label: target.label(),
+        session_id: session_id.map(str::to_owned),
+        command: command.map(str::to_owned),
+    };
+    let Ok(approved_id) = request_review(app, state, headers, request).await else {
+        return Response::error(403, "The request was denied or expired in AnyTerm.");
+    };
+    if crate::account::require(app).await.is_err() {
+        return Response::error(
+            403,
+            "AnyTerm MCP access requires an active Ultimate subscription.",
+        );
+    }
+    if !is_granted() || !still_same_host() {
+        return Response::error(403, "Host access changed during review.");
+    }
+    if name == OPEN {
+        let connected = tokio::time::timeout(Duration::from_secs(16), async {
+            loop {
+                if !is_granted() {
+                    return false;
+                }
+                if sessions
+                    .0
+                    .lock()
+                    .await
+                    .get(&approved_id)
+                    .is_some_and(&is_target)
+                {
+                    return is_granted() && still_same_host() && crate::account::check_current(app);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .unwrap_or(false);
+        return if connected {
+            Response::ok(json!({"connection_id":connection_id, "session_id":approved_id}))
+        } else {
+            Response::error(409, "The approved terminal did not connect.")
+        };
+    }
+    if session_id != Some(approved_id.as_str()) {
+        return Response::error(400, "The approved terminal does not match the request.");
+    }
+    let Some(command) = command else {
+        return Response::error(400, "A command is required.");
+    };
+    let is_allowed = || {
+        is_granted()
+            && still_same_host()
+            && command_policy.validate(command).is_ok()
+            && crate::account::check_current(app)
+    };
+    match exec_approved(&sessions, &is_target, &is_allowed, &approved_id, command).await {
+        Ok(data) => Response::ok(data),
+        Err(error) => Response::error(409, error),
+    }
+}
+
+async fn request_review(
+    app: &AppHandle,
+    state: &Runtime,
+    headers: &HeaderMap,
+    view: RequestView,
+) -> Result<String, ()> {
+    let (decision, response) = oneshot::channel();
+    let id = view.id.clone();
+    {
+        let mut inner = state.inner.lock().unwrap();
+        if inner.pending.len() >= 16
+            || !grants_request(&inner, headers, &view.name, &view.connection_id)
+        {
+            return Err(());
+        }
+        inner.pending.insert(id.clone(), Pending { view, decision });
+    }
+    let _guard = PendingGuard {
+        app: app.clone(),
+        id,
+    };
+    changed(app);
+    tokio::time::timeout(REVIEW_TIMEOUT, response)
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?
+        .ok_or(())
+}
+
+async fn exec_approved(
+    sessions: &SshSessions,
+    is_target: &(impl Fn(&crate::SshSession) -> bool + Sync),
+    is_allowed: &(impl Fn() -> bool + Sync),
+    session_id: &str,
+    command: &str,
+) -> Result<Value, String> {
+    let handle = {
+        let map = sessions.0.lock().await;
+        map.get(session_id)
+            .filter(|s| is_target(s))
+            .map(|s| s.handle.clone())
+            .ok_or("The terminal is no longer connected.")?
+    };
+    let mut channel = tokio::time::timeout(Duration::from_secs(5), handle.channel_open_session())
+        .await
+        .map_err(|_| "Opening an SSH execution channel timed out.")?
+        .map_err(|_| "Could not open an SSH execution channel.")?;
+    if !is_allowed() {
+        let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
+        return Err("Host access was revoked.".into());
+    }
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|_| "SSH rejected the approved command.")?;
+        channel
+            .eof()
+            .await
+            .map_err(|_| "SSH execution channel closed.")?;
+        let output = terminal_context::Output::default();
+        let mut status = None;
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    output.append(&data)
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Failure => return Err("The host declined the command."),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        Ok(json!({"output":output.excerpt(), "exit_status":status}))
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
+    result
+        .map_err(|_| "The SSH execution channel timed out.")?
+        .map_err(str::to_owned)
+}
+
+async fn start(app: &AppHandle) -> Result<Server, String> {
+    let dir = app.path().app_data_dir().map_err(|_| "MCP_START_FAILED")?;
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).await {
+        Ok(listener) => listener,
+        Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "MCP_START_FAILED")?,
+    };
+    let port = listener
+        .local_addr()
+        .map_err(|_| "MCP_START_FAILED")?
+        .port();
+    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    write_discovery(&dir, port, &token)?;
+    let router = Router::new()
+        .route("/tools", post(tools))
+        .route("/invoke", post(invoke))
+        .route("/health", get(health))
+        .with_state(app.clone());
+    let task = tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, router).await {
+            log::error!("AnyTerm MCP bridge stopped: {error}");
+        }
+    });
+    Ok(Server { port, token, task })
+}
+
+fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|_| "MCP_START_FAILED")?;
+    let temp = dir.join(format!(".mcp-token-{}", Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| {
+        options.open(&temp)?.write_all(token.as_bytes())?;
+        std::fs::rename(&temp, dir.join("mcp-token"))?;
+        std::fs::write(dir.join("mcp-port"), port.to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err("MCP_START_FAILED".into());
+    }
+    Ok(())
+}
+
+fn clear_discovery(app: &AppHandle, port: u16, token: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let file = dir.join("mcp-token");
+        if std::fs::read_to_string(&file).is_ok_and(|saved| saved == token) {
+            let _ = std::fs::remove_file(file);
+            let file = dir.join("mcp-port");
+            if std::fs::read_to_string(&file).is_ok_and(|saved| saved.trim().parse() == Ok(port)) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+}
+
+fn discard_server(app: &AppHandle, server: Server) {
+    server.task.abort();
+    clear_discovery(app, server.port, &server.token);
+}
+
+fn status(runtime: &Runtime) -> Status {
+    let inner = runtime.inner.lock().unwrap();
+    Status {
+        revision: inner.revision,
+        access: inner.access.clone(),
+        port: inner.server.as_ref().map(|s| s.port),
+        shared: inner.shared.keys().cloned().collect(),
+        requests: inner
+            .pending
+            .values()
+            .map(|item| item.view.clone())
+            .collect(),
+    }
+}
+
+pub(crate) fn restore(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<Runtime>();
+        let _update = state.update.lock().await;
+        if state.inner.lock().unwrap().server.is_some() {
+            return;
+        }
+        let access: Access = app
+            .store_builder(ACCESS_STORE)
+            .disable_auto_save()
+            .build()
+            .ok()
+            .and_then(|store| store.get("access"))
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        let mut server = if access.enabled && crate::account::require(&app).await.is_ok() {
+            start(&app).await.ok()
+        } else {
+            None
+        };
+        let mut inner = state.inner.lock().unwrap();
+        if let Some(started) = server.take_if(|_| !crate::account::check_current(&app)) {
+            discard_server(&app, started);
+        }
+        inner.access = Access {
+            enabled: server.is_some(),
+            ..access
+        };
+        inner.server = server;
+        drop(inner);
+        changed(&app);
+    });
+}
+
+pub(crate) fn is_running(app: &AppHandle) -> bool {
+    app.state::<Runtime>()
+        .inner
+        .lock()
+        .unwrap()
+        .server
+        .is_some()
+}
+
+pub(crate) fn stop(app: &AppHandle) {
+    let runtime = app.state::<Runtime>();
+    let mut inner = runtime.inner.lock().unwrap();
+    inner.access.enabled = false;
+    inner.pending.clear();
+    inner.shared.clear();
+    if let Some(server) = inner.server.take() {
+        discard_server(app, server);
+    }
+    drop(inner);
+    changed(app);
+}
+
+#[tauri::command]
+pub(crate) fn get_mcp_state(runtime: State<'_, Runtime>) -> Status {
+    status(&runtime)
+}
+
+#[tauri::command]
+pub(crate) async fn save_mcp_access(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    access: Access,
+) -> Result<Status, String> {
+    let _update = runtime.update.lock().await;
+    if access.hosts.len() > 1000 {
+        return Err("MCP_ACCESS_INVALID".into());
+    }
+    if access.enabled {
+        crate::account::require(&app).await.map_err(str::to_owned)?;
+    }
+    let is_running = runtime.inner.lock().unwrap().server.is_some();
+    let started = if access.enabled && !is_running {
+        Some(start(&app).await?)
+    } else {
+        None
+    };
+    let mut inner = runtime.inner.lock().unwrap();
+    if access.enabled && !crate::account::check_current(&app) {
+        if let Some(server) = started {
+            discard_server(&app, server);
+        }
+        return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
+    }
+    let save = (|| {
+        let store = app
+            .store_builder(ACCESS_STORE)
+            .disable_auto_save()
+            .build()
+            .map_err(|_| "MCP_SAVE_FAILED")?;
+        let previous = store.get("access");
+        store.set(
+            "access",
+            serde_json::to_value(&access).map_err(|_| "MCP_SAVE_FAILED")?,
+        );
+        if store.save().is_err() {
+            if let Some(previous) = previous {
+                store.set("access", previous);
+            } else {
+                store.delete("access");
+            }
+            return Err("MCP_SAVE_FAILED");
+        }
+        Ok(())
+    })();
+    if let Err(error) = save {
+        if let Some(server) = started {
+            discard_server(&app, server);
+        }
+        return Err(error.into());
+    }
+    if let Some(server) = started {
+        inner.server = Some(server);
+    }
+    if !access.enabled {
+        if let Some(server) = inner.server.take() {
+            discard_server(&app, server);
+        }
+    }
+    inner
+        .pending
+        .retain(|_, request| access.allows(&request.view.name, &request.view.connection_id));
+    inner
+        .shared
+        .retain(|_, connection_id| access.allows(READ, connection_id));
+    inner.access = access;
+    drop(inner);
+    changed(&app);
+    Ok(status(&runtime))
+}
+
+#[tauri::command]
+pub(crate) async fn share_mcp_terminal(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    sessions: State<'_, SshSessions>,
+    connection_id: String,
+    session_id: String,
+    shared: bool,
+) -> Result<Status, String> {
+    if shared {
+        sessions.output(&connection_id, &session_id).await?;
+    }
+    {
+        let mut inner = runtime.inner.lock().unwrap();
+        if shared {
+            if !inner.access.allows(READ, &connection_id) {
+                return Err("MCP_ACCESS_DENIED".into());
+            }
+            inner.shared.insert(session_id, connection_id);
+        } else {
+            inner.shared.remove(&session_id);
+        }
+    }
+    changed(&app);
+    Ok(status(&runtime))
+}
+
+pub(crate) fn remove_session(app: &AppHandle, session_id: &str) {
+    let runtime = app.state::<Runtime>();
+    let mut inner = runtime.inner.lock().unwrap();
+    let was_shared = inner.shared.remove(session_id).is_some();
+    let before = inner.pending.len();
+    inner
+        .pending
+        .retain(|_, request| request.view.session_id.as_deref() != Some(session_id));
+    let updated = was_shared || inner.pending.len() != before;
+    drop(inner);
+    if updated {
+        changed(app);
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn resolve_mcp_request(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    id: String,
+    approved_session_id: Option<String>,
+) -> Result<(), String> {
+    if approved_session_id.is_some() {
+        crate::account::require(&app).await.map_err(str::to_owned)?;
+    }
+    let pending = {
+        let mut inner = runtime.inner.lock().unwrap();
+        let pending = inner.pending.get(&id).ok_or("MCP_REQUEST_EXPIRED")?;
+        if approved_session_id.is_some() {
+            let view = &pending.view;
+            if !inner.access.allows(&view.name, &view.connection_id)
+                || (view.name == RUN && view.session_id != approved_session_id)
+            {
+                return Err("MCP_REQUEST_EXPIRED".into());
+            }
+        }
+        inner.pending.remove(&id).ok_or("MCP_REQUEST_EXPIRED")?
+    };
+    let result = pending
+        .decision
+        .send(approved_session_id)
+        .map_err(|_| "MCP_REQUEST_EXPIRED".into());
+    changed(&app);
+    result
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuditRow {
+    time: i64,
+    client: String,
+    operation: String,
+    connection_id: Option<String>,
+    status: u16,
+}
+
+const AUDIT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS mcp_audit_log (
+    id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL, client TEXT NOT NULL, client_session TEXT NOT NULL,
+    operation TEXT NOT NULL, connection_id TEXT, args_digest TEXT NOT NULL, status INTEGER NOT NULL
+)";
+
+async fn begin_audit(
+    app: &AppHandle,
+    input: &Invocation,
+    client: &str,
+    client_id: &str,
+) -> Result<(data_studio_agent::storage::db::AgentDb, i64), String> {
+    let runtime = app.state::<agent::Runtime>();
+    let db = runtime.database(app).await?;
+    let digest = format!("{:x}", Sha256::digest(input.args.to_string()));
+    let name: String = input.name.chars().take(128).collect();
+    let target = input.connection_id.as_deref().filter(|id| id.len() <= 128);
+    let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    connection
+        .execute_batch(AUDIT_SCHEMA)
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    connection.execute("INSERT INTO mcp_audit_log (timestamp, client, client_session, operation, connection_id, args_digest, status)
+      VALUES (unixepoch() * 1000, ?1, ?2, ?3, NULLIF(?4, ''), ?5, 0)",
+      [client, client_id, &name, target.unwrap_or_default(), &digest]
+    ).map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    Ok((db.clone(), connection.last_insert_rowid()))
+}
+
+fn finish_audit(
+    db: &data_studio_agent::storage::db::AgentDb,
+    id: i64,
+    status: u16,
+) -> Result<(), String> {
+    let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    connection
+        .execute(
+            "UPDATE mcp_audit_log SET status = ?1 WHERE id = ?2",
+            [i64::from(status), id],
+        )
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_mcp_audit(app: AppHandle) -> Result<Vec<AuditRow>, String> {
+    let runtime = app.state::<agent::Runtime>();
+    let db = runtime.database(&app).await?;
+    let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    connection
+        .execute_batch(AUDIT_SCHEMA)
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    let mut statement = connection.prepare("SELECT timestamp, client, operation, connection_id, status FROM mcp_audit_log ORDER BY id DESC LIMIT 100")
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(AuditRow {
+                time: row.get(0)?,
+                client: row.get(1)?,
+                operation: row.get(2)?,
+                connection_id: row.get(3)?,
+                status: row.get(4)?,
+            })
+        })
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn old_session_token_cannot_use_reenabled_host_grants() {
+        let server = Server {
+            port: 9122,
+            token: "old-fixture".into(),
+            task: tokio::spawn(std::future::pending()),
+        };
+        let mut inner = Inner {
+            access: Access {
+                enabled: true,
+                hosts: BTreeMap::from([(
+                    "host-a".into(),
+                    Grant {
+                        read_output: true,
+                        ..Grant::default()
+                    },
+                )]),
+            },
+            server: Some(server),
+            ..Inner::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer old-fixture".parse().unwrap());
+        assert!(grants_request(&inner, &headers, READ, "host-a"));
+        assert!(!grants_request(&inner, &headers, READ, "host-b"));
+        inner.access.enabled = false;
+        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        inner.server.as_mut().unwrap().token = "new-fixture".into();
+        inner.access.enabled = true;
+        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        headers.insert(header::AUTHORIZATION, "Bearer new-fixture".parse().unwrap());
+        assert!(grants_request(&inner, &headers, READ, "host-a"));
+        headers.insert(header::ORIGIN, "https://fixture.example".parse().unwrap());
+        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        inner.server.unwrap().task.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local Linux SSH fixture"]
+    async fn approved_command_uses_the_existing_host_session_and_leaves_its_pty_usable() {
+        use crate::{connect_authenticated, AuthArgs, SshSession};
+        use std::sync::Arc;
+
+        let port = std::env::var("ANYTERM_TEST_SSH_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let password = std::env::var("ANYTERM_TEST_SSH_PASSWORD").unwrap();
+        let known_hosts =
+            std::env::temp_dir().join(format!("anyterm-command-test-{}", Uuid::new_v4()));
+        let authentication = AuthArgs {
+            host: "127.0.0.1".into(),
+            port,
+            username: "anytermtest".into(),
+            password,
+        };
+        let host_identity = hosts::test_identity(port, &authentication);
+        let handle = connect_authenticated(known_hosts.clone(), authentication, None)
+            .await
+            .unwrap();
+        std::fs::remove_file(known_hosts).unwrap();
+
+        let mut shell = handle.channel_open_session().await.unwrap();
+        shell
+            .request_pty(true, "xterm", 80, 24, 0, 0, &[])
+            .await
+            .unwrap();
+        assert!(matches!(shell.wait().await, Some(ChannelMsg::Success)));
+        shell.request_shell(true).await.unwrap();
+        let (mut read, write) = shell.split();
+        let write = Arc::new(write);
+        let sessions = SshSessions::default();
+        sessions.0.lock().await.insert(
+            "active-tab".into(),
+            SshSession {
+                connection_id: "approved-host".into(),
+                host_identity,
+                output: terminal_context::Output::default(),
+                handle: Arc::new(handle),
+                write: write.clone(),
+            },
+        );
+        let matches_host = |session: &SshSession| session.connection_id == "approved-host";
+        assert!(
+            exec_approved(&sessions, &|_| false, &|| true, "active-tab", "pwd")
+                .await
+                .is_err()
+        );
+        assert!(
+            exec_approved(&sessions, &matches_host, &|| false, "active-tab", "pwd")
+                .await
+                .is_err()
+        );
+        let response = exec_approved(
+            &sessions,
+            &matches_host,
+            &|| true,
+            "active-tab",
+            "printf 'MCP_FIXTURE_OK\\nAPI_TOKEN=fixture-secret\\n'",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["exit_status"], 0);
+        assert_eq!(response["output"], "MCP_FIXTURE_OK\nAPI_TOKEN=[redacted]");
+
+        write
+            .data(&b"printf 'PTY_%s\\n' 'ACTIVE'\n"[..])
+            .await
+            .unwrap();
+        let transcript = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut transcript = Vec::new();
+            while let Some(message) = read.wait().await {
+                if let ChannelMsg::Data { data } = message {
+                    transcript.extend_from_slice(&data);
+                    if transcript
+                        .windows(b"PTY_ACTIVE".len())
+                        .any(|part| part == b"PTY_ACTIVE")
+                    {
+                        break;
+                    }
+                }
+            }
+            String::from_utf8_lossy(&transcript).into_owned()
+        })
+        .await
+        .unwrap();
+        assert!(transcript.contains("PTY_ACTIVE"));
+        assert!(!transcript.contains("MCP_FIXTURE_OK"));
+        write.close().await.unwrap();
+    }
+}

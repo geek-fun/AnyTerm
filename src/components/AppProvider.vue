@@ -7,10 +7,44 @@
 
 <script lang="ts" setup>
 import { Toaster } from 'vue-sonner';
+import { isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { refreshAccount } from '@/common/account';
+import { refreshMcp } from '@/common/mcp';
 import { useAppStore } from '../store';
 
 const appStore = useAppStore();
+let stopMcp: UnlistenFn | undefined;
+let stopAccount: UnlistenFn | undefined;
+let disposed = false;
+onMounted(async () => {
+  if (!isTauri()) return;
+  try {
+    stopMcp = await listen('mcp-state-changed', () => void refreshMcp().catch(() => {}));
+    if (disposed) stopMcp();
+    else await refreshMcp();
+  } catch {
+    // Agents can reload bridge state when opened.
+  }
+});
+onMounted(async () => {
+  if (!isTauri()) return;
+  try {
+    stopAccount = await listen('anyterm-account-changed', () => {
+      void refreshAccount().catch(() => {});
+    });
+    if (disposed) stopAccount();
+    else await refreshAccount();
+  } catch {
+    // Account Settings can retry.
+  }
+});
+onUnmounted(() => {
+  disposed = true;
+  stopMcp?.();
+  stopAccount?.();
+});
 // system theme preference
 const themeMedia = window.matchMedia('(prefers-color-scheme: light)');
 const systemTheme = ref(themeMedia.matches);
