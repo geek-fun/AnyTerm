@@ -60,6 +60,7 @@ export const installDesktopFixture = ({
   let access = { enabled: false, hosts: {} };
   let revision = 0;
   let requests: unknown[] = [];
+  const audit: unknown[] = [];
   const announceMcp = () => {
     revision++;
     listeners.get('mcp-state-changed')?.forEach(id => callbacks.get(id)?.({ payload: null }));
@@ -127,6 +128,7 @@ export const installDesktopFixture = ({
           diagnostics?: boolean;
           handler?: number;
           event?: string;
+          approvedSessionId?: string | null;
           access?: typeof access;
           onEvent?: { id: number };
         },
@@ -222,9 +224,17 @@ export const installDesktopFixture = ({
             revision++;
             return mcpStatus();
           case 'get_mcp_audit':
-            return [];
+            return audit;
           case 'resolve_mcp_request':
             requests = [];
+            audit.unshift({
+              time: Date.now(),
+              client: 'Fixture MCP',
+              operation: 'anyterm__run_command',
+              connectionId: 'host-1',
+              decision: args.approvedSessionId ? 'approved' : 'denied',
+              status: args.approvedSessionId ? 409 : 403,
+            });
             announceMcp();
             return;
           case 'check_app_update':
