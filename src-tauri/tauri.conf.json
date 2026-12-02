@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AnyTerm",
   "mainBinaryName": "AnyTerm",
-  "version": "0.0.0",
+  "version": "../package.json",
   "identifier": "club.geekfun.anyterm",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -36,5 +36,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBNkM4RjAwNDUzMDAyMzAKUldRd0FqQkZBSTlzS2dVQVBySkhKRmhYUkJoaGRZRXdYVE51cktOWmU1VUk0TjlaemRheE54Si8K",
+      "requireSignedVersion": true
+    }
   }
 }

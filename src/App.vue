@@ -5,5 +5,32 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n';
+import { toast } from 'vue-sonner';
+import { useUpdateStore } from '@/store/updateStore';
 import AppProvider from './components/AppProvider.vue';
+
+const { t } = useI18n();
+const route = useRoute();
+const router = useRouter();
+const updater = useUpdateStore();
+
+watch(
+  () => updater.update?.version,
+  version => {
+    if (!version) {
+      toast.dismiss('app-update');
+      return;
+    }
+    if (route.name === 'Settings' && route.query.section === 'about') return;
+
+    toast.info(t('updates.available', { version }), {
+      id: 'app-update',
+      action: {
+        label: t('updates.view'),
+        onClick: () => void router.push({ name: 'Settings', query: { section: 'about' } }),
+      },
+    });
+  },
+);
 </script>

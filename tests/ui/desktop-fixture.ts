@@ -1,5 +1,7 @@
 type Fixture = {
   calls: string[];
+  updateChecks: boolean[];
+  setUpdate: (_update: { rid: number; version: string; notes: string } | null) => void;
   defer: (_command: string) => void;
   settle: (_command: string, _failure?: string) => void;
 };
@@ -37,12 +39,19 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
     ],
   ]);
   const calls: string[] = [];
+  const updateChecks: boolean[] = [];
+  let update: { rid: number; version: string; notes: string } | null = null;
+  let nextCallback = 0;
   const deferred = new Map<string, Promise<void>>();
   const settlers = new Map<string, (_failure?: string) => void>();
   let failHostLoad = failInitialHostLoad;
 
   window.anytermFixture = {
     calls,
+    updateChecks,
+    setUpdate: value => {
+      update = value;
+    },
     defer: command => {
       deferred.set(
         command,
@@ -60,9 +69,10 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
   Object.assign(window, {
     isTauri: true,
     __TAURI_INTERNALS__: {
+      transformCallback: () => ++nextCallback,
       invoke: async (
         command: string,
-        args: { path?: string; rid?: number; key?: string; value?: unknown },
+        args: { path?: string; rid?: number; key?: string; value?: unknown; diagnostics?: boolean },
       ) => {
         calls.push(command);
         const pending = deferred.get(command);
@@ -87,6 +97,13 @@ export const installDesktopFixture = ({ failInitialHostLoad = false }) => {
             return;
           case 'plugin:store|save':
           case 'ssh_test_connection':
+            return;
+          case 'check_app_update':
+            updateChecks.push(args.diagnostics === true);
+            return update;
+          case 'install_app_update':
+          case 'plugin:resources|close':
+          case 'plugin:process|restart':
             return;
           case 'plugin:app|version':
             return '0.0.0-test';

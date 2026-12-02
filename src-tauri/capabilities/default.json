@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "store:default",
+    "process:allow-restart",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://github.com/geek-fun/AnyTerm" }]

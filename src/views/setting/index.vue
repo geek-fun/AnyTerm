@@ -84,6 +84,7 @@
           <h3>{{ $t('setting.version') }}</h3>
           <span class="setting-value">{{ appVersion }}</span>
         </div>
+        <AppUpdates />
         <div class="setting-row">
           <h3>{{ $t('setting.license') }}</h3>
           <span class="setting-value">Apache 2.0</span>
@@ -108,6 +109,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { RadioGroup } from '@/components/ui/radio-group';
 import { RadioGroupIndicator, RadioGroupItem } from 'radix-vue';
+import AppUpdates from './components/app-updates.vue';
 import ThemePreview from './components/theme-preview.vue';
 import {
   Select,
