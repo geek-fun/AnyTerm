@@ -92,6 +92,7 @@ jobs:
         env:
           PUBLISH: ${{ needs.plan.outputs.publish }}
           TARGET: ${{ matrix.target }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PUBLIC_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && needs.plan.outputs.publish == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE || '' }}
@@ -123,7 +124,8 @@ jobs:
           if [[ "$PUBLISH" == true ]]; then
             : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
             : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
-            node -p "require('./src-tauri/tauri.conf.json').plugins.updater.pubkey" > release-assets/updater.pub
+            : "${TAURI_SIGNING_PUBLIC_KEY:?Missing updater verification key}"
+            printf '%s\n' "$TAURI_SIGNING_PUBLIC_KEY" > release-assets/updater.pub
           else
             # Validation packages use one disposable key per runner.
             key_dir=$(mktemp -d)
@@ -160,6 +162,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_PUBLISH: ${{ needs.plan.outputs.publish }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PUBLIC_KEY || '' }}
         run: node scripts/release-assets.mjs verify
       - uses: actions/upload-artifact@v4
         with:

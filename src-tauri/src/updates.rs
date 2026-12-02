@@ -66,6 +66,18 @@ pub async fn check_app_update(
     webview: Webview,
     diagnostics: bool,
 ) -> Result<Option<UpdateInfo>, String> {
+    let has_verification_key = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("pubkey"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty());
+    if !has_verification_key {
+        return Err("UPDATER_KEY_REQUIRED".into());
+    }
+
     let endpoint = Url::parse(FEED).map_err(|error| error.to_string())?;
     let updater = app
         .updater_builder()
