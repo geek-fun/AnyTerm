@@ -79,6 +79,9 @@
         </RadioGroup>
       </div>
 
+      <AssistantProvider v-else-if="activeSection.id === 'assistant'" />
+      <AccountSettings v-else-if="activeSection.id === 'account'" />
+
       <template v-else>
         <div class="setting-row">
           <h3>{{ $t('setting.version') }}</h3>
@@ -101,7 +104,15 @@
 </template>
 
 <script setup lang="ts">
-import { ArrowUpRight, Check, Info, SlidersHorizontal, SunMoon } from 'lucide-vue-next';
+import {
+  ArrowUpRight,
+  Check,
+  Info,
+  MessageSquare,
+  SlidersHorizontal,
+  SunMoon,
+  UserRound,
+} from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
 import { isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -111,6 +122,8 @@ import { RadioGroup } from '@/components/ui/radio-group';
 import { RadioGroupIndicator, RadioGroupItem } from 'radix-vue';
 import AppUpdates from './components/app-updates.vue';
 import ThemePreview from './components/theme-preview.vue';
+import AssistantProvider from './components/assistant-provider.vue';
+import AccountSettings from './components/account-settings.vue';
 import {
   Select,
   SelectContent,
@@ -143,6 +156,13 @@ const sections = [
     description: 'setting.appearanceDescription',
     icon: SunMoon,
   },
+  {
+    id: 'assistant',
+    title: 'agents.assistant',
+    description: 'assistant.providerDescription',
+    icon: MessageSquare,
+  },
+  { id: 'account', title: 'account.title', description: 'account.description', icon: UserRound },
   { id: 'about', title: 'setting.about', description: 'setting.aboutDescription', icon: Info },
 ] as const;
 const activeSection = computed(

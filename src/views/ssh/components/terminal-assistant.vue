@@ -1,0 +1,329 @@
+<template>
+  <section class="assistant-panel" :aria-label="$t('agents.assistant')">
+    <header>
+      <h2>{{ session.connection.name }}</h2>
+      <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
+        {{ providerName }}
+      </RouterLink>
+    </header>
+    <div v-if="usage" class="assistant-context">
+      <span>{{
+        $t('assistant.contextUsage', { used: usage.usedTokens, capacity: usage.capacity })
+      }}</span>
+      <Button
+        v-if="turns.length"
+        type="button"
+        size="sm"
+        variant="ghost"
+        :disabled="!connected || busy"
+        @click="compact"
+      >
+        {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
+      </Button>
+    </div>
+    <p v-if="!turns.length" class="assistant-empty">{{ $t('assistant.intro') }}</p>
+    <ol v-else class="assistant-thread" :aria-label="$t('assistant.conversation')">
+      <li v-for="(turn, index) in turns" :key="index">
+        <p class="assistant-question">{{ turn.message }}</p>
+        <p v-if="turn.response" class="assistant-response">{{ turn.response }}</p>
+        <div v-for="suggestion in turn.suggestions" :key="suggestion.command" class="suggestion">
+          <code>{{ suggestion.command }}</code>
+          <p>{{ suggestion.explanation }}</p>
+          <div class="assistant-actions">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              :disabled="!connected || inserting || compacting"
+              @click="insert(suggestion.command)"
+            >
+              {{ $t('assistant.insert') }}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" @click="copy(suggestion.command)">
+              {{ $t('assistant.copy') }}
+            </Button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <form class="assistant-composer" @submit.prevent="send">
+      <label :for="`assistant-message-${session.id}`">{{ $t('assistant.message') }}</label>
+      <textarea
+        :id="`assistant-message-${session.id}`"
+        v-model="message"
+        class="ui-field"
+        :placeholder="$t('assistant.messagePlaceholder')"
+        :disabled="!connected || busy"
+        maxlength="4000"
+        rows="3"
+      ></textarea>
+      <Button
+        v-if="excerpt === undefined && connected"
+        type="button"
+        variant="ghost"
+        size="sm"
+        class="justify-self-start"
+        :disabled="loadingExcerpt || busy"
+        @click="preview"
+      >
+        {{ $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt') }}
+      </Button>
+      <details v-if="excerpt !== undefined" open class="assistant-excerpt">
+        <summary>{{ $t('assistant.excerptPreview') }}</summary>
+        <pre>{{ excerpt || $t('assistant.noExcerpt') }}</pre>
+        <Button type="button" variant="ghost" size="sm" @click="excerpt = undefined">
+          {{ $t('assistant.removeExcerpt') }}
+        </Button>
+      </details>
+      <p v-if="error" role="alert" class="page-notice">{{ $t(error) }}</p>
+      <p v-if="status" role="status" class="assistant-status">{{ $t(status) }}</p>
+      <div class="assistant-actions">
+        <Button type="submit" size="sm" :disabled="!connected || busy || !message.trim()">
+          {{ $t(pending ? 'assistant.sending' : 'assistant.send') }}
+        </Button>
+        <Button
+          v-if="pending"
+          type="button"
+          size="sm"
+          variant="outline"
+          :disabled="stopping"
+          @click="stop"
+        >
+          {{ $t(stopping ? 'assistant.stopping' : 'assistant.stop') }}
+        </Button>
+      </div>
+    </form>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { Button } from '@/components/ui/button';
+import {
+  assistantErrorKey,
+  assistantProvider,
+  providerDefaults,
+  type AssistantEvent,
+  type ContextUsage,
+  type Suggestion,
+} from '@/common/assistant';
+import type { TerminalSession } from '@/store';
+
+const props = defineProps<{
+  session: TerminalSession;
+  visible: boolean;
+  insertCommand: (sessionId: string, command: string) => Promise<void>;
+}>();
+const message = ref('');
+const excerpt = ref<string>();
+const loadingExcerpt = ref(false);
+const pending = ref(false);
+const compacting = ref(false);
+const busy = computed(() => pending.value || compacting.value);
+const usage = ref<ContextUsage>();
+const stopping = ref(false);
+const inserting = ref(false);
+const error = ref('');
+const status = ref('');
+const turns = ref<{ message: string; response: string; suggestions: Suggestion[] }[]>([]);
+const connected = computed(() => props.visible && props.session.status === 'connected');
+const providerName = computed(() => {
+  const provider = assistantProvider.value;
+  return provider ? providerDefaults[provider.kind].label : '';
+});
+const target = () => ({ connectionId: props.session.connection.id, sessionId: props.session.id });
+
+watchEffect(cleanup => {
+  if (!connected.value || busy.value || !assistantProvider.value) return;
+  let current = true;
+  cleanup(() => {
+    current = false;
+  });
+  void invoke<ContextUsage>('get_agent_context_usage', target())
+    .then(result => {
+      if (current) usage.value = result;
+    })
+    .catch(() => {});
+});
+
+const compact = async () => {
+  if (!connected.value || busy.value || !turns.value.length) return;
+  compacting.value = true;
+  error.value = '';
+  status.value = '';
+  try {
+    usage.value = await invoke<ContextUsage>('compact_agent_session', target());
+  } catch (failure) {
+    error.value = assistantErrorKey(failure);
+  } finally {
+    compacting.value = false;
+  }
+};
+
+const preview = async () => {
+  if (!connected.value || loadingExcerpt.value || busy.value) return;
+  loadingExcerpt.value = true;
+  error.value = '';
+  try {
+    excerpt.value = await invoke<string>('assistant_terminal_excerpt', target());
+  } catch (failure) {
+    error.value = assistantErrorKey(failure);
+  } finally {
+    loadingExcerpt.value = false;
+  }
+};
+
+const send = async () => {
+  const text = message.value.trim();
+  if (!connected.value || busy.value || loadingExcerpt.value || !text) return;
+  const turn = reactive({ message: text, response: '', suggestions: [] as Suggestion[] });
+  const onEvent = new Channel<AssistantEvent>();
+  onEvent.onmessage = event => {
+    if (event.kind === 'delta') turn.response += event.content;
+    else if (event.kind === 'context') usage.value = event.usage;
+    else if (!turn.suggestions.some(suggestion => suggestion.command === event.suggestion.command))
+      turn.suggestions.push(event.suggestion);
+  };
+  turns.value.push(turn);
+  const request = { ...target(), message: text, excerpt: excerpt.value };
+  message.value = '';
+  excerpt.value = undefined;
+  error.value = '';
+  status.value = 'assistant.thinking';
+  pending.value = true;
+  try {
+    await invoke('run_agent_loop', { request, onEvent });
+  } catch (failure) {
+    error.value = assistantErrorKey(failure);
+    if (!turn.response && !turn.suggestions.length) {
+      turns.value.pop();
+      message.value = text;
+      excerpt.value = request.excerpt;
+    }
+  } finally {
+    onEvent.onmessage = () => {};
+    pending.value = false;
+    stopping.value = false;
+    status.value = '';
+  }
+};
+
+const stop = async () => {
+  if (stopping.value || !pending.value) return;
+  stopping.value = true;
+  try {
+    await invoke('cancel_agent_loop', { sessionId: props.session.id });
+  } catch (failure) {
+    error.value = assistantErrorKey(failure);
+    stopping.value = false;
+  }
+};
+
+const insert = async (command: string) => {
+  if (!connected.value || inserting.value) return;
+  inserting.value = true;
+  error.value = '';
+  try {
+    await props.insertCommand(props.session.id, command);
+    status.value = 'assistant.inserted';
+  } catch (failure) {
+    error.value = assistantErrorKey(failure);
+  } finally {
+    inserting.value = false;
+  }
+};
+
+const copy = async (command: string) => {
+  error.value = '';
+  try {
+    await navigator.clipboard.writeText(command);
+    status.value = 'assistant.copied';
+  } catch {
+    error.value = 'assistant.copyFailed';
+  }
+};
+</script>
+
+<style scoped>
+.assistant-panel,
+.assistant-composer {
+  display: grid;
+  gap: 10px;
+}
+.assistant-panel {
+  padding: 14px 12px;
+}
+.assistant-panel header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.assistant-panel a {
+  color: hsl(var(--primary));
+}
+.assistant-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  color: hsl(var(--muted-foreground));
+}
+.assistant-thread {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+.assistant-thread li {
+  display: grid;
+  gap: 8px;
+  border-block-end: 1px solid hsl(var(--border));
+  padding-block-end: 10px;
+}
+.assistant-question {
+  font-weight: 600;
+}
+.assistant-response,
+.assistant-question {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-empty,
+.assistant-status {
+  color: hsl(var(--muted-foreground));
+}
+.assistant-composer textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--background));
+  padding: 8px;
+}
+.assistant-excerpt pre {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.suggestion {
+  display: grid;
+  gap: 6px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.suggestion code {
+  user-select: text;
+}
+.assistant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+</style>

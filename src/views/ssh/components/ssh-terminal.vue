@@ -9,14 +9,13 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { useLang } from '@/lang';
-import { useSecretStore, useSessionStore } from '@/store';
+import { useSessionStore } from '@/store';
 import type { TerminalSession } from '@/store';
-import { sshCredentials, sshErrorText } from '@/common';
+import { sshErrorText } from '@/common';
 
 const props = defineProps<{ session: TerminalSession; active: boolean }>();
 const { t } = useLang();
 const store = useSessionStore();
-const secretStore = useSecretStore();
 const container = ref<HTMLElement>();
 const sessionId = props.session.id;
 let disposed = false;
@@ -92,6 +91,20 @@ const releaseChannel = () => {
   (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
 };
 
+const insertSuggestion = async (command: string) => {
+  const connectionId = props.session.connection.id;
+  if (!connectionId || !props.active || props.session.status !== 'connected')
+    throw new Error('SSH_SESSION_NOT_FOUND');
+  if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
+  await invoke('validate_assistant_suggestion', { connectionId, sessionId, command });
+  if (disposed || disconnected || !props.active) throw new Error('SSH_SESSION_NOT_FOUND');
+  if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
+  terminal.paste(command);
+  terminal.focus();
+};
+
+defineExpose({ sessionId, insertSuggestion });
+
 onUnmounted(() => {
   disposed = true;
   cursorMotion.removeEventListener('change', updateCursorMotion);
@@ -131,13 +144,8 @@ onMounted(async () => {
 
   try {
     if (!isTauri()) throw new Error(t('sessions.desktopRequired'));
-    await secretStore.loadSecrets();
-    if (disposed) return;
-    const connection = props.session.connection;
-    const credentials = sshCredentials(
-      connection,
-      secretStore.secrets.find(secret => secret.id === connection.secretId),
-    );
+    const connectionId = props.session.connection.id;
+    if (!connectionId) throw new Error('SSH_HOST_NOT_FOUND');
     unlisten = await listen<string>('ssh-closed', event => {
       if (event.payload !== sessionId || disposed) return;
       disconnected = true;
@@ -153,17 +161,18 @@ onMounted(async () => {
     }
 
     started = true;
-    connectRequest = invoke('ssh_connect', {
-      args: { ...credentials, sessionId, cols: terminal.cols, rows: terminal.rows },
+    const connect = invoke<string>('ssh_connect', {
+      args: { connectionId, sessionId, cols: terminal.cols, rows: terminal.rows },
       onEvent: channel,
     });
-    await connectRequest;
+    connectRequest = connect;
+    const username = await connect;
     if (disposed) return;
     if (disconnected) {
       await disconnect();
       return;
     }
-    store.update(sessionId, 'connected', { username: credentials.username });
+    store.update(sessionId, 'connected', { username });
     enqueue('ssh_resize', { cols: terminal.cols, rows: terminal.rows });
   } catch (error) {
     if (disposed) return;

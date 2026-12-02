@@ -1,16 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Connection, Secret } from '@/store';
-import { SecretType } from '@/store';
+import type { Connection } from '@/store';
 
-export const sshCredentials = (connection: Connection, secret?: Secret) => {
-  if (secret?.type === SecretType.SSH_KEY) throw new Error('SSH_KEY_UNSUPPORTED');
-  const username = secret?.username || connection.username;
-  if (!username || secret?.password === undefined) throw new Error('SSH_CREDENTIAL_MISSING');
-  return { host: connection.host, port: connection.port, username, password: secret.password };
-};
-
-export const testSshConnection = async (connection: Connection, secret?: Secret) => {
-  await invoke('ssh_test_connection', { args: sshCredentials(connection, secret) });
+export const testSshConnection = async ({ host, port, username, secretId }: Connection) => {
+  await invoke('ssh_test_connection', { args: { host, port, username, secretId } });
 };
 
 export const sshErrorText = (

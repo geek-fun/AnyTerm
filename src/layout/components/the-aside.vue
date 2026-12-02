@@ -27,9 +27,23 @@
     <nav id="app-navigation" class="navigation" :aria-label="$t('navigation.main')">
       <Tooltip v-for="item in navigation" :key="item.name">
         <TooltipTrigger as-child>
-          <RouterLink class="ui-pressable" :to="{ name: item.name }" :aria-label="$t(item.label)">
+          <RouterLink
+            class="ui-pressable"
+            :to="{ name: item.name }"
+            :aria-label="$t(item.label)"
+            :aria-description="
+              item.name === 'Agents' && pendingRequests
+                ? $t('mcp.pendingRequests', { count: pendingRequests })
+                : undefined
+            "
+          >
             <component :is="item.icon" :size="16" aria-hidden="true" />
             <span class="sidebar-label" aria-hidden="true">{{ $t(item.label) }}</span>
+            <span
+              v-if="item.name === 'Agents' && pendingRequests"
+              class="pending-dot"
+              aria-hidden="true"
+            />
           </RouterLink>
         </TooltipTrigger>
         <TooltipContent v-if="app.sidebarCollapsed" side="right">
@@ -68,9 +82,11 @@ import {
   Terminal,
 } from 'lucide-vue-next';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { mcpState } from '@/common/mcp';
 import { useAppStore } from '@/store';
 
 const app = useAppStore();
+const pendingRequests = computed(() => mcpState.value.requests.length);
 const toggleLabel = computed(() =>
   app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar',
 );
@@ -157,6 +173,16 @@ const navigation = [
 
 .sidebar svg {
   flex-shrink: 0;
+}
+
+.pending-dot {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-start: 23px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: hsl(var(--primary));
 }
 
 .sidebar :is(a, button):hover,

@@ -63,6 +63,15 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 
 - **xterm.js terminal** — type a command and AnyTerm runs it on the remote host over SSH, printing the output in the tab
 
+### Assistant and MCP
+
+- Sign in with GEEKFUN under **Settings → Account** and check that Ultimate is active. Regular SSH connections work without signing in.
+- Configure a model in **Settings → Assistant**. Open a connected terminal to chat with the assistant. You can preview redacted terminal output before attaching it. A proposed command can be copied or inserted into a shell with bracketed paste.
+- **Compact context** summarizes earlier messages for the model. The token count in the assistant panel shows the current context usage.
+- Add blocked command patterns in **Settings → Assistant → Command safety**. They apply to assistant suggestions and MCP command requests.
+- Enable the bridge in **Agents → Client access** and grant specific capabilities per saved host. Grant terminal output access to individual tabs. Approve or deny requests to open a terminal or run a command in **Agents → Activity**.
+- A local MCP client can launch the AnyTerm executable with the `mcp-serve` argument. Data Studio MCP builds with AnyTerm support discover the same bridge while the desktop app is running.
+
 ### Secrets
 
 - **Named credentials** — keep SSH key pairs or username & password pairs as named secrets
@@ -87,7 +96,7 @@ Built with Rust + Tauri — no Electron, no bundled Chromium. AnyTerm uses the s
 
 - **No telemetry** — AnyTerm does not phone home
 - **Local storage** — connections and credentials stay on your machine
-- **Direct connections** — AnyTerm connects only to the SSH hosts you configure
+- **Direct connections** — SSH connects to the hosts you configure. Assistant requests go to the model provider you select.
 
 See the FAQ for how credentials are stored on disk.
 

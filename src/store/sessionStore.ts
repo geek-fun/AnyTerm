@@ -29,7 +29,7 @@ export const useSessionStore = defineStore('terminalSessions', {
     activeSession: state => state.sessions.find(session => session.id === state.activeId),
   },
   actions: {
-    open(connection: Connection, newSession = false) {
+    open(connection: Connection, newSession = false, requestedSessionId?: string) {
       const existing =
         !newSession &&
         this.sessions.find(
@@ -44,7 +44,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       }
       if (this.sessions.length >= MAX_TERMINAL_SESSIONS) return false;
       const session: TerminalSession = {
-        id: ulid(),
+        id: requestedSessionId ?? ulid(),
         connection: { ...connection },
         status: 'connecting',
       };

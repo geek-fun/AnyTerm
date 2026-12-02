@@ -21,7 +21,7 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 
 - Terminal keeps active PTYs and scrollback alive while the user visits other views. Status and recovery actions belong next to the host identity. The session tools panel links to Agents.
 - Monitoring samples connected Linux hosts while the view is active. The selected host has a CPU history and current memory, root disk, latency, and uptime details. Keep rows steady as samples arrive. The host table switches the selection, and Open terminal returns to the associated session.
-- Agents provides Activity and Client access surfaces. Their empty and unavailable states reflect the current vault and agent bridge availability.
+- Agents provides Activity for reviewing requests and their outcomes, and Client access for managing host permissions and sharing terminal output.
 - Settings has a section list beside its detail panel. General contains language, Appearance contains theme, and About contains app details. Use selectable previews of AnyTerm for System, Light, and Dark, with both palettes visible in the System preview. Apply the selected theme immediately and remember the preference.
 
 ## Interaction feedback and motion

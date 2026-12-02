@@ -38,6 +38,9 @@
     ]
   },
   "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["anyterm"] }
+    },
     "updater": {
       "pubkey": "",
       "requireSignedVersion": true

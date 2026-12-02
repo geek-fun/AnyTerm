@@ -14,7 +14,15 @@ use std::sync::{
 };
 use std::time::Duration;
 
+mod account;
+mod agent;
+mod agent_provider;
+mod device_identity;
+mod hosts;
+mod mcp_bridge;
+mod mcp_stdio;
 mod monitoring;
+mod terminal_context;
 mod updates;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
@@ -119,6 +127,9 @@ impl client::Handler for ForwardingHandler {
 }
 
 struct SshSession {
+    connection_id: String,
+    host_identity: hosts::HostIdentity,
+    output: terminal_context::Output,
     handle: Arc<Handle<ForwardingHandler>>,
     write: Arc<ChannelWriteHalf<client::Msg>>,
 }
@@ -126,7 +137,22 @@ struct SshSession {
 #[derive(Default)]
 struct SshSessions(AsyncMutex<HashMap<String, SshSession>>);
 
-#[derive(serde::Deserialize)]
+impl SshSessions {
+    async fn output(
+        &self,
+        connection_id: &str,
+        session_id: &str,
+    ) -> Result<terminal_context::Output, String> {
+        self.0
+            .lock()
+            .await
+            .get(session_id)
+            .filter(|session| session.connection_id == connection_id)
+            .map(|session| session.output.clone())
+            .ok_or_else(|| "SSH_SESSION_NOT_FOUND".into())
+    }
+}
+
 struct AuthArgs {
     host: String,
     port: u16,
@@ -139,8 +165,7 @@ struct AuthArgs {
 #[serde(rename_all = "camelCase")]
 struct ConnectArgs {
     session_id: String,
-    #[serde(flatten)]
-    authentication: AuthArgs,
+    connection_id: String,
     cols: u32,
     rows: u32,
 }
@@ -153,7 +178,8 @@ fn known_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("known_hosts"))
 }
 
-fn emit_terminal_data(on_event: &Channel<String>, data: &[u8]) {
+fn emit_terminal_data(on_event: &Channel<String>, output: &terminal_context::Output, data: &[u8]) {
+    output.append(data);
     let _ = on_event.send(base64::engine::general_purpose::STANDARD.encode(data));
 }
 
@@ -162,13 +188,14 @@ async fn expect_reply(
     read_half: &mut ChannelReadHalf,
     request: &str,
     on_event: &Channel<String>,
+    output: &terminal_context::Output,
 ) -> Result<(), String> {
     loop {
         match read_half.wait().await {
             Some(ChannelMsg::Success) => return Ok(()),
             Some(ChannelMsg::Failure) => return Err(format!("REQUEST_DENIED: {request}")),
             Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                emit_terminal_data(on_event, &data);
+                emit_terminal_data(on_event, output, &data);
             }
             Some(ChannelMsg::Close) | None => {
                 return Err(format!(
@@ -225,7 +252,8 @@ async fn connect_authenticated(
 }
 
 #[tauri::command]
-async fn ssh_test_connection(app: AppHandle, args: AuthArgs) -> Result<(), String> {
+async fn ssh_test_connection(app: AppHandle, args: hosts::HostTarget) -> Result<(), String> {
+    let args = hosts::authentication(&app, args)?;
     let target = format!("{}:{}", args.host, args.port);
     let handle = tokio::time::timeout(
         CONNECT_TIMEOUT,
@@ -245,13 +273,15 @@ async fn ssh_connect(
     sessions: State<'_, SshSessions>,
     args: ConnectArgs,
     on_event: Channel<String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let ConnectArgs {
         session_id,
-        authentication,
+        connection_id,
         cols,
         rows,
     } = args;
+    let (host_identity, authentication) = hosts::saved_session(&app, &connection_id)?;
+    let username = authentication.username.clone();
     let target = format!("{}:{}", authentication.host, authentication.port);
     let close = ShellClose {
         app: app.clone(),
@@ -259,6 +289,7 @@ async fn ssh_connect(
         signal: CloseSignal::default(),
     };
     let known_hosts = known_hosts_path(&app)?;
+    let output = terminal_context::Output::default();
     let setup = async {
         let handle =
             connect_authenticated(known_hosts, authentication, Some(close.clone())).await?;
@@ -271,12 +302,12 @@ async fn ssh_connect(
             .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
             .await
             .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
-        expect_reply(&mut read, "pty", &on_event).await?;
+        expect_reply(&mut read, "pty", &on_event, &output).await?;
         write
             .request_shell(true)
             .await
             .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
-        expect_reply(&mut read, "shell", &on_event).await?;
+        expect_reply(&mut read, "shell", &on_event, &output).await?;
         Ok::<_, String>((handle, read, write))
     };
     let (handle, mut read, write) = tokio::time::timeout(CONNECT_TIMEOUT, setup)
@@ -286,6 +317,9 @@ async fn ssh_connect(
     sessions.0.lock().await.insert(
         session_id,
         SshSession {
+            connection_id,
+            host_identity,
+            output: output.clone(),
             handle: Arc::new(handle),
             write: Arc::new(write),
         },
@@ -296,7 +330,7 @@ async fn ssh_connect(
         while let Some(message) = read.wait().await {
             match message {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    emit_terminal_data(&on_event, &data);
+                    emit_terminal_data(&on_event, &output, &data);
                 }
                 ChannelMsg::Close => break,
                 _ => {}
@@ -304,7 +338,7 @@ async fn ssh_connect(
         }
         close.notify();
     });
-    Ok(())
+    Ok(username)
 }
 
 #[tauri::command]
@@ -353,10 +387,14 @@ async fn ssh_resize(
 
 #[tauri::command]
 async fn ssh_disconnect(
+    app: AppHandle,
     sessions: State<'_, SshSessions>,
+    runtime: State<'_, agent::Runtime>,
     session_id: String,
 ) -> Result<(), String> {
     let session = sessions.0.lock().await.remove(&session_id);
+    runtime.cancel(&session_id);
+    mcp_bridge::remove_session(&app, &session_id);
     if let Some(session) = session {
         let _ = session
             .handle
@@ -367,14 +405,42 @@ async fn ssh_disconnect(
 }
 
 fn main() {
-    tauri::Builder::default()
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "mcp-serve")
+    {
+        if let Err(error) = tauri::async_runtime::block_on(mcp_stdio::serve()) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    data_studio_agent::capabilities::registry::init_registry(&[agent::register]);
+    let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(updates::diagnostic_logger())
+        .plugin(tauri_plugin_deep_link::init())
         .manage(SshSessions::default())
+        .manage(account::Runtime::default())
+        .manage(agent::Runtime::default())
+        .manage(mcp_bridge::Runtime::default())
+        .manage(terminal_context::CommandPolicy::default())
         .setup(|app| {
+            account::listen(app.handle());
+            if terminal_context::CommandPolicy::restore(app.handle()).is_err() {
+                log::error!("Could not load custom AnyTerm command rules");
+            }
+            mcp_bridge::restore(app.handle().clone());
             #[cfg(debug_assertions)] // only include this code on debug builds
             {
                 let window = app.get_webview_window("main").unwrap();
@@ -391,8 +457,32 @@ fn main() {
             ssh_resize,
             ssh_disconnect,
             updates::check_app_update,
-            updates::install_app_update
+            updates::install_app_update,
+            account::get_anyterm_account,
+            account::start_anyterm_sign_in,
+            account::sign_out_anyterm,
+            agent::assistant_terminal_excerpt,
+            agent::run_agent_loop,
+            agent::cancel_agent_loop,
+            agent::get_agent_context_usage,
+            agent::compact_agent_session,
+            agent::validate_assistant_suggestion,
+            agent_provider::get_assistant_provider,
+            agent_provider::save_assistant_provider,
+            agent_provider::clear_assistant_provider,
+            terminal_context::get_assistant_command_rules,
+            terminal_context::save_assistant_command_rules,
+            mcp_bridge::get_mcp_state,
+            mcp_bridge::save_mcp_access,
+            mcp_bridge::share_mcp_terminal,
+            mcp_bridge::resolve_mcp_request,
+            mcp_bridge::get_mcp_audit
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                mcp_bridge::stop(app);
+            }
+        });
 }
