@@ -1,14 +1,11 @@
 <template>
   <aside class="sidebar" :data-collapsed="app.sidebarCollapsed">
     <div class="sidebar-heading">
-      <div v-if="!app.sidebarCollapsed" class="brand">
-        <span><Terminal :size="15" aria-hidden="true" /></span>AnyTerm
-      </div>
       <Tooltip>
         <TooltipTrigger as-child>
           <button
             type="button"
-            class="sidebar-toggle"
+            class="sidebar-toggle ui-pressable"
             :aria-label="$t(toggleLabel)"
             :aria-expanded="!app.sidebarCollapsed"
             aria-controls="app-navigation"
@@ -23,13 +20,16 @@
         </TooltipTrigger>
         <TooltipContent side="right">{{ $t(toggleLabel) }}</TooltipContent>
       </Tooltip>
+      <div class="brand" :aria-hidden="app.sidebarCollapsed">
+        <span><Terminal :size="15" aria-hidden="true" /></span>AnyTerm
+      </div>
     </div>
     <nav id="app-navigation" class="navigation" :aria-label="$t('navigation.main')">
       <Tooltip v-for="item in navigation" :key="item.name">
         <TooltipTrigger as-child>
-          <RouterLink :to="{ name: item.name }" :aria-label="$t(item.label)">
+          <RouterLink class="ui-pressable" :to="{ name: item.name }" :aria-label="$t(item.label)">
             <component :is="item.icon" :size="16" aria-hidden="true" />
-            <span v-if="!app.sidebarCollapsed">{{ $t(item.label) }}</span>
+            <span class="sidebar-label" aria-hidden="true">{{ $t(item.label) }}</span>
           </RouterLink>
         </TooltipTrigger>
         <TooltipContent v-if="app.sidebarCollapsed" side="right">
@@ -40,9 +40,13 @@
     <div class="sidebar-footer">
       <Tooltip>
         <TooltipTrigger as-child>
-          <RouterLink :to="{ name: 'Settings' }" :aria-label="$t('navigation.settings')">
+          <RouterLink
+            class="ui-pressable"
+            :to="{ name: 'Settings' }"
+            :aria-label="$t('navigation.settings')"
+          >
             <Settings :size="16" aria-hidden="true" />
-            <span v-if="!app.sidebarCollapsed">{{ $t('navigation.settings') }}</span>
+            <span class="sidebar-label" aria-hidden="true">{{ $t('navigation.settings') }}</span>
           </RouterLink>
         </TooltipTrigger>
         <TooltipContent v-if="app.sidebarCollapsed" side="right">
@@ -82,6 +86,7 @@ const navigation = [
 .sidebar {
   display: flex;
   min-width: 0;
+  overflow: hidden;
   flex-direction: column;
   gap: 16px;
   border-inline-end: 1px solid hsl(var(--border));
@@ -93,18 +98,18 @@ const navigation = [
   display: flex;
   min-height: 36px;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-inline-start: 6px;
+  gap: 5px;
 }
 
 .brand {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 7px;
   font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .brand span {
@@ -120,6 +125,7 @@ const navigation = [
 .navigation,
 .sidebar-footer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 
@@ -131,11 +137,12 @@ const navigation = [
 .sidebar-toggle {
   position: relative;
   display: flex;
+  min-width: 0;
   min-height: 36px;
   align-items: center;
   gap: 8px;
   border-radius: 5px;
-  padding: 5px 10px;
+  padding: 5px 11px;
   color: hsl(var(--muted-foreground));
   text-align: start;
   white-space: nowrap;
@@ -158,11 +165,7 @@ const navigation = [
   color: hsl(var(--foreground));
 }
 
-.sidebar a[aria-current='page'] {
-  font-weight: 600;
-}
-
-.sidebar a[aria-current='page']::before {
+.sidebar a::before {
   position: absolute;
   inset-block: 8px;
   inset-inline-start: 0;
@@ -170,23 +173,45 @@ const navigation = [
   border-radius: 2px;
   background: hsl(var(--ring));
   content: '';
+  opacity: 0;
+  pointer-events: none;
+  transform: scaleY(0.4);
 }
 
-.sidebar[data-collapsed='true'] .sidebar-heading {
-  justify-content: center;
-  padding-inline-start: 0;
+.sidebar a[aria-current='page']::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
-.sidebar[data-collapsed='true'] a {
-  width: 36px;
-  justify-content: center;
-  margin-inline: auto;
-  padding-inline: 0;
+.sidebar-label {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sidebar[data-collapsed='true'] :is(.brand, .sidebar-label) {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar a {
+    transition:
+      background-color 150ms ease-out,
+      color 150ms ease-out;
+  }
+
+  .sidebar a::before {
+    transition: transform 150ms ease-out;
+  }
+
+  .sidebar :is(.brand, .sidebar-label) {
+    transition: opacity var(--sidebar-duration) var(--sidebar-easing);
+  }
 }
 
 @media (max-width: 790px) {
   .sidebar {
-    flex-flow: row wrap;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 4px 10px;
     border-inline-end: 0;
@@ -194,32 +219,47 @@ const navigation = [
     padding: 6px 10px;
   }
 
-  .sidebar-heading {
-    padding-inline-start: 0;
-  }
-
   .navigation,
   .sidebar-footer {
     display: flex;
-    flex-wrap: wrap;
     gap: 1px;
   }
 
   .sidebar-footer {
-    margin: 0 0 0 auto;
+    margin: 0;
+  }
+
+  .sidebar-label {
+    text-overflow: ellipsis;
   }
 }
 
-@media (max-width: 560px) {
-  .sidebar[data-collapsed='false'] .navigation {
-    order: 1;
-    width: 100%;
+@media (max-width: 700px) {
+  .sidebar {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .sidebar[data-collapsed='false'] .navigation a {
-    flex: 1 0 auto;
+  .sidebar-footer {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .navigation {
+    grid-column: 1 / -1;
+  }
+
+  .navigation a {
+    flex: 1 1 auto;
     justify-content: center;
     padding-inline: 5px;
+  }
+}
+
+@media (max-width: 360px) {
+  .navigation a {
+    gap: 4px;
+    padding-inline: 2px;
+    font-size: 13px;
   }
 }
 </style>

@@ -9,10 +9,9 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { useLang } from '@/lang';
-import { useSecretStore } from '@/store';
-import { useSessionStore } from '@/store/sessionStore';
-import type { TerminalSession } from '@/store/sessionStore';
-import { sshCredentials, sshErrorText } from '@/common/ssh';
+import { useSecretStore, useSessionStore } from '@/store';
+import type { TerminalSession } from '@/store';
+import { sshCredentials, sshErrorText } from '@/common';
 
 const props = defineProps<{ session: TerminalSession; active: boolean }>();
 const { t } = useLang();
@@ -26,26 +25,32 @@ let started = false;
 let disconnected = false;
 let unlisten: UnlistenFn | undefined;
 let observer: ResizeObserver | undefined;
+let fitTimeout: ReturnType<typeof setTimeout> | undefined;
 let themeObserver: MutationObserver | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 let connectRequest: Promise<unknown> | undefined;
 
-const readToken = (name: string) =>
-  `hsl(${getComputedStyle(document.documentElement).getPropertyValue(name).trim()})`;
-const terminalTheme = () => ({
-  background: readToken('--terminal-background'),
-  foreground: readToken('--terminal-foreground'),
-  cursor: readToken('--terminal-foreground'),
-  selectionBackground: '#536782',
-  brightBlack: '#a5abb4',
-  red: '#ee8f93',
-});
+const terminalTheme = () => {
+  const style = getComputedStyle(document.documentElement);
+  const readToken = (name: string) => `hsl(${style.getPropertyValue(name).trim()})`;
+  const foreground = readToken('--terminal-foreground');
+  return {
+    foreground,
+    cursor: foreground,
+    background: readToken('--terminal-background'),
+    selectionBackground: readToken('--terminal-selection'),
+    brightBlack: readToken('--terminal-muted'),
+    red: readToken('--terminal-error'),
+  };
+};
+const cursorMotion = matchMedia('(prefers-reduced-motion: no-preference)');
 const terminal = new Terminal({
-  cursorBlink: true,
+  cursorBlink: cursorMotion.matches,
   fontSize: 13,
   fontFamily: 'Menlo, Consolas, "Courier New", monospace',
   theme: terminalTheme(),
 });
+const updateCursorMotion = () => (terminal.options.cursorBlink = cursorMotion.matches);
 const fitAddon = new FitAddon();
 terminal.loadAddon(fitAddon);
 const channel = new Channel<string>();
@@ -54,24 +59,24 @@ channel.onmessage = output => {
     terminal.write(Uint8Array.from(atob(output), character => character.charCodeAt(0)));
 };
 
-function enqueue(command: string, args: Record<string, string | number>) {
+const enqueue = (command: string, args: Record<string, string | number>) => {
   if (props.session.status !== 'connected') return;
   queue = queue
     .then(() => {
       if (!disposed && !disconnected) return invoke(command, { sessionId, ...args });
     })
     .catch(() => {});
-}
+};
 
 terminal.onData(data => enqueue('ssh_write', { data }));
 terminal.onResize(({ cols, rows }) => enqueue('ssh_resize', { cols, rows }));
 
-function fit(focus = false) {
-  if (!opened || !props.active || !container.value?.clientWidth || !container.value.clientHeight)
-    return;
+const fit = (focus = false) => {
+  if (disposed || !opened || !props.active) return;
+  if (!container.value?.clientWidth || !container.value.clientHeight) return;
   fitAddon.fit();
   if (focus) terminal.focus();
-}
+};
 
 watch(
   () => props.active,
@@ -83,16 +88,19 @@ watch(
 onActivated(() => nextTick(() => fit(true)));
 
 const disconnect = () => invoke('ssh_disconnect', { sessionId }).catch(() => {});
-function releaseChannel() {
+const releaseChannel = () => {
   (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
-}
+};
 
 onUnmounted(() => {
   disposed = true;
+  cursorMotion.removeEventListener('change', updateCursorMotion);
   observer?.disconnect();
+  clearTimeout(fitTimeout);
   themeObserver?.disconnect();
   unlisten?.();
-  terminal.dispose();
+  // xterm queues a viewport measurement on open and needs the renderer until it runs.
+  setTimeout(() => terminal.dispose());
   if (started) {
     void Promise.resolve(connectRequest)
       .catch(() => {})
@@ -106,9 +114,14 @@ onUnmounted(() => {
 onMounted(async () => {
   if (!container.value) return;
   terminal.open(container.value);
+  cursorMotion.addEventListener('change', updateCursorMotion);
   opened = true;
   fit(true);
-  observer = new ResizeObserver(() => fit());
+  observer = new ResizeObserver(() => {
+    // Fit after the viewport settles to keep terminal cells steady during sidebar motion.
+    clearTimeout(fitTimeout);
+    fitTimeout = setTimeout(fit, 64);
+  });
   observer.observe(container.value);
   themeObserver = new MutationObserver(() => {
     terminal.options.theme = terminalTheme();

@@ -2,21 +2,21 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Connection, Secret } from '@/store';
 import { SecretType } from '@/store';
 
-export function sshCredentials(connection: Connection, secret?: Secret) {
+export const sshCredentials = (connection: Connection, secret?: Secret) => {
   if (secret?.type === SecretType.SSH_KEY) throw new Error('SSH_KEY_UNSUPPORTED');
   const username = secret?.username || connection.username;
   if (!username || secret?.password === undefined) throw new Error('SSH_CREDENTIAL_MISSING');
   return { host: connection.host, port: connection.port, username, password: secret.password };
-}
+};
 
-export async function testSshConnection(connection: Connection, secret?: Secret) {
+export const testSshConnection = async (connection: Connection, secret?: Secret) => {
   await invoke('ssh_test_connection', { args: sshCredentials(connection, secret) });
-}
+};
 
-export function sshErrorText(
+export const sshErrorText = (
   error: unknown,
   t: (key: string, values?: Record<string, string>) => string,
-) {
+) => {
   const message = error instanceof Error ? error.message : String(error);
   const [code, ...parts] = message.split(': ');
   const detail = parts.join(': ');
@@ -36,4 +36,4 @@ export function sshErrorText(
     default:
       return t('sessions.connectionError', { detail: detail || message });
   }
-}
+};

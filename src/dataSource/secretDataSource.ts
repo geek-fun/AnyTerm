@@ -1,5 +1,5 @@
-import { Secret } from '../store';
-import { isTauri } from '../common';
+import { isTauri } from '@tauri-apps/api/core';
+import type { Secret } from '@/store';
 import { secretClient } from './clients/storeClient.ts';
 const saveSecret = async (secret: Secret) => {
   if (isTauri()) {

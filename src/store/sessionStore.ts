@@ -4,7 +4,13 @@ import type { Connection } from './connectionStore';
 
 export const MAX_TERMINAL_SESSIONS = 10;
 
-export type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+
+export const sessionStatusTone = (status?: SessionStatus) => {
+  if (status === 'connected') return 'success';
+  if (status === 'error') return 'error';
+  return undefined;
+};
 
 export type TerminalSession = {
   id: string;

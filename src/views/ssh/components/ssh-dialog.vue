@@ -1,28 +1,45 @@
 <template>
-  <Dialog v-model:open="show">
-    <DialogContent class="max-w-lg">
+  <Dialog :open="show" @update:open="setOpen">
+    <DialogContent :show-close="!saving" @close-auto-focus="$emit('close-auto-focus', $event)">
       <DialogHeader>
-        <DialogTitle>{{ $t(form.id ? 'home.editHost' : 'home.addHost') }}</DialogTitle>
+        <DialogTitle>
+          <Server :size="18" aria-hidden="true" />
+          {{ $t(form.id ? 'home.editHost' : 'home.addHost') }}
+        </DialogTitle>
         <DialogDescription>{{ $t('home.hostDescription') }}</DialogDescription>
       </DialogHeader>
       <form class="grid gap-4" @submit.prevent="save">
         <div class="grid gap-1.5">
           <Label for="conn-name">{{ $t('ssh.name') }}</Label>
-          <Input id="conn-name" v-model="form.name" required />
+          <Input id="conn-name" v-model="form.name" :disabled="busy" required />
         </div>
         <div class="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
           <div class="grid gap-1.5">
             <Label for="conn-host">{{ $t('ssh.host') }}</Label>
-            <Input id="conn-host" v-model="form.host" required spellcheck="false" />
+            <Input
+              id="conn-host"
+              v-model="form.host"
+              :disabled="busy"
+              required
+              spellcheck="false"
+            />
           </div>
           <div class="grid gap-1.5">
             <Label for="conn-port">{{ $t('ssh.port') }}</Label>
-            <Input id="conn-port" v-model="form.port" type="number" min="1" max="65535" required />
+            <Input
+              id="conn-port"
+              v-model="form.port"
+              :disabled="busy"
+              type="number"
+              min="1"
+              max="65535"
+              required
+            />
           </div>
         </div>
         <div class="grid gap-1.5">
           <Label for="conn-keychain">{{ $t('home.keychain') }}</Label>
-          <Select v-model="form.secretId">
+          <Select v-model="form.secretId" :disabled="busy">
             <SelectTrigger id="conn-keychain">
               <SelectValue :placeholder="$t('home.chooseKeychain')" />
             </SelectTrigger>
@@ -33,21 +50,48 @@
             </SelectContent>
           </Select>
           <div v-if="!secrets.length">
-            <Button type="button" variant="link" class="px-0" @click="$emit('add-keychain')">
+            <Button
+              id="host-add-keychain"
+              type="button"
+              variant="link"
+              class="px-0"
+              :disabled="busy"
+              @click="$emit('add-keychain')"
+            >
               {{ $t('home.addKeychain') }}
             </Button>
           </div>
         </div>
         <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
+        <p v-if="testSucceeded" role="status" class="status" data-tone="success">
+          {{ $t('ssh.testSuccess') }}
+        </p>
+        <p class="sr-only" role="status">
+          {{ testing ? $t('home.testing') : saving ? $t('common.saving') : '' }}
+        </p>
         <DialogFooter class="host-dialog-actions">
-          <Button type="button" variant="ghost" :disabled="busy || !valid" @click="test">
-            {{ $t(testing ? 'home.testing' : 'ssh.test') }}
+          <Button
+            type="button"
+            variant="ghost"
+            :disabled="busy || !valid"
+            :pending="testing"
+            :pending-label="$t('home.testing')"
+            @click="test"
+          >
+            {{ $t('ssh.test') }}
           </Button>
           <div class="flex gap-2">
-            <Button type="button" variant="outline" :disabled="saving" @click="show = false">
+            <Button type="button" variant="outline" :disabled="saving" @click="setOpen(false)">
               {{ $t('dialogOps.cancel') }}
             </Button>
-            <Button type="submit" :disabled="busy || !valid">{{ $t('common.save') }}</Button>
+            <Button
+              type="submit"
+              :disabled="busy || !valid"
+              :pending="saving"
+              :pending-label="$t('common.saving')"
+            >
+              {{ $t('common.save') }}
+            </Button>
           </div>
         </DialogFooter>
       </form>
@@ -56,8 +100,8 @@
 </template>
 
 <script setup lang="ts">
+import { Server } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
-import { toast } from 'vue-sonner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -76,12 +120,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { sshErrorText, testSshConnection } from '@/common/ssh';
+import { sshErrorText, testSshConnection } from '@/common';
 import { useConnectionStore, useSecretStore } from '@/store';
 import type { Connection } from '@/store';
 import { useLang } from '@/lang';
 
-defineEmits<{ 'add-keychain': [] }>();
+defineEmits<{ 'add-keychain': []; 'close-auto-focus': [event: Event] }>();
 const store = useConnectionStore();
 const { secrets } = storeToRefs(useSecretStore());
 const { t } = useLang();
@@ -91,8 +135,10 @@ const form = ref(defaults());
 const show = ref(false);
 const saving = ref(false);
 const testing = ref(false);
+const testSucceeded = ref(false);
 const error = ref('');
 const busy = computed(() => saving.value || testing.value);
+let testAttempt = 0;
 const valid = computed(() => {
   const value = form.value;
   const port = Number(value.port);
@@ -106,11 +152,30 @@ const valid = computed(() => {
   );
 });
 
-function open(connection?: Connection) {
+const setOpen = (open: boolean) => {
+  if (!open && saving.value) return;
+  if (!open) {
+    testAttempt += 1;
+    testing.value = false;
+  }
+  show.value = open;
+};
+
+const open = (connection?: Connection) => {
   form.value = connection ? { ...connection } : defaults();
   error.value = '';
+  testSucceeded.value = false;
   show.value = true;
-}
+};
+
+watch(
+  form,
+  () => {
+    testSucceeded.value = false;
+    error.value = '';
+  },
+  { deep: true },
+);
 
 watch(
   () => secrets.value.length,
@@ -121,18 +186,18 @@ watch(
   },
 );
 
-function payload(): Connection {
-  return {
-    ...form.value,
-    name: form.value.name.trim(),
-    host: form.value.host.trim(),
-    port: Number(form.value.port),
-  };
-}
+const payload = (): Connection => ({
+  ...form.value,
+  name: form.value.name.trim(),
+  host: form.value.host.trim(),
+  port: Number(form.value.port),
+});
 
-async function test() {
+const test = async () => {
   if (!valid.value || busy.value) return;
+  const attempt = ++testAttempt;
   error.value = '';
+  testSucceeded.value = false;
   testing.value = true;
   try {
     const connection = payload();
@@ -140,15 +205,16 @@ async function test() {
       connection,
       secrets.value.find(secret => secret.id === connection.secretId),
     );
-    if (show.value) toast.success(t('ssh.testSuccess'));
+    if (attempt === testAttempt) testSucceeded.value = true;
   } catch (failure) {
-    if (show.value) error.value = sshErrorText(failure, (key, values) => t(key, values ?? {}));
+    if (attempt === testAttempt)
+      error.value = sshErrorText(failure, (key, values) => t(key, values ?? {}));
   } finally {
-    testing.value = false;
+    if (attempt === testAttempt) testing.value = false;
   }
-}
+};
 
-async function save() {
+const save = async () => {
   if (!valid.value || busy.value) return;
   error.value = '';
   saving.value = true;
@@ -160,7 +226,7 @@ async function save() {
   } finally {
     saving.value = false;
   }
-}
+};
 
 defineExpose({ open });
 </script>

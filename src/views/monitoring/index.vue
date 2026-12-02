@@ -3,11 +3,11 @@
     <header class="page-header">
       <h1>{{ $t('navigation.monitoring') }}</h1>
       <div v-if="tracked.length" class="monitor-controls">
-        <select v-model.number="range" :aria-label="$t('monitoring.range')">
+        <select v-model.number="range" class="ui-field" :aria-label="$t('monitoring.range')">
           <option :value="15">{{ $t('monitoring.last15') }}</option>
           <option :value="60">{{ $t('monitoring.lastHour') }}</option>
         </select>
-        <select v-model.number="interval" :aria-label="$t('monitoring.interval')">
+        <select v-model.number="interval" class="ui-field" :aria-label="$t('monitoring.interval')">
           <option v-for="seconds in [5, 10, 30]" :key="seconds" :value="seconds">
             {{ $t('monitoring.seconds', { seconds }) }}
           </option>
@@ -131,7 +131,7 @@
               <td>
                 <button
                   type="button"
-                  class="host-link"
+                  class="host-link ui-pressable"
                   :aria-pressed="selected.id === session.id"
                   @click="selectHost(session.id)"
                 >
@@ -171,8 +171,8 @@
 import { Activity } from 'lucide-vue-next';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
-import { useSessionStore } from '@/store/sessionStore';
-import type { TerminalSession } from '@/store/sessionStore';
+import { useSessionStore } from '@/store';
+import type { TerminalSession } from '@/store';
 import { useLang } from '@/lang';
 
 type ResourceSample = {

@@ -19,8 +19,9 @@ const sizeClasses: Record<SpinnerSize, string> = {
 
 <template>
   <svg
-    class="text-primary-text animate-spin"
+    class="motion-safe:animate-spin"
     :class="sizeClasses[props.size]"
+    aria-hidden="true"
     xmlns="http://www.w3.org/2000/svg"
     fill="none"
     viewBox="0 0 24 24"
@@ -33,11 +34,3 @@ const sizeClasses: Record<SpinnerSize, string> = {
     />
   </svg>
 </template>
-
-<style scoped>
-@media (prefers-reduced-motion: reduce) {
-  svg {
-    animation: none;
-  }
-}
-</style>

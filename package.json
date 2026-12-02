@@ -49,6 +49,7 @@
     "lint:check": "eslint ./",
     "prepare": "husky install",
     "test": "jest --runInBand --coverage --coverageReporters json-summary text html lcov",
+    "test:ui": "npm run build && playwright test",
     "test:debug": "DEBUG='jest-search' jest --runInBand --coverage --coverageReporters json-summary text html lcov",
     "test:ci": "jest --runInBand --ci --coverage --coverageReporters json-summary text html lcov"
   },
@@ -73,6 +74,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
     "@tauri-apps/cli": "^2.13.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.19.0",
