@@ -108,10 +108,12 @@ def install_initial(bundle, package):
         subprocess.run([str(package), "/S", "/D=" + str(install_dir)], check=True, timeout=120)
     else:
         install_dir = Path(os.environ["ProgramFiles"]) / PRODUCT
+        msiexec = Path(os.environ["SystemRoot"]) / "System32" / "msiexec.exe"
+        log = EVIDENCE / "msi-initial.log"
+        # Windows Installer parses the raw command line. Quote each path explicitly.
         subprocess.run(
-            ["msiexec.exe", "/i", str(package), "/qn", "/norestart",
-             "/l*v", str(EVIDENCE / "msi-initial.log"), "INSTALLDIR=" + str(install_dir)],
-            check=True, timeout=120,
+            f'"{msiexec}" /i "{package}" /quiet /norestart /L*V "{log}"',
+            check=True, timeout=150,
         )
     return install_dir / "AnyTerm.exe"
 

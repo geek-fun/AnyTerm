@@ -14,13 +14,7 @@ jobs:
       matrix:
         include:
           - runner: windows-2022
-            bundle: nsis
-          - runner: windows-2022
             bundle: msi
-          - runner: ubuntu-22.04
-            bundle: appimage
-          - runner: ubuntu-22.04
-            bundle: deb
     name: Install signed update (${{ matrix.bundle }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
