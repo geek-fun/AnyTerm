@@ -95,3 +95,21 @@ test('a pending result is discarded after opt-out and startup respects the saved
   await page.reload();
   await expect.poll(() => page.evaluate(() => window.anytermFixture.updateChecks)).toEqual([false]);
 });
+
+test('a build without an updater verification key explains why updates are unavailable', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'About' }).click();
+
+  await page.evaluate(() => window.anytermFixture.defer('check_app_update'));
+  await page.getByRole('switch', { name: 'Check for updates at startup' }).click();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('check_app_update', 'UPDATER_KEY_REQUIRED'),
+  );
+
+  await expect(page.getByRole('alert')).toHaveText('This build has no update verification key.');
+  await expect(page.getByRole('button', { name: 'Install update' })).toHaveCount(0);
+});

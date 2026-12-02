@@ -160,6 +160,7 @@ export const zhCN = {
     checking: '正在检查…',
     upToDate: '当前已是最新版本。',
     checkFailed: '无法检查更新。请检查网络连接后重试。',
+    unavailable: '此构建缺少更新验证密钥。',
     available: 'AnyTerm {version} 可更新',
     view: '查看更新',
     noNotes: '此版本未提供更新说明。',

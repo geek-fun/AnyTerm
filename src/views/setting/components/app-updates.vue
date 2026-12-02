@@ -112,6 +112,7 @@ const progressMessage = computed(() => {
 });
 const errors = {
   checkFailed: 'updates.checkFailed',
+  unavailable: 'updates.unavailable',
   installFailed: 'updates.installFailed',
   restartFailed: 'updates.restartFailed',
 } as const;

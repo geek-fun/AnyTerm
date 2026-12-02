@@ -164,6 +164,7 @@ export const enUS = {
     checking: 'Checking…',
     upToDate: 'You’re up to date.',
     checkFailed: 'Couldn’t check for updates. Check your connection and try again.',
+    unavailable: 'This build has no update verification key.',
     available: 'AnyTerm {version} is available',
     view: 'View update',
     noNotes: 'No release notes were provided.',

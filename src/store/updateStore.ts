@@ -6,7 +6,14 @@ import { useAppStore } from './appStore';
 
 type Update = { rid: number; version: string; notes: string | null };
 type UpdateProgress = { phase: 'downloading'; percent: number | null } | { phase: 'installing' };
-type Status = 'idle' | 'checking' | 'upToDate' | 'checkFailed' | 'installFailed' | 'restartFailed';
+type Status =
+  | 'idle'
+  | 'checking'
+  | 'upToDate'
+  | 'checkFailed'
+  | 'unavailable'
+  | 'installFailed'
+  | 'restartFailed';
 
 export const useUpdateStore = defineStore('updates', () => {
   const app = useAppStore();
@@ -41,8 +48,11 @@ export const useUpdateStore = defineStore('updates', () => {
       releaseUpdate(update.value);
       update.value = available;
       status.value = available ? 'idle' : 'upToDate';
-    } catch {
-      if (app.updateChecksEnabled) status.value = 'checkFailed';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : error;
+      if (app.updateChecksEnabled) {
+        status.value = message === 'UPDATER_KEY_REQUIRED' ? 'unavailable' : 'checkFailed';
+      }
     } finally {
       checking = false;
     }
