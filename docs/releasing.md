@@ -29,10 +29,14 @@ Tauri updater signing key. Gatekeeper can require manual approval for ad-hoc-sig
 ## Updater signing and rotation
 
 Generate an AnyTerm-specific key pair with `npm run tauri -- signer generate --write-keys <path>`
-in a protected directory outside the checkout. Set `TAURI_SIGNING_PRIVATE_KEY` to the private
-key contents and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password in GitHub Actions secrets.
-The public verification key is embedded in `src-tauri/tauri.conf.json`. Keep the old Actions
-secrets in place until the bridge has shipped. Stage the new pair separately during rotation.
+in a protected directory outside the checkout. Store the `.pub` file as
+`TAURI_SIGNING_PUBLIC_KEY`, the private key file as `TAURI_SIGNING_PRIVATE_KEY`, and its password
+as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in GitHub Actions secrets. CI embeds the verification
+key into the packaged builds. To exercise the updater from source, build with a Tauri config
+overlay that supplies `plugins.updater.pubkey`.
+
+Keep the old Actions secrets in place until the bridge has shipped. Stage the new pair
+separately during rotation.
 
 For a planned rotation, build a bridge release with the **new** public key embedded and sign
 its updater artifacts with the **old** private key. The normal workflow deliberately rejects a
