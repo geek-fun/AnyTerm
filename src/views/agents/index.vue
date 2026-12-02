@@ -42,6 +42,9 @@
               <small>{{ row.client || $t('mcp.localClient') }}</small>
             </div>
             <div>
+              <small v-if="row.decision !== 'not_required' && row.decision !== 'unrecorded'">
+                {{ $t(`mcp.reviewDecision.${row.decision}`) }}
+              </small>
               <span>
                 {{
                   $t(

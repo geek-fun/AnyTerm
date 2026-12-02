@@ -89,10 +89,14 @@ test('MCP review keeps command approval explicit and bound to the requested term
   expect(await responses()).toEqual([]);
   await review.getByRole('button', { name: 'Deny', exact: true }).click();
   await expect(review.getByRole('button', { name: 'Approve once' })).toBeHidden();
+  const denied = page.getByRole('listitem').filter({ hasText: 'Denied' });
+  await expect(denied).toContainText('Did not complete');
 
   await page.evaluate(() => window.anytermFixture.requestCommand());
   await review.getByRole('button', { name: 'Approve once' }).press('Enter');
   await expect(review.getByRole('button', { name: 'Approve once' })).toBeHidden();
+  const approved = page.getByRole('listitem').filter({ hasText: 'Approved' });
+  await expect(approved).toContainText('Did not complete');
   expect(await responses()).toEqual([
     ['resolve_mcp_request', { id: 'approval-1', approvedSessionId: null }],
     ['resolve_mcp_request', { id: 'approval-1', approvedSessionId: 'fixture-terminal' }],

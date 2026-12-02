@@ -24,6 +24,8 @@ export type McpAudit = {
   client: string;
   operation: string;
   connectionId: string | null;
+  decision:
+    'unrecorded' | 'not_required' | 'pending' | 'approved' | 'denied' | 'timed_out' | 'canceled';
   status: number;
 };
 

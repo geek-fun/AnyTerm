@@ -5,6 +5,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use data_studio_agent::storage::db::AgentDb;
 use russh::ChannelMsg;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -95,19 +96,24 @@ struct RequestView {
 struct Pending {
     view: RequestView,
     decision: oneshot::Sender<Option<String>>,
+    audit: AuditEntry,
 }
 
 struct PendingGuard {
     app: AppHandle,
     id: String,
+    audit: AuditEntry,
+    unresolved: ReviewDecision,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
         let state = self.app.state::<Runtime>();
-        let mut inner = state.inner.lock().unwrap();
-        if inner.pending.remove(&self.id).is_some() {
-            drop(inner);
+        let removed = state.inner.lock().unwrap().pending.remove(&self.id);
+        if let Err(error) = self.audit.end_review(self.unresolved) {
+            log::error!("Could not close the AnyTerm MCP review: {error}");
+        }
+        if removed.is_some() {
             changed(&self.app);
         }
     }
@@ -248,7 +254,7 @@ async fn invoke(
     let still_authorized = is_authenticated(&state.inner.lock().unwrap(), &headers);
     let response = if still_authorized {
         match crate::account::require(&app).await {
-            Ok(()) => dispatch(&app, &state, &headers, &input, &client).await,
+            Ok(()) => dispatch(&app, &state, &headers, &input, &client, &audit).await,
             Err(_) => Response::error(
                 403,
                 "AnyTerm MCP access requires an active Ultimate subscription.",
@@ -257,7 +263,7 @@ async fn invoke(
     } else {
         Response::error(403, "AnyTerm client access changed during the request.")
     };
-    if finish_audit(&audit.0, audit.1, response.status).is_err() {
+    if audit.finish(response.status).is_err() {
         log::error!("Could not record the AnyTerm MCP request outcome");
     }
     Json(response)
@@ -269,6 +275,7 @@ async fn dispatch(
     headers: &HeaderMap,
     input: &Invocation,
     client: &str,
+    audit: &AuditEntry,
 ) -> Response {
     let name = input.name.as_str();
     if name == LIST {
@@ -362,8 +369,9 @@ async fn dispatch(
         session_id: session_id.map(str::to_owned),
         command: command.map(str::to_owned),
     };
-    let Ok(approved_id) = request_review(app, state, headers, request).await else {
-        return Response::error(403, "The request was denied or expired in AnyTerm.");
+    let approved_id = match request_review(app, state, headers, request, audit).await {
+        Ok(approved_id) => approved_id,
+        Err(response) => return response,
     };
     if crate::account::require(app).await.is_err() {
         return Response::error(
@@ -423,7 +431,8 @@ async fn request_review(
     state: &Runtime,
     headers: &HeaderMap,
     view: RequestView,
-) -> Result<String, ()> {
+    audit: &AuditEntry,
+) -> Result<String, Response> {
     let (decision, response) = oneshot::channel();
     let id = view.id.clone();
     {
@@ -431,20 +440,39 @@ async fn request_review(
         if inner.pending.len() >= 16
             || !grants_request(&inner, headers, &view.name, &view.connection_id)
         {
-            return Err(());
+            return Err(Response::error(
+                403,
+                "This request cannot be reviewed in AnyTerm.",
+            ));
         }
-        inner.pending.insert(id.clone(), Pending { view, decision });
+        audit
+            .start_review()
+            .map_err(|_| Response::error(503, "The AnyTerm request history is unavailable."))?;
+        inner.pending.insert(
+            id.clone(),
+            Pending {
+                view,
+                decision,
+                audit: audit.clone(),
+            },
+        );
     }
-    let _guard = PendingGuard {
+    let mut guard = PendingGuard {
         app: app.clone(),
         id,
+        audit: audit.clone(),
+        unresolved: ReviewDecision::Canceled,
     };
     changed(app);
-    tokio::time::timeout(REVIEW_TIMEOUT, response)
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?
-        .ok_or(())
+    match tokio::time::timeout(REVIEW_TIMEOUT, response).await {
+        Ok(Ok(Some(session_id))) => Ok(session_id),
+        Ok(Ok(None)) => Err(Response::error(403, "The request was denied in AnyTerm.")),
+        Ok(Err(_)) => Err(Response::error(403, "The request was canceled in AnyTerm.")),
+        Err(_) => {
+            guard.unresolved = ReviewDecision::TimedOut;
+            Err(Response::error(403, "The request expired in AnyTerm."))
+        }
+    }
 }
 
 async fn exec_approved(
@@ -772,6 +800,9 @@ pub(crate) async fn resolve_mcp_request(
     let pending = {
         let mut inner = runtime.inner.lock().unwrap();
         let pending = inner.pending.get(&id).ok_or("MCP_REQUEST_EXPIRED")?;
+        if pending.decision.is_closed() {
+            return Err("MCP_REQUEST_EXPIRED".into());
+        }
         if approved_session_id.is_some() {
             let view = &pending.view;
             if !inner.access.allows(&view.name, &view.connection_id)
@@ -779,6 +810,15 @@ pub(crate) async fn resolve_mcp_request(
             {
                 return Err("MCP_REQUEST_EXPIRED".into());
             }
+        }
+        let decision = if approved_session_id.is_some() {
+            ReviewDecision::Approved
+        } else {
+            ReviewDecision::Denied
+        };
+        // Record the operator's decision before the caller can open a terminal or execute.
+        if !pending.audit.end_review(decision)? {
+            return Err("MCP_REQUEST_EXPIRED".into());
         }
         inner.pending.remove(&id).ok_or("MCP_REQUEST_EXPIRED")?
     };
@@ -797,60 +837,135 @@ pub(crate) struct AuditRow {
     client: String,
     operation: String,
     connection_id: Option<String>,
+    decision: String,
     status: u16,
+}
+
+#[derive(Clone, Copy)]
+enum ReviewDecision {
+    Approved,
+    Denied,
+    TimedOut,
+    Canceled,
+}
+
+#[derive(Clone)]
+struct AuditEntry {
+    db: AgentDb,
+    id: i64,
+}
+
+impl AuditEntry {
+    fn start_review(&self) -> Result<(), String> {
+        let connection = self.db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+        let changed = connection
+            .execute(
+                "UPDATE mcp_audit_log SET decision = 'pending' WHERE id = ?1 AND decision = 'not_required'",
+                [self.id],
+            )
+            .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+        if changed == 0 {
+            return Err("MCP_AUDIT_UNAVAILABLE".into());
+        }
+        Ok(())
+    }
+
+    fn end_review(&self, decision: ReviewDecision) -> Result<bool, String> {
+        let decision = match decision {
+            ReviewDecision::Approved => "approved",
+            ReviewDecision::Denied => "denied",
+            ReviewDecision::TimedOut => "timed_out",
+            ReviewDecision::Canceled => "canceled",
+        };
+        let connection = self.db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+        let changed = connection
+            .execute(
+                "UPDATE mcp_audit_log SET decision = ?1 WHERE id = ?2 AND decision = 'pending'",
+                (decision, self.id),
+            )
+            .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+        Ok(changed != 0)
+    }
+
+    fn finish(&self, status: u16) -> Result<(), String> {
+        let connection = self.db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+        connection
+            .execute(
+                "UPDATE mcp_audit_log SET status = ?1 WHERE id = ?2",
+                (status, self.id),
+            )
+            .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+        Ok(())
+    }
 }
 
 const AUDIT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS mcp_audit_log (
     id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL, client TEXT NOT NULL, client_session TEXT NOT NULL,
-    operation TEXT NOT NULL, connection_id TEXT, args_digest TEXT NOT NULL, status INTEGER NOT NULL
+    operation TEXT NOT NULL, connection_id TEXT, args_digest TEXT NOT NULL,
+    status INTEGER NOT NULL, decision TEXT NOT NULL DEFAULT 'unrecorded'
 )";
+
+fn migrate_audit(db: &AgentDb) -> Result<(), String> {
+    let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    connection
+        .execute_batch(AUDIT_SCHEMA)
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    let has_decision: bool = connection
+        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('mcp_audit_log') WHERE name = 'decision')", [], |row| row.get(0))
+        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    if !has_decision {
+        connection
+            .execute_batch(
+                "ALTER TABLE mcp_audit_log ADD COLUMN decision TEXT NOT NULL DEFAULT 'unrecorded'",
+            )
+            .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
+    }
+    Ok(())
+}
 
 async fn begin_audit(
     app: &AppHandle,
     input: &Invocation,
     client: &str,
     client_id: &str,
-) -> Result<(data_studio_agent::storage::db::AgentDb, i64), String> {
+) -> Result<AuditEntry, String> {
     let runtime = app.state::<agent::Runtime>();
     let db = runtime.database(app).await?;
+    insert_audit(db, input, client, client_id)
+}
+
+fn insert_audit(
+    db: &AgentDb,
+    input: &Invocation,
+    client: &str,
+    client_id: &str,
+) -> Result<AuditEntry, String> {
+    migrate_audit(db)?;
     let digest = format!("{:x}", Sha256::digest(input.args.to_string()));
     let name: String = input.name.chars().take(128).collect();
     let target = input.connection_id.as_deref().filter(|id| id.len() <= 128);
     let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    connection
-        .execute_batch(AUDIT_SCHEMA)
-        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    connection.execute("INSERT INTO mcp_audit_log (timestamp, client, client_session, operation, connection_id, args_digest, status)
-      VALUES (unixepoch() * 1000, ?1, ?2, ?3, NULLIF(?4, ''), ?5, 0)",
+    connection.execute("INSERT INTO mcp_audit_log (timestamp, client, client_session, operation, connection_id, args_digest, status, decision)
+      VALUES (unixepoch() * 1000, ?1, ?2, ?3, NULLIF(?4, ''), ?5, 0, 'not_required')",
       [client, client_id, &name, target.unwrap_or_default(), &digest]
     ).map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    Ok((db.clone(), connection.last_insert_rowid()))
-}
-
-fn finish_audit(
-    db: &data_studio_agent::storage::db::AgentDb,
-    id: i64,
-    status: u16,
-) -> Result<(), String> {
-    let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    connection
-        .execute(
-            "UPDATE mcp_audit_log SET status = ?1 WHERE id = ?2",
-            [i64::from(status), id],
-        )
-        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    Ok(())
+    Ok(AuditEntry {
+        db: db.clone(),
+        id: connection.last_insert_rowid(),
+    })
 }
 
 #[tauri::command]
 pub(crate) async fn get_mcp_audit(app: AppHandle) -> Result<Vec<AuditRow>, String> {
     let runtime = app.state::<agent::Runtime>();
     let db = runtime.database(&app).await?;
+    read_audit(db)
+}
+
+fn read_audit(db: &AgentDb) -> Result<Vec<AuditRow>, String> {
+    migrate_audit(db)?;
     let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    connection
-        .execute_batch(AUDIT_SCHEMA)
-        .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
-    let mut statement = connection.prepare("SELECT timestamp, client, operation, connection_id, status FROM mcp_audit_log ORDER BY id DESC LIMIT 100")
+    let mut statement = connection.prepare("SELECT timestamp, client, operation, connection_id, decision, status FROM mcp_audit_log ORDER BY id DESC LIMIT 100")
         .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
     let rows = statement
         .query_map([], |row| {
@@ -859,7 +974,8 @@ pub(crate) async fn get_mcp_audit(app: AppHandle) -> Result<Vec<AuditRow>, Strin
                 client: row.get(1)?,
                 operation: row.get(2)?,
                 connection_id: row.get(3)?,
-                status: row.get(4)?,
+                decision: row.get(4)?,
+                status: row.get(5)?,
             })
         })
         .map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
@@ -870,6 +986,66 @@ pub(crate) async fn get_mcp_audit(app: AppHandle) -> Result<Vec<AuditRow>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_migration_preserves_history_and_records_decisions_independently() {
+        let db = data_studio_agent::storage::db::open(Path::new(":memory:")).unwrap();
+        db.0.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE mcp_audit_log (
+                    id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL, client TEXT NOT NULL,
+                    client_session TEXT NOT NULL, operation TEXT NOT NULL, connection_id TEXT,
+                    args_digest TEXT NOT NULL, status INTEGER NOT NULL
+                );
+                INSERT INTO mcp_audit_log VALUES (1, 1000, 'Legacy client', '', 'list', NULL, 'digest', 200);",
+            )
+            .unwrap();
+        let legacy = read_audit(&db).unwrap();
+        assert_eq!(legacy[0].client, "Legacy client");
+        assert_eq!(legacy[0].decision, "unrecorded");
+        assert_eq!(legacy[0].status, 200);
+
+        let invocation = Invocation {
+            name: RUN.into(),
+            connection_id: Some("host-id".into()),
+            args: json!({"command": "fixture command"}),
+        };
+        for (decision, expected, status) in [
+            (ReviewDecision::Approved, "approved", 409),
+            (ReviewDecision::Denied, "denied", 403),
+            (ReviewDecision::TimedOut, "timed_out", 403),
+            (ReviewDecision::Canceled, "canceled", 403),
+        ] {
+            let audit = insert_audit(&db, &invocation, "Fixture client", "client-session").unwrap();
+            audit.start_review().unwrap();
+            let rows = read_audit(&db).unwrap();
+            assert_eq!((rows[0].decision.as_str(), rows[0].status), ("pending", 0));
+            assert!(audit.end_review(decision).unwrap());
+            assert!(!audit.end_review(ReviewDecision::Canceled).unwrap());
+            audit.finish(status).unwrap();
+            let rows = read_audit(&db).unwrap();
+            assert_eq!(
+                (rows[0].decision.as_str(), rows[0].status),
+                (expected, status)
+            );
+        }
+        let (session, digest): (String, String) = db
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT client_session, args_digest FROM mcp_audit_log ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(session, "client-session");
+        assert_eq!(
+            digest,
+            format!("{:x}", Sha256::digest(invocation.args.to_string()))
+        );
+    }
 
     #[tokio::test]
     async fn old_session_token_cannot_use_reenabled_host_grants() {
