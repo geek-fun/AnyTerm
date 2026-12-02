@@ -13,8 +13,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - runner: macos-15
+            bundle: app
+          - runner: windows-2022
+            bundle: nsis
           - runner: windows-2022
             bundle: msi
+          - runner: ubuntu-22.04
+            bundle: appimage
+          - runner: ubuntu-22.04
+            bundle: deb
     name: Install signed update (${{ matrix.bundle }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -37,6 +45,7 @@ jobs:
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
           AWS_LC_SYS_PREBUILT_NASM: ${{ runner.os == 'Windows' && '1' || '' }}
           SMOKE_BUNDLE: ${{ matrix.bundle }}
         run: |

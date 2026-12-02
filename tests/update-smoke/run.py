@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BUNDLES = {
+    "app": (".app.tar.gz", "darwin-aarch64" if platform.machine() == "arm64" else "darwin-x86_64"),
     "nsis": (".exe", "windows-x86_64-nsis"),
     "msi": (".msi", "windows-x86_64-msi"),
     "appimage": (".AppImage", "linux-x86_64-appimage"),
@@ -85,8 +87,8 @@ def build(version, bundle, suffix, working_dir, environment, npm):
         [npm, "run", "tauri", "--", "build", "--ci", "--bundles", bundle,
          "--config", str(config_file), "--", "--locked"], env=environment, check=True,
     )
-    root = Path("src-tauri/target/release/bundle") / bundle
-    packages = [file for file in root.glob(f"*{suffix}") if version in file.name]
+    root = Path("src-tauri/target/release/bundle") / ("macos" if bundle == "app" else bundle)
+    packages = [file for file in root.glob(f"*{suffix}") if bundle == "app" or version in file.name]
     if len(packages) != 1:
         raise RuntimeError(f"Expected one {bundle} package for {version}, got {packages}")
     package = packages[0]
@@ -97,6 +99,9 @@ def build(version, bundle, suffix, working_dir, environment, npm):
 
 
 def install_initial(bundle, package):
+    if bundle == "app":
+        subprocess.run(["tar", "-xzf", str(package), "-C", str(package.parent)], check=True)
+        return package.parent / f"{PRODUCT}.app" / "Contents" / "MacOS" / "AnyTerm"
     if bundle == "appimage":
         package.chmod(0o755)
         return package

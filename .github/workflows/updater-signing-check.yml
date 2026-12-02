@@ -1,0 +1,46 @@
+name: Updater production key verification
+
+on:
+  push:
+    branches: [codex/anyterm-updater-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'geek-fun/AnyTerm'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Verify the production key pair with synthetic fixtures
+        env:
+          RELEASE_TAG: v0.0.5
+          RELEASE_PUBLISH: 'true'
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          : "${TAURI_SIGNING_PUBLIC_KEY:?Missing updater verification key}"
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
+          for platform in macOS Windows Linux; do
+            mkdir -p "platform-assets/bundles-$platform"
+            printf '%s\n' "$TAURI_SIGNING_PUBLIC_KEY" > "platform-assets/bundles-$platform/updater.pub"
+          done
+          printf 'Synthetic unsigned installer fixture\n' > platform-assets/bundles-macOS/AnyTerm.dmg
+          for asset in macOS/AnyTerm.app.tar.gz Windows/AnyTerm-setup.exe Windows/AnyTerm.msi Linux/AnyTerm.AppImage Linux/AnyTerm.deb Linux/AnyTerm.rpm; do
+            path="platform-assets/bundles-$asset"
+            printf 'Synthetic signed fixture for %s\n' "$asset" > "$path"
+            npm run tauri -- signer sign --app-version 0.0.5 "$path" >/dev/null
+          done
+          node scripts/release-assets.mjs verify
+          node -e 'const manifest = require("./release-assets/latest.json");
+            if (manifest.version !== "0.0.5" || Object.keys(manifest.platforms).length !== 7) process.exit(1);
+            console.log("Verified the production key pair and generated all seven updater manifest entries.");'
