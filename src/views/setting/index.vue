@@ -80,6 +80,7 @@
       </div>
 
       <AssistantProvider v-else-if="activeSection.id === 'assistant'" />
+      <VaultSettings v-else-if="activeSection.id === 'vault'" />
       <AccountSettings v-else-if="activeSection.id === 'account'" />
 
       <template v-else>
@@ -109,6 +110,7 @@ import {
   Check,
   Info,
   MessageSquare,
+  ShieldCheck,
   SlidersHorizontal,
   SunMoon,
   UserRound,
@@ -124,6 +126,7 @@ import AppUpdates from './components/app-updates.vue';
 import ThemePreview from './components/theme-preview.vue';
 import AssistantProvider from './components/assistant-provider.vue';
 import AccountSettings from './components/account-settings.vue';
+import VaultSettings from './components/vault-settings.vue';
 import {
   Select,
   SelectContent,
@@ -162,6 +165,7 @@ const sections = [
     description: 'assistant.providerDescription',
     icon: MessageSquare,
   },
+  { id: 'vault', title: 'vault.title', description: 'vault.description', icon: ShieldCheck },
   { id: 'account', title: 'account.title', description: 'account.description', icon: UserRound },
   { id: 'about', title: 'setting.about', description: 'setting.aboutDescription', icon: Info },
 ] as const;

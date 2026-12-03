@@ -1,23 +1,58 @@
 <template>
   <div class="app-shell" :data-sidebar-collapsed="app.sidebarCollapsed">
     <AppSidebar />
-    <main ref="viewport" class="app-main">
-      <RouterView v-slot="{ Component }">
-        <KeepAlive :include="cachedViews">
-          <component :is="Component" />
-        </KeepAlive>
-      </RouterView>
-    </main>
+    <div class="app-content">
+      <div
+        v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
+        class="vault-notice"
+      >
+        <span role="status">{{ $t('vault.locked') }}</span>
+        <Button variant="link" as-child>
+          <RouterLink :to="{ name: 'Settings', query: { section: 'vault' } }">
+            {{ $t('vault.unlock') }}
+          </RouterLink>
+        </Button>
+      </div>
+      <main ref="viewport" class="app-main">
+        <RouterView v-slot="{ Component }">
+          <KeepAlive :include="cachedViews">
+            <component :is="Component" />
+          </KeepAlive>
+        </RouterView>
+      </main>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useMediaQuery } from '@vueuse/core';
+import { isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { Button } from '@/components/ui/button';
+import type { VaultStatus } from '@/common/vault';
+import { useVaultStore } from '@/store/vaultStore';
 import AppSidebar from './components/the-aside.vue';
 import { useAppStore } from '@/store';
 
 const app = useAppStore();
 const route = useRoute();
+const vault = useVaultStore();
+const viewingVault = computed(() => route.name === 'Settings' && route.query.section === 'vault');
+let unlistenVault: UnlistenFn | undefined;
+let disposed = false;
+
+onMounted(async () => {
+  if (!isTauri()) return;
+  const stop = await listen<VaultStatus>('credential-vault-status', ({ payload }) =>
+    vault.apply(payload),
+  ).catch(() => undefined);
+  if (disposed) {
+    stop?.();
+    return;
+  }
+  unlistenVault = stop;
+  await vault.refresh();
+});
 const viewport = ref<HTMLElement>();
 const motionAllowed = useMediaQuery('(prefers-reduced-motion: no-preference)');
 const cachedViews = ['TerminalView', 'MonitoringView'];
@@ -46,7 +81,11 @@ watch(
   { flush: 'post' },
 );
 
-onBeforeUnmount(() => routeFade?.cancel());
+onBeforeUnmount(() => {
+  disposed = true;
+  unlistenVault?.();
+  routeFade?.cancel();
+});
 </script>
 
 <style scoped>
@@ -71,8 +110,29 @@ onBeforeUnmount(() => routeFade?.cancel());
   }
 }
 
-.app-main {
+.app-content {
+  display: flex;
   min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.vault-notice {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 16px;
+  border-block-end: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  font-size: 13px;
+}
+
+.app-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   min-height: 0;
   overflow: auto;
 }

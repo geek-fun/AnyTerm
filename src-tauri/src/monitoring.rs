@@ -174,9 +174,9 @@ mod tests {
                     host: "127.0.0.1".into(),
                     port,
                     username: "anytermtest".into(),
-                    password,
                 },
                 None,
+                async move { Ok(password.into()) },
             )
             .await
             .unwrap();

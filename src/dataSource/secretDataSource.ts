@@ -1,29 +1,15 @@
-import { isTauri } from '@tauri-apps/api/core';
-import type { Secret } from '@/store';
-import { secretClient } from './clients/storeClient.ts';
-const saveSecret = async (secret: Secret) => {
-  if (isTauri()) {
-    await secretClient.set(`${secret.id}`, secret);
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { ulid } from 'ulidx';
+import type { KeychainInput, Secret } from '@/store';
 
-    await secretClient.save();
-  }
-};
-const removeSecret = async (secret: Secret) => {
-  if (isTauri()) {
-    await secretClient.delete(`${secret.id}`);
+const getSecrets = () => (isTauri() ? invoke<Secret[]>('list_keychains') : Promise.resolve([]));
 
-    await secretClient.save();
-  }
-};
+export const saveKeychain = (keychain: KeychainInput) =>
+  invoke<Secret>('save_keychain', { keychain: { ...keychain, id: keychain.id ?? ulid() } });
 
-const getSecrets = async () => {
-  if (isTauri()) {
-    return secretClient.values();
-  }
-};
+const removeSecret = (id: string) => invoke<void>('remove_keychain', { id });
 
 export const loadSecretsDataSource = () => ({
-  saveSecret,
   removeSecret,
   getSecrets,
 });

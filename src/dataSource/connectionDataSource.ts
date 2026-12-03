@@ -1,27 +1,11 @@
-import { isTauri } from '@tauri-apps/api/core';
-import { connectionClient } from './clients/storeClient.ts';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { Connection } from '@/store';
 
-const getConnections = async () => {
-  if (isTauri()) {
-    return connectionClient.values();
-  }
-};
-const saveConnection = async (connection: Connection) => {
-  if (isTauri()) {
-    await connectionClient.set(`${connection.id}`, connection);
+const getConnections = () => (isTauri() ? invoke<Connection[]>('list_hosts') : Promise.resolve([]));
 
-    await connectionClient.save();
-  }
-};
+const saveConnection = (host: Connection) => invoke<void>('save_host', { host });
 
-const removeConnection = async ({ id }: Connection) => {
-  if (isTauri()) {
-    await connectionClient.delete(`${id}`);
-
-    await connectionClient.save();
-  }
-};
+const removeConnection = ({ id }: Connection) => invoke<void>('remove_host', { id });
 
 export const loadConnectionDataSource = () => ({
   getConnections,

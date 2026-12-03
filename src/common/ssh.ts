@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Connection } from '@/store';
+import { vaultErrorKey } from './vault';
 
 export const testSshConnection = async ({ host, port, username, secretId }: Connection) => {
   await invoke('ssh_test_connection', { args: { host, port, username, secretId } });
@@ -25,7 +26,9 @@ export const sshErrorText = (
       return t('sessions.credentialMissing');
     case 'SSH_KEY_UNSUPPORTED':
       return t('sessions.keyUnsupported');
-    default:
-      return t('sessions.connectionError', { detail: detail || message });
+    default: {
+      const key = vaultErrorKey(code, 'sessions.connectionError');
+      return t(key, { detail: detail || message });
+    }
   }
 };

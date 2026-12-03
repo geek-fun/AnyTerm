@@ -156,7 +156,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(save).toBeEnabled();
   const originalAction = await save.boundingBox();
   const originalCancel = await cancel.boundingBox();
-  const command = 'plugin:store|set';
+  const command = 'save_host';
   await holdRequest(page, command);
   await save.click();
   const pending = dialog.getByRole('button', { name: 'Saving…', exact: true });
@@ -207,13 +207,13 @@ test('a failed load keeps the banner and action stable through retry', async ({ 
   const retry = notice.getByRole('button', { name: 'Retry' });
   await expect(retry).toBeEnabled();
   const original = await retry.boundingBox();
-  const command = 'plugin:store|values';
+  const command = 'list_hosts';
   await holdRequest(page, command);
   await retry.click();
   const pending = notice.getByRole('button', { name: 'Loading…' });
   await expect(pending).toBeDisabled();
   expect(await pending.boundingBox()).toEqual(original);
-  await expect.poll(() => callCount(page, command)).toBeGreaterThan(2);
+  await expect.poll(() => callCount(page, command)).toBe(2);
   await finishRequest(page, command);
   await expect(notice).toBeHidden();
   await expect(page.getByText('Example host', { exact: true })).toBeVisible();

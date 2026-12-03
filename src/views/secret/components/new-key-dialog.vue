@@ -8,7 +8,12 @@
         </DialogTitle>
         <DialogDescription>{{ $t('home.keychainDescription') }}</DialogDescription>
       </DialogHeader>
-      <form class="grid gap-4" @submit.prevent="submitSaveSecret">
+      <form
+        ref="form"
+        class="grid gap-4"
+        @input="clearValidation"
+        @submit.prevent="submitSaveSecret"
+      >
         <div class="grid gap-4">
           <div class="grid gap-1.5">
             <Label for="secret-name">{{ $t('secret.name') }}</Label>
@@ -40,19 +45,23 @@
               <Label for="secret-pri-key">{{ $t('secret.priKey') }}</Label>
               <textarea
                 id="secret-pri-key"
-                v-model="formData.priKey"
+                name="privateKey"
+                autocomplete="off"
+                spellcheck="false"
                 :disabled="saveLoading"
                 :aria-invalid="invalidField === 'priKey' || undefined"
                 :aria-describedby="invalidField === 'priKey' ? 'secret-error' : undefined"
                 class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
-                :placeholder="$t('secret.priKey')"
+                :placeholder="keepMaterial ? $t('vault.keepPrivateKey') : $t('secret.priKey')"
               />
             </div>
             <div class="grid gap-1.5">
               <Label for="secret-pub-key">{{ $t('secret.pubKey') }}</Label>
               <textarea
                 id="secret-pub-key"
-                v-model="formData.pubKey"
+                name="publicKey"
+                autocomplete="off"
+                spellcheck="false"
                 :disabled="saveLoading"
                 class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
                 :placeholder="$t('secret.pubKey')"
@@ -73,14 +82,16 @@
             </div>
             <div class="grid gap-1.5">
               <Label for="secret-password">{{ $t('secret.password') }}</Label>
-              <Input
+              <input
                 id="secret-password"
-                v-model="formData.password"
+                name="password"
+                autocomplete="new-password"
+                class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
                 :disabled="saveLoading"
                 :aria-invalid="invalidField === 'password' || undefined"
                 :aria-describedby="invalidField === 'password' ? 'secret-error' : undefined"
                 type="password"
-                :placeholder="$t('secret.password')"
+                :placeholder="keepMaterial ? $t('vault.keepPassword') : $t('secret.password')"
               />
             </div>
           </TabsContent>
@@ -127,13 +138,16 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SecretType, useSecretStore } from '@/store';
-import type { Secret } from '@/store';
+import type { KeychainInput, Secret } from '@/store';
+import { saveKeychain } from '@/dataSource/secretDataSource';
+import { vaultErrorKey } from '@/common/vault';
 import { useLang } from '@/lang';
+import { useVaultStore } from '@/store/vaultStore';
 
 defineEmits<{ 'close-auto-focus': [event: Event] }>();
 
 const secretStore = useSecretStore();
-const { saveSecret } = secretStore;
+const vault = useVaultStore();
 const { t } = useLang();
 
 const showModal = ref(false);
@@ -149,27 +163,28 @@ type CredentialField = keyof typeof requiredFields;
 const invalidField = ref<CredentialField>();
 const error = ref('');
 
-const defaultFormData = (): Secret => ({
+const defaultFormData = (): Omit<KeychainInput, 'material'> => ({
   name: '',
   type: SecretType.PASSWORD,
-  priKey: '',
-  pubKey: '',
   username: '',
-  password: '',
 });
-const formData = ref<Secret>(defaultFormData());
-const hasValue = (secret: Secret, field: CredentialField) =>
-  field === 'password' ? !!secret.password : !!secret[field]?.trim();
+const form = ref<HTMLFormElement>();
+const originalType = ref<SecretType>();
+const formData = ref(defaultFormData());
+const keepMaterial = computed(() => originalType.value === formData.value.type);
 
-watch(
-  formData,
-  () => {
-    if (invalidField.value && hasValue(formData.value, invalidField.value)) {
-      invalidField.value = undefined;
-    }
-  },
-  { deep: true },
-);
+const clearValidation = (event: Event) => {
+  const field = invalidField.value;
+  const input = event.target as HTMLInputElement;
+  if (
+    field &&
+    input.id === requiredFields[field].id &&
+    (field === 'password' ? input.value : input.value.trim())
+  ) {
+    invalidField.value = undefined;
+  }
+};
+
 watch(
   () => formData.value.type,
   () => (invalidField.value = undefined),
@@ -178,7 +193,10 @@ watch(
 const open = (secret?: Secret) => {
   invalidField.value = undefined;
   error.value = '';
-  formData.value = secret ? { ...defaultFormData(), ...secret } : defaultFormData();
+  originalType.value = secret?.type;
+  formData.value = secret
+    ? { id: secret.id, name: secret.name, type: secret.type, username: secret.username }
+    : defaultFormData();
   modalTitle.value = secret ? t('home.editKeychain') : t('home.addKeychain');
   showModal.value = true;
 };
@@ -186,29 +204,57 @@ const open = (secret?: Secret) => {
 const closeModal = () => {
   if (saveLoading.value) return;
   showModal.value = false;
+  form.value?.reset();
   formData.value = defaultFormData();
 };
 
+watch(
+  () => vault.status?.locked,
+  locked => {
+    if (!locked || !showModal.value) return;
+    form.value?.reset();
+    closeModal();
+  },
+);
+
 const submitSaveSecret = async () => {
-  if (saveLoading.value) return;
+  if (saveLoading.value || !form.value) return;
   error.value = '';
-  const secret = { ...formData.value, name: formData.value.name.trim() };
-  const fields: CredentialField[] =
-    secret.type === SecretType.PASSWORD ? ['name', 'username', 'password'] : ['name', 'priKey'];
-  const missing = fields.find(field => !hasValue(secret, field));
+  const fields = new FormData(form.value);
+  const keychain: KeychainInput = { ...formData.value, name: formData.value.name.trim() };
+  const password = String(fields.get('password') ?? '');
+  const privateKey = String(fields.get('privateKey') ?? '');
+  const publicKey = String(fields.get('publicKey') ?? '');
+  const isPassword = keychain.type === SecretType.PASSWORD;
+  const missing = !keychain.name
+    ? 'name'
+    : isPassword && !keychain.username.trim()
+      ? 'username'
+      : isPassword && !keepMaterial.value && !password
+        ? 'password'
+        : !isPassword && (!keepMaterial.value || publicKey.trim()) && !privateKey.trim()
+          ? 'priKey'
+          : undefined;
   invalidField.value = missing;
   if (missing) {
     await nextTick();
     document.getElementById(requiredFields[missing].id)?.focus();
     return;
   }
+
+  if (isPassword && password) {
+    keychain.material = { kind: SecretType.PASSWORD, password };
+  } else if (!isPassword && privateKey.trim()) {
+    keychain.material = { kind: SecretType.SSH_KEY, privateKey, publicKey: publicKey || undefined };
+  }
   saveLoading.value = true;
   try {
-    await saveSecret(secret);
+    secretStore.upsertSecret(await saveKeychain(keychain));
+    form.value.reset();
     showModal.value = false;
     formData.value = defaultFormData();
-  } catch {
-    error.value = t('home.saveFailed');
+  } catch (failure) {
+    error.value = t(vaultErrorKey(failure, 'home.saveFailed'));
   } finally {
     saveLoading.value = false;
   }

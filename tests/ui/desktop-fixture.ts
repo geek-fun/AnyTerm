@@ -6,6 +6,7 @@ type Fixture = {
   defer: (_command: string) => void;
   settle: (_command: string, _failure?: string) => void;
   requestCommand: () => void;
+  lockVault: () => void;
 };
 
 declare global {
@@ -17,6 +18,7 @@ declare global {
 export const installDesktopFixture = ({
   failInitialHostLoad = false,
   assistant = false,
+  hardenedVault = false,
   ultimate = true,
 }) => {
   const hosts = new Map<string, unknown>([
@@ -40,7 +42,7 @@ export const installDesktopFixture = ({
         name: 'Example keychain',
         type: 'PASSWORD',
         username: 'example',
-        password: 'fixture-only',
+        secretRef: { id: 'vault-password-1', kind: 'PASSWORD', createdAt: 1 },
       },
     ],
   ]);
@@ -57,6 +59,16 @@ export const installDesktopFixture = ({
   let hasUltimate = ultimate;
   let signingIn = false;
   let usedTokens = 30;
+  let vault = {
+    mode: hardenedVault ? 'hardened' : 'standard',
+    locked: hardenedVault,
+    keychainCleanupPending: false,
+  };
+  const announceVault = () => {
+    listeners
+      .get('credential-vault-status')
+      ?.forEach(id => callbacks.get(id)?.({ payload: vault }));
+  };
   let access = { enabled: false, hosts: {} };
   let revision = 0;
   let requests: unknown[] = [];
@@ -92,6 +104,10 @@ export const installDesktopFixture = ({
       settlers.get(command)?.(failure);
       settlers.delete(command);
     },
+    lockVault: () => {
+      vault = { ...vault, locked: true };
+      announceVault();
+    },
     requestCommand: () => {
       requests = [
         {
@@ -121,10 +137,12 @@ export const installDesktopFixture = ({
       invoke: async (
         command: string,
         args: {
-          path?: string;
+          id?: string;
           rid?: number;
-          key?: string;
-          value?: unknown;
+          host?: { id: string };
+          keychain?: { id: string; type: string; material?: unknown };
+          mode?: string;
+          passphrase?: string;
           diagnostics?: boolean;
           handler?: number;
           event?: string;
@@ -139,23 +157,53 @@ export const installDesktopFixture = ({
         deferred.delete(command);
         if (pending) await pending;
 
-        const store = args?.rid === 1 ? hosts : keychains;
         switch (command) {
-          case 'plugin:store|load':
-            return args.path?.includes('connections') ? 1 : 2;
-          case 'plugin:store|values':
-            if (args.rid === 1 && failHostLoad) {
+          case 'list_hosts':
+            if (failHostLoad) {
               failHostLoad = false;
               throw new Error('Fixture could not load hosts');
             }
-            return Array.from(store.values());
-          case 'plugin:store|set':
-            if (args.key && args.value) store.set(args.key, args.value);
+            return Array.from(hosts.values());
+          case 'save_host':
+            if (args.host) hosts.set(args.host.id, args.host);
             return;
-          case 'plugin:store|delete':
-            if (args.key) store.delete(args.key);
+          case 'remove_host':
+            if (args.id) hosts.delete(args.id);
             return;
-          case 'plugin:store|save':
+          case 'list_keychains':
+            return Array.from(keychains.values());
+          case 'save_keychain': {
+            if (!args.keychain) return;
+            const { material: _, ...metadata } = args.keychain;
+            const saved = {
+              ...metadata,
+              secretRef: { id: `vault-${metadata.id}`, kind: metadata.type, createdAt: 1 },
+            };
+            keychains.set(metadata.id, saved);
+            return saved;
+          }
+          case 'remove_keychain':
+            if (args.id) keychains.delete(args.id);
+            return;
+          case 'vault_status':
+          case 'vault_retry_keychain_cleanup':
+            return vault;
+          case 'vault_change_mode':
+            if (args.mode) {
+              vault = { ...vault, mode: args.mode, locked: false };
+              announceVault();
+            }
+            return vault;
+          case 'vault_lock':
+            window.anytermFixture.lockVault();
+            return vault;
+          case 'vault_unlock':
+            if (args.passphrase !== 'test fixture passphrase') {
+              throw new Error('VAULT_INVALID_PASSPHRASE');
+            }
+            vault = { ...vault, locked: false };
+            announceVault();
+            return vault;
           case 'ssh_test_connection':
           case 'ssh_disconnect':
           case 'ssh_write':
