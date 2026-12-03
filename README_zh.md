@@ -170,7 +170,7 @@ npm run tauri build   # 构建当前平台的安装包
 <details>
 <summary><strong>凭据是如何存储的？</strong></summary>
 
-连接与 Secret 保存在应用数据目录下的本地存储文件中。它们不会离开您的设备，但目前尚未静态加密，请依靠操作系统账户和磁盘加密加以保护。
+[Credential vault](README.md#faq)
 </details>
 
 <details>

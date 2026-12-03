@@ -1101,12 +1101,13 @@ mod tests {
             host: "127.0.0.1".into(),
             port,
             username: "anytermtest".into(),
-            password,
         };
         let host_identity = hosts::test_identity(port, &authentication);
-        let handle = connect_authenticated(known_hosts.clone(), authentication, None)
-            .await
-            .unwrap();
+        let handle = connect_authenticated(known_hosts.clone(), authentication, None, async move {
+            Ok(password.into())
+        })
+        .await
+        .unwrap();
         std::fs::remove_file(known_hosts).unwrap();
 
         let mut shell = handle.channel_open_session().await.unwrap();

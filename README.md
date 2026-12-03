@@ -179,7 +179,7 @@ No. AnyTerm collects no telemetry and makes no update checks. It connects only t
 <details>
 <summary><strong>How are credentials stored?</strong></summary>
 
-Connections and secrets are saved in local store files inside the app's data directory. They never leave your machine, but they are not encrypted at rest yet, so rely on your OS user account and disk encryption to protect them.
+AnyTerm stores saved SSH credentials in a local encrypted Stronghold vault and keeps host details and credential references in SQLite. Standard mode unlocks the vault with your system keychain. In **Settings → Credential vault**, you can enable Hardened mode to unlock with a passphrase. Hardened mode locks with your screen or after five minutes without credential use.
 </details>
 
 <details>

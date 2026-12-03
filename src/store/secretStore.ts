@@ -1,50 +1,51 @@
 import { defineStore } from 'pinia';
-import { ulid } from 'ulidx';
 import { loadSecretsDataSource } from '../dataSource';
 
 const secretDataSource = loadSecretsDataSource();
+
 export enum SecretType {
   SSH_KEY = 'SSH_KEY',
   PASSWORD = 'PASSWORD',
 }
+
+type SecretRef = {
+  id: string;
+  kind: SecretType;
+  createdAt: number;
+};
+
 export type Secret = {
+  id: string;
+  name: string;
+  type: SecretType;
+  username: string;
+  secretRef: SecretRef;
+};
+
+export type KeychainInput = {
   id?: string;
   name: string;
   type: SecretType;
-  priKey?: string;
-  pubKey?: string;
-  username?: string;
-  password?: string;
+  username: string;
+  material?:
+    | { kind: SecretType.PASSWORD; password: string }
+    | { kind: SecretType.SSH_KEY; privateKey: string; publicKey?: string };
 };
 
 export const useSecretStore = defineStore('secretStore', {
-  state: (): {
-    secrets: Secret[];
-  } => {
-    return {
-      secrets: [],
-    };
-  },
-  persist: true,
+  state: () => ({ secrets: [] as Secret[] }),
   actions: {
     async loadSecrets() {
-      const secrets = (await secretDataSource.getSecrets()) || this.secrets;
-      this.secrets = secrets as Secret[];
+      this.secrets = await secretDataSource.getSecrets();
     },
-    async saveSecret(secret: Secret) {
-      const saved = { ...secret, id: secret.id ?? ulid() };
-      await secretDataSource.saveSecret(saved);
+    upsertSecret(saved: Secret) {
       const index = this.secrets.findIndex(entry => entry.id === saved.id);
       if (index < 0) this.secrets.push(saved);
       else this.secrets[index] = saved;
     },
     async removeSecret(secret: Secret) {
-      if (!secret.id) return;
-      await secretDataSource.removeSecret(secret);
+      await secretDataSource.removeSecret(secret.id);
       this.secrets = this.secrets.filter(entry => entry.id !== secret.id);
-    },
-    async getSecret(secretId: string) {
-      return this.secrets.find(({ id }) => id === secretId);
     },
   },
 });

@@ -22,6 +22,9 @@ mod hosts;
 mod mcp_bridge;
 mod mcp_stdio;
 mod monitoring;
+mod screen_lock;
+mod secrets;
+mod storage;
 mod terminal_context;
 mod updates;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
@@ -157,7 +160,6 @@ struct AuthArgs {
     host: String,
     port: u16,
     username: String,
-    password: String,
 }
 
 /// Arguments of `ssh_connect`, sent by the webview as a single `args` object.
@@ -168,14 +170,6 @@ struct ConnectArgs {
     connection_id: String,
     cols: u32,
     rows: u32,
-}
-
-fn known_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("SSH_CONNECT_FAILED: cannot resolve app data dir: {e}"))?;
-    Ok(dir.join("known_hosts"))
 }
 
 fn emit_terminal_data(on_event: &Channel<String>, output: &terminal_context::Output, data: &[u8]) {
@@ -211,12 +205,12 @@ async fn connect_authenticated(
     known_hosts: PathBuf,
     args: AuthArgs,
     close: Option<ShellClose>,
+    password: impl std::future::Future<Output = Result<zeroize::Zeroizing<String>, String>>,
 ) -> Result<Handle<ForwardingHandler>, String> {
     let AuthArgs {
         host,
         port,
         username,
-        password,
     } = args;
     let config = Arc::new(client::Config {
         keepalive_interval: Some(KEEPALIVE_INTERVAL),
@@ -241,10 +235,12 @@ async fn connect_authenticated(
                 format!("SSH_CONNECT_FAILED: {error}")
             }
         })?;
-    let authenticated = handle
-        .authenticate_password(username, password)
+    let password = password.await?;
+    let request = handle.authenticate_password(username, password.to_string());
+    drop(password);
+    let authenticated = request
         .await
-        .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+        .map_err(|_| "SSH_CONNECT_FAILED: password authentication did not complete")?;
     if !authenticated.success() {
         return Err("AUTH_FAILED: authorization failed".to_string());
     }
@@ -253,11 +249,16 @@ async fn connect_authenticated(
 
 #[tauri::command]
 async fn ssh_test_connection(app: AppHandle, args: hosts::HostTarget) -> Result<(), String> {
-    let args = hosts::authentication(&app, args)?;
+    let (args, reference) = hosts::authentication(&app, args).await?;
     let target = format!("{}:{}", args.host, args.port);
     let handle = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        connect_authenticated(known_hosts_path(&app)?, args, None),
+        connect_authenticated(
+            storage::known_hosts_path(&app)?,
+            args,
+            None,
+            storage::password(app, reference),
+        ),
     )
     .await
     .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))??;
@@ -280,7 +281,8 @@ async fn ssh_connect(
         cols,
         rows,
     } = args;
-    let (host_identity, authentication) = hosts::saved_session(&app, &connection_id)?;
+    let (host_identity, reference) = hosts::saved_session(&app, connection_id.clone()).await?;
+    let authentication = host_identity.authentication();
     let username = authentication.username.clone();
     let target = format!("{}:{}", authentication.host, authentication.port);
     let close = ShellClose {
@@ -288,11 +290,16 @@ async fn ssh_connect(
         session_id: session_id.clone(),
         signal: CloseSignal::default(),
     };
-    let known_hosts = known_hosts_path(&app)?;
+    let known_hosts = storage::known_hosts_path(&app)?;
     let output = terminal_context::Output::default();
     let setup = async {
-        let handle =
-            connect_authenticated(known_hosts, authentication, Some(close.clone())).await?;
+        let handle = connect_authenticated(
+            known_hosts,
+            authentication,
+            Some(close.clone()),
+            storage::password(app.clone(), reference),
+        )
+        .await?;
         let channel = handle
             .channel_open_session()
             .await
@@ -314,6 +321,7 @@ async fn ssh_connect(
         .await
         .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))??;
 
+    storage::record_connection(app, connection_id.clone());
     sessions.0.lock().await.insert(
         session_id,
         SshSession {
@@ -430,12 +438,14 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(updates::diagnostic_logger())
         .plugin(tauri_plugin_deep_link::init())
+        .manage(storage::Runtime::default())
         .manage(SshSessions::default())
         .manage(account::Runtime::default())
         .manage(agent::Runtime::default())
         .manage(mcp_bridge::Runtime::default())
         .manage(terminal_context::CommandPolicy::default())
         .setup(|app| {
+            storage::start(app.handle().clone());
             account::listen(app.handle());
             if terminal_context::CommandPolicy::restore(app.handle()).is_err() {
                 log::error!("Could not load custom AnyTerm command rules");
@@ -450,6 +460,17 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            storage::vault_status,
+            storage::vault_unlock,
+            storage::vault_lock,
+            storage::vault_change_mode,
+            storage::vault_retry_keychain_cleanup,
+            storage::list_hosts,
+            storage::save_host,
+            storage::remove_host,
+            storage::list_keychains,
+            storage::save_keychain,
+            storage::remove_keychain,
             ssh_connect,
             ssh_test_connection,
             monitoring::ssh_sample_resources,

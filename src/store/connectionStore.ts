@@ -15,11 +15,9 @@ const dataSource = loadConnectionDataSource();
 
 export const useConnectionStore = defineStore('connectionStore', {
   state: () => ({ connections: [] as Connection[] }),
-  persist: { pick: ['connections'] },
   actions: {
     async fetchConnections() {
-      const connections = await dataSource.getConnections();
-      if (connections) this.connections = connections as Connection[];
+      this.connections = await dataSource.getConnections();
     },
     async saveConnection(connection: Connection) {
       const saved = { ...connection, id: connection.id ?? ulid() };
