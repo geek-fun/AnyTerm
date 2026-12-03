@@ -1,9 +1,83 @@
-import { invoke } from '@tauri-apps/api/core';
+import { shallowRef } from 'vue';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import type { Connection } from '@/store';
 import { vaultErrorKey } from './vault';
 
-export const testSshConnection = async ({ host, port, username, secretId }: Connection) => {
-  await invoke('ssh_test_connection', { args: { host, port, username, secretId } });
+export type SshChallenge = { id: string; target: string } & (
+  | { kind: 'passphrase'; retry: boolean }
+  | {
+      kind: 'keyboardInteractive';
+      name: string;
+      instructions: string;
+      prompts: { label: string; echo: boolean }[];
+      otpAvailable: boolean;
+    }
+);
+
+type SshAnswer = { values: string[]; otpIndex?: number };
+
+export const sshChallenges = shallowRef<SshChallenge[]>([]);
+
+const removeChallenge = (id: string) => {
+  sshChallenges.value = sshChallenges.value.filter(challenge => challenge.id !== id);
+};
+
+export const answerSshChallenge = async (id: string, answer: SshAnswer | null) => {
+  await invoke('ssh_auth_answer', { id, answer });
+  removeChallenge(id);
+};
+
+export const createSshAuthentication = () => {
+  const onAuth = new Channel<SshChallenge>();
+  const ids = new Set<string>();
+  let closed = false;
+  const dismiss = (id: string) => {
+    removeChallenge(id);
+    void invoke('ssh_auth_answer', { id, answer: null }).catch(() => {});
+  };
+  onAuth.onmessage = challenge => {
+    if (closed) {
+      dismiss(challenge.id);
+      return;
+    }
+    ids.add(challenge.id);
+    sshChallenges.value = [...sshChallenges.value, challenge];
+  };
+  const finish = () => {
+    closed = true;
+    ids.forEach(removeChallenge);
+    (onAuth as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
+  };
+  const cancel = () => {
+    closed = true;
+    sshChallenges.value
+      .filter(challenge => ids.has(challenge.id))
+      .forEach(challenge => dismiss(challenge.id));
+  };
+  return { onAuth, finish, cancel };
+};
+
+export const testSshConnection = async (connection: Connection, onAuth: Channel<SshChallenge>) => {
+  await invoke('ssh_test_connection', { args: connection, onAuth });
+};
+
+export const pickSshKeyFile = () => invoke<string | null>('ssh_pick_key_file');
+
+export type AgentIdentity = { fingerprint: string; comment: string };
+export const listSshAgentIdentities = (socket: string) =>
+  invoke<AgentIdentity[]>('ssh_agent_identities', { socket: socket.trim() || null });
+
+const authErrors: Record<string, string> = {
+  SSH_USERNAME_REQUIRED: 'usernameRequired',
+  SSH_KEY_FILE_INVALID: 'keyFileInvalid',
+  SSH_KEY_INVALID: 'keyInvalid',
+  SSH_AGENT_UNAVAILABLE: 'agentUnavailable',
+  SSH_AGENT_EMPTY: 'agentEmpty',
+  SSH_AGENT_IDENTITY_MISSING: 'agentIdentityMissing',
+  SSH_AGENT_SIGN_FAILED: 'agentSignFailed',
+  SSH_AUTH_CANCELLED: 'cancelled',
+  SSH_AUTH_EXPIRED: 'expired',
+  SSH_OTP_INVALID: 'otpInvalid',
 };
 
 export const sshErrorText = (
@@ -13,6 +87,8 @@ export const sshErrorText = (
   const message = error instanceof Error ? error.message : String(error);
   const [code, ...parts] = message.split(': ');
   const detail = parts.join(': ');
+  if (Object.prototype.hasOwnProperty.call(authErrors, code))
+    return t(`sshAuth.${authErrors[code]}`);
   switch (code) {
     case 'AUTH_FAILED':
       return t('ssh.unAuthorized');
@@ -24,8 +100,6 @@ export const sshErrorText = (
       return t('ssh.connectTimeout', { target: detail });
     case 'SSH_CREDENTIAL_MISSING':
       return t('sessions.credentialMissing');
-    case 'SSH_KEY_UNSUPPORTED':
-      return t('sessions.keyUnsupported');
     default: {
       const key = vaultErrorKey(code, 'sessions.connectionError');
       return t(key, { detail: detail || message });

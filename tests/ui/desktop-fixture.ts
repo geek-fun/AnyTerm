@@ -20,6 +20,7 @@ export const installDesktopFixture = ({
   assistant = false,
   hardenedVault = false,
   ultimate = true,
+  sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | undefined,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -54,6 +55,39 @@ export const installDesktopFixture = ({
   const settlers = new Map<string, (_failure?: string) => void>();
   const callbacks = new Map<number, (_payload: unknown) => void>();
   const listeners = new Map<string, Set<number>>();
+  type AuthAnswer = { values: string[]; otpIndex?: number };
+  const sshAnswers = new Map<string, (_answer: AuthAnswer | null) => void>();
+  let authId = 0;
+  const requestAuthentication = async (channelId: number, target: string) => {
+    let retry = false;
+    let index = 0;
+    while (true) {
+      const id = `challenge-${++authId}`;
+      const received = new Promise<AuthAnswer | null>(resolve => sshAnswers.set(id, resolve));
+      const round =
+        sshAuthentication === 'passphrase'
+          ? { kind: 'passphrase', retry }
+          : {
+              kind: 'keyboardInteractive',
+              name: 'Two-factor sign-in',
+              instructions: 'Enter both values to continue.',
+              prompts: [
+                { label: 'Remote password', echo: false },
+                { label: 'Verification code', echo: false },
+              ],
+              otpAvailable: true,
+            };
+      callbacks.get(channelId)?.({ index: index++, message: { id, target, ...round } });
+      const response = await received;
+      if (!response) throw new Error('SSH_AUTH_CANCELLED');
+      if (sshAuthentication === 'passphrase' && response.values[0] !== 'correct passphrase') {
+        retry = true;
+        continue;
+      }
+      return;
+    }
+  };
+
   let callbackId = 0;
   let failHostLoad = failInitialHostLoad;
   let hasUltimate = ultimate;
@@ -140,7 +174,15 @@ export const installDesktopFixture = ({
           id?: string;
           rid?: number;
           host?: { id: string };
-          keychain?: { id: string; type: string; material?: unknown };
+          keychain?: {
+            id: string;
+            type: string;
+            material?: unknown;
+            passphrase?: string;
+            clearPassphrase?: boolean;
+            otp?: { kind: string; seed: string; counter?: number };
+            clearOtp?: boolean;
+          };
           mode?: string;
           passphrase?: string;
           diagnostics?: boolean;
@@ -149,6 +191,8 @@ export const installDesktopFixture = ({
           approvedSessionId?: string | null;
           access?: typeof access;
           onEvent?: { id: number };
+          onAuth?: { id: number };
+          answer?: AuthAnswer | null;
         },
       ) => {
         calls.push(command);
@@ -174,9 +218,20 @@ export const installDesktopFixture = ({
             return Array.from(keychains.values());
           case 'save_keychain': {
             if (!args.keychain) return;
-            const { material: _, ...metadata } = args.keychain;
+            const {
+              material: _,
+              passphrase,
+              clearPassphrase,
+              otp,
+              clearOtp,
+              ...metadata
+            } = args.keychain;
+            const previous = keychains.get(metadata.id) as
+              { hasPassphrase?: boolean; otpKind?: string } | undefined;
             const saved = {
               ...metadata,
+              hasPassphrase: !clearPassphrase && (!!passphrase || !!previous?.hasPassphrase),
+              otpKind: clearOtp ? null : (otp?.kind ?? previous?.otpKind ?? null),
               secretRef: { id: `vault-${metadata.id}`, kind: metadata.type, createdAt: 1 },
             };
             keychains.set(metadata.id, saved);
@@ -205,6 +260,21 @@ export const installDesktopFixture = ({
             announceVault();
             return vault;
           case 'ssh_test_connection':
+            if (sshAuthentication && args.onAuth) {
+              await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
+            }
+            return;
+          case 'ssh_auth_answer': {
+            const receive = sshAnswers.get(args.id!);
+            if (!receive) throw new Error('SSH_AUTH_EXPIRED');
+            sshAnswers.delete(args.id!);
+            receive(args.answer ?? null);
+            return;
+          }
+          case 'ssh_pick_key_file':
+            return '/fixtures/id_ed25519';
+          case 'ssh_agent_identities':
+            return [{ comment: 'Fixture agent key', fingerprint: 'SHA256:fixture' }];
           case 'ssh_disconnect':
           case 'ssh_write':
           case 'ssh_resize':
@@ -219,6 +289,9 @@ export const installDesktopFixture = ({
             }
             return args.handler;
           case 'ssh_connect':
+            if (sshAuthentication && args.onAuth) {
+              await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
+            }
             callbacks.get(args.onEvent!.id)?.({ index: 0, message: btoa('\x1b[?2004hfixture$ ') });
             return 'example';
           case 'get_assistant_provider':

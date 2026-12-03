@@ -72,9 +72,17 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 - Enable the bridge in **Agents → Client access** and grant specific capabilities per saved host. Grant terminal output access to individual tabs. Approve or deny requests to open a terminal or run a command in **Agents → Activity**.
 - A local MCP client can launch the AnyTerm executable with the `mcp-serve` argument. Data Studio MCP builds with AnyTerm support discover the same bridge while the desktop app is running.
 
+### SSH authentication
+
+Choose an authentication method when adding or editing a host. New hosts default to password authentication.
+
+- **Saved SSH key** uses a private key in Keychains. **Private key file** reads an OpenSSH or PEM identity from its existing location. AnyTerm prompts for an encrypted key's passphrase unless a saved passphrase unlocks it.
+- **SSH agent** uses the system agent or a configured socket or named pipe. List its public identities to select one, or let AnyTerm try available keys. The agent signs without exporting the private key.
+- **Keyboard-interactive** displays all questions in each server round together. To use a saved one-time code, add a Base32 setup key to a password keychain or create a one-time code keychain. Select it on the host, then choose **Use saved code** next to the server's code field. AnyTerm supports six-digit SHA-1 codes, with a 30-second period for TOTP and a configurable starting counter for HOTP.
+
 ### Secrets
 
-- **Named credentials** — keep SSH key pairs or username & password pairs as named secrets
+- **Named credentials** — keep SSH keys, passwords, key passphrases, and one-time code seeds in Keychains
 - **Edit in one place** — open a secret to update it; connections reference the secret rather than copying it
 
 ### Themes & Languages
@@ -185,7 +193,7 @@ AnyTerm stores saved SSH credentials in a local encrypted Stronghold vault and k
 <details>
 <summary><strong>Does AnyTerm support SSH key authentication?</strong></summary>
 
-Not yet. You can save an SSH key pair as a secret, but connections currently sign in with a username and password.
+Yes. See [SSH authentication](#ssh-authentication) for key files, saved keys, and agent setup.
 </details>
 
 <details>

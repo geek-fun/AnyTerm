@@ -49,12 +49,12 @@ fn standard_and_hardened_share_one_snapshot_and_relock() {
         .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
         .unwrap();
     assert!(keychain.get().unwrap().is_none());
-    assert_eq!(broker.password(&reference).unwrap().as_str(), PASSWORD);
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
     let last_used = broker.open.as_ref().unwrap().last_used;
     assert!(!broker.expire(last_used + IDLE_TIMEOUT - Duration::from_secs(1)));
     assert!(broker.expire(last_used + IDLE_TIMEOUT));
     assert!(broker.open.is_none());
-    assert_eq!(broker.password(&reference).unwrap_err(), LOCKED);
+    assert_eq!(broker.read_text(&reference).unwrap_err(), LOCKED);
     drop(broker);
 
     let mut broker = keychain.open_broker(dir.path(), true);
@@ -66,7 +66,7 @@ fn standard_and_hardened_share_one_snapshot_and_relock() {
     );
     assert!(broker.status().locked);
     broker.unlock(PASSPHRASE.to_owned().into()).unwrap();
-    assert_eq!(broker.password(&reference).unwrap().as_str(), PASSWORD);
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
     assert!(broker.lock());
     broker.unlock(PASSPHRASE.to_owned().into()).unwrap();
     broker.change_mode(Mode::Standard, None).unwrap();
@@ -79,7 +79,7 @@ fn standard_and_hardened_share_one_snapshot_and_relock() {
     let mut broker = keychain.open_broker(dir.path(), true);
     broker.auto_unlock().unwrap();
     assert!(!broker.status().locked);
-    assert_eq!(broker.password(&reference).unwrap().as_str(), PASSWORD);
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn recovery_selects_the_unlock_source_matching_the_committed_snapshot() {
     drop(broker);
     let mut broker = keychain.open_broker(dir.path(), true);
     assert!(broker.status().mode == Mode::Standard);
-    assert_eq!(broker.password(&reference).unwrap().as_str(), PASSWORD);
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
 
     // A crash after the rename leaves the staged Hardened parameters authoritative.
     let temp = stage_hardened(&mut broker);
@@ -125,5 +125,5 @@ fn recovery_selects_the_unlock_source_matching_the_committed_snapshot() {
     broker.retry_keychain_cleanup().unwrap();
     assert!(keychain.get().unwrap().is_none());
     broker.unlock(PASSPHRASE.to_owned().into()).unwrap();
-    assert_eq!(broker.password(&reference).unwrap().as_str(), PASSWORD);
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
 }

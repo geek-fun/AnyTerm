@@ -38,25 +38,133 @@
           </div>
         </div>
         <div class="grid gap-1.5">
-          <Label for="conn-keychain">{{ $t('home.keychain') }}</Label>
-          <Select v-model="form.secretId" :disabled="busy">
+          <Label for="conn-method">{{ $t('sshAuth.method') }}</Label>
+          <Select :model-value="method" :disabled="busy" @update:model-value="changeMethod">
+            <SelectTrigger id="conn-method"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="entry in sshAuthMethods" :key="entry" :value="entry">
+                {{ $t(`sshAuth.${entry}`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div v-if="method !== 'password'" class="grid gap-1.5">
+          <Label for="conn-username">{{ $t('secret.username') }}</Label>
+          <Input
+            id="conn-username"
+            v-model="form.username"
+            :disabled="busy"
+            :required="!selectedKeychain?.username"
+            :placeholder="selectedKeychain?.username"
+            spellcheck="false"
+          />
+        </div>
+        <div v-if="method === 'keyFile'" class="grid gap-1.5">
+          <Label for="conn-key-file">{{ $t('sshAuth.identityFile') }}</Label>
+          <div class="flex gap-2">
+            <Input
+              id="conn-key-file"
+              :model-value="form.identityFile ?? ''"
+              :disabled="busy"
+              required
+              @update:model-value="value => (form.identityFile = String(value))"
+            />
+            <Button type="button" variant="outline" :disabled="busy" @click="browse">
+              {{ $t('sshAuth.browse') }}
+            </Button>
+          </div>
+        </div>
+        <template v-if="method === 'agent'">
+          <div class="grid gap-1.5">
+            <Label for="conn-agent-socket">{{ $t('sshAuth.agentSocket') }}</Label>
+            <Input
+              id="conn-agent-socket"
+              :model-value="form.agentSocket ?? ''"
+              :placeholder="$t('sshAuth.systemAgent')"
+              :disabled="busy"
+              @update:model-value="changeAgentSocket"
+            />
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="conn-agent-identity">{{ $t('sshAuth.agentIdentity') }}</Label>
+            <div class="flex gap-2">
+              <Select
+                :model-value="form.agentIdentity || automatic"
+                :disabled="busy"
+                @update:model-value="
+                  value => (form.agentIdentity = value === automatic ? null : value)
+                "
+              >
+                <SelectTrigger id="conn-agent-identity" class="min-w-0 flex-1">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem :value="automatic">{{ $t('sshAuth.automatic') }}</SelectItem>
+                  <SelectItem v-if="unlistedIdentity" :value="unlistedIdentity">
+                    {{ unlistedIdentity }}
+                  </SelectItem>
+                  <SelectItem
+                    v-for="key in identities"
+                    :key="key.fingerprint"
+                    :value="key.fingerprint"
+                  >
+                    {{ key.comment ? `${key.comment} (${key.fingerprint})` : key.fingerprint }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                :disabled="busy"
+                :pending="listingAgent"
+                :pending-label="$t('common.loading')"
+                @click="loadIdentities"
+              >
+                {{ $t('sshAuth.listKeys') }}
+              </Button>
+            </div>
+            <p v-if="agentStatus" role="status" class="text-sm text-muted-foreground">
+              {{ agentStatus }}
+            </p>
+          </div>
+        </template>
+        <div v-else class="grid gap-1.5">
+          <Label for="conn-keychain">
+            {{
+              $t(
+                method === 'keyFile'
+                  ? 'sshAuth.passphraseKeychain'
+                  : method === 'keyboardInteractive'
+                    ? 'sshAuth.otpKeychain'
+                    : 'home.keychain',
+              )
+            }}
+          </Label>
+          <Select
+            :model-value="form.secretId || (needsKeychain ? undefined : automatic)"
+            :disabled="busy"
+            @update:model-value="value => (form.secretId = value === automatic ? null : value)"
+          >
             <SelectTrigger id="conn-keychain">
               <SelectValue :placeholder="$t('home.chooseKeychain')" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem v-for="secret in secrets" :key="secret.id" :value="secret.id!">
+              <SelectItem v-if="!needsKeychain" :value="automatic">{{
+                $t('sshAuth.none')
+              }}</SelectItem>
+              <SelectItem v-for="secret in matchingKeychains" :key="secret.id" :value="secret.id">
                 {{ secret.name }}
               </SelectItem>
             </SelectContent>
           </Select>
-          <div v-if="!secrets.length">
+          <div v-if="!matchingKeychains.length">
             <Button
               id="host-add-keychain"
               type="button"
               variant="link"
               class="px-0"
               :disabled="busy"
-              @click="$emit('add-keychain')"
+              @click="$emit('add-keychain', keychainType!)"
             >
               {{ $t('home.addKeychain') }}
             </Button>
@@ -81,7 +189,13 @@
             {{ $t('ssh.test') }}
           </Button>
           <div class="flex gap-2">
-            <Button type="button" variant="outline" :disabled="saving" @click="setOpen(false)">
+            <Button
+              id="host-test-cancel"
+              type="button"
+              variant="outline"
+              :disabled="saving"
+              @click="setOpen(false)"
+            >
               {{ $t('dialogOps.cancel') }}
             </Button>
             <Button
@@ -120,32 +234,85 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { sshErrorText, testSshConnection } from '@/common';
-import { useConnectionStore, useSecretStore } from '@/store';
-import type { Connection } from '@/store';
+import {
+  createSshAuthentication,
+  listSshAgentIdentities,
+  pickSshKeyFile,
+  sshErrorText,
+  testSshConnection,
+  type AgentIdentity,
+} from '@/common/ssh';
+import { SecretType, sshAuthMethods, useConnectionStore, useSecretStore } from '@/store';
+import type { Connection, SshAuthMethod } from '@/store';
 import { useLang } from '@/lang';
 
-defineEmits<{ 'add-keychain': []; 'close-auto-focus': [event: Event] }>();
+defineEmits<{ 'add-keychain': [type: SecretType]; 'close-auto-focus': [event: Event] }>();
 const store = useConnectionStore();
 const { secrets } = storeToRefs(useSecretStore());
 const { t } = useLang();
 
-const defaults = (): Connection => ({ name: '', host: '', port: 22, username: '', secretId: '' });
+const automatic = 'automatic';
+const defaults = (): Connection => ({
+  name: '',
+  host: '',
+  port: 22,
+  username: '',
+  secretId: null,
+  authMethod: 'password',
+});
 const form = ref(defaults());
 const show = ref(false);
 const saving = ref(false);
 const testing = ref(false);
+const pickingFile = ref(false);
+const listingAgent = ref(false);
+const identities = ref<AgentIdentity[]>([]);
+const agentStatus = ref('');
 const testSucceeded = ref(false);
 const error = ref('');
-const busy = computed(() => saving.value || testing.value);
-let testAttempt = 0;
+const busy = computed(
+  () => saving.value || testing.value || pickingFile.value || listingAgent.value,
+);
+const method = computed(() => form.value.authMethod ?? 'password');
+const needsKeychain = computed(() => method.value === 'password' || method.value === 'savedKey');
+const keychainTypes = {
+  password: SecretType.PASSWORD,
+  savedKey: SecretType.SSH_KEY,
+  keyFile: SecretType.KEY_PASSPHRASE,
+  agent: undefined,
+  keyboardInteractive: SecretType.OTP_SEED,
+} as const;
+const keychainType = computed(() => keychainTypes[method.value]);
+const matchingKeychains = computed(() =>
+  secrets.value.filter(
+    secret =>
+      secret.type === keychainType.value ||
+      (method.value === 'keyboardInteractive' &&
+        secret.type === SecretType.PASSWORD &&
+        !!secret.otpKind),
+  ),
+);
+const selectedKeychain = computed(() =>
+  matchingKeychains.value.find(key => key.id === form.value.secretId),
+);
+const unlistedIdentity = computed(() => {
+  const selected = form.value.agentIdentity;
+  return selected && !identities.value.some(identity => identity.fingerprint === selected)
+    ? selected
+    : '';
+});
+
+let revision = 0;
+let authentication: ReturnType<typeof createSshAuthentication> | undefined;
 const valid = computed(() => {
   const value = form.value;
   const port = Number(value.port);
   return !!(
     value.name.trim() &&
     value.host.trim() &&
-    value.secretId &&
+    (value.username.trim() || selectedKeychain.value?.username.trim()) &&
+    (!needsKeychain.value || selectedKeychain.value) &&
+    (method.value !== 'keyFile' || value.identityFile?.trim()) &&
     Number.isInteger(port) &&
     port > 0 &&
     port <= 65535
@@ -155,17 +322,73 @@ const valid = computed(() => {
 const setOpen = (open: boolean) => {
   if (!open && saving.value) return;
   if (!open) {
-    testAttempt += 1;
+    revision++;
+    authentication?.cancel();
     testing.value = false;
+    listingAgent.value = false;
+    pickingFile.value = false;
   }
   show.value = open;
 };
 
 const open = (connection?: Connection) => {
   form.value = connection ? { ...connection } : defaults();
+  identities.value = [];
+  agentStatus.value = '';
   error.value = '';
   testSucceeded.value = false;
   show.value = true;
+};
+
+const changeMethod = (value: string) => {
+  form.value.authMethod = value as SshAuthMethod;
+  form.value.secretId = null;
+  identities.value = [];
+  agentStatus.value = '';
+};
+
+const changeAgentSocket = (value: string | number) => {
+  form.value.agentSocket = String(value);
+  form.value.agentIdentity = null;
+  identities.value = [];
+  agentStatus.value = '';
+};
+
+const browse = async () => {
+  if (busy.value) return;
+  const attempt = revision;
+  pickingFile.value = true;
+  error.value = '';
+  try {
+    const path = await pickSshKeyFile();
+    if (path && attempt === revision) form.value.identityFile = path;
+  } catch (failure) {
+    if (attempt === revision)
+      error.value = sshErrorText(failure, (key, values) => t(key, values ?? {}));
+  } finally {
+    if (attempt === revision) pickingFile.value = false;
+  }
+};
+
+const loadIdentities = async () => {
+  if (busy.value) return;
+  const attempt = revision;
+  listingAgent.value = true;
+  agentStatus.value = '';
+  error.value = '';
+  try {
+    const keys = await listSshAgentIdentities(form.value.agentSocket ?? '');
+    if (attempt !== revision) return;
+    identities.value = [...new Map(keys.map(key => [key.fingerprint, key])).values()];
+    agentStatus.value = identities.value.length
+      ? t('sshAuth.agentKeyCount', { count: identities.value.length })
+      : t('sshAuth.agentEmpty');
+  } catch (failure) {
+    if (attempt === revision)
+      error.value = sshErrorText(failure, (key, values) => t(key, values ?? {}));
+  } finally {
+    if (attempt === revision) listingAgent.value = false;
+  }
 };
 
 watch(
@@ -178,11 +401,11 @@ watch(
 );
 
 watch(
-  () => secrets.value.length,
-  (length, previous) => {
-    if (show.value && !form.value.secretId && previous === 0 && length === 1) {
-      form.value.secretId = secrets.value[0].id ?? '';
-    }
+  () => [...secrets.value],
+  (current, previous) => {
+    if (!show.value || form.value.secretId || current.length <= previous.length) return;
+    const added = matchingKeychains.value.find(key => !previous.some(old => old.id === key.id));
+    if (added) form.value.secretId = added.id;
   },
 );
 
@@ -191,24 +414,35 @@ const payload = (): Connection => ({
   name: form.value.name.trim(),
   host: form.value.host.trim(),
   port: Number(form.value.port),
+  username: form.value.username.trim(),
+  authMethod: method.value,
+  secretId: method.value === 'agent' ? null : form.value.secretId,
+  identityFile: method.value === 'keyFile' ? form.value.identityFile?.trim() : null,
+  agentSocket: method.value === 'agent' ? form.value.agentSocket?.trim() || null : null,
+  agentIdentity: method.value === 'agent' ? form.value.agentIdentity : null,
 });
 
 const test = async () => {
   if (!valid.value || busy.value) return;
-  const attempt = ++testAttempt;
+  const attempt = ++revision;
   error.value = '';
   testSucceeded.value = false;
   testing.value = true;
+  const request = createSshAuthentication();
+  authentication = request;
   try {
-    await testSshConnection(payload());
-    if (attempt === testAttempt) testSucceeded.value = true;
+    await testSshConnection(payload(), request.onAuth);
+    if (attempt === revision) testSucceeded.value = true;
   } catch (failure) {
-    if (attempt === testAttempt)
+    if (attempt === revision)
       error.value = sshErrorText(failure, (key, values) => t(key, values ?? {}));
   } finally {
-    if (attempt === testAttempt) testing.value = false;
+    request.finish();
+    if (attempt === revision) testing.value = false;
   }
 };
+
+onUnmounted(() => authentication?.cancel());
 
 const save = async () => {
   if (!valid.value || busy.value) return;

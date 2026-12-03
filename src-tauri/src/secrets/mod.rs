@@ -592,10 +592,7 @@ impl SecretBroker {
         )
     }
 
-    pub(super) fn password(&mut self, reference: &SecretRef) -> Result<Zeroizing<String>> {
-        if reference.kind != SecretKind::Password {
-            return Err(INVALID_SECRET);
-        }
+    pub(super) fn read_text(&mut self, reference: &SecretRef) -> Result<Zeroizing<String>> {
         let vault = self.access()?;
         vault
             .client

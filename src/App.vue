@@ -1,6 +1,7 @@
 <template>
   <AppProvider>
     <RouterView />
+    <SshAuthDialog />
   </AppProvider>
 </template>
 
@@ -8,6 +9,7 @@
 import { useI18n } from 'vue-i18n';
 import { toast } from 'vue-sonner';
 import { useUpdateStore } from '@/store/updateStore';
+import SshAuthDialog from '@/views/ssh/components/ssh-auth-dialog.vue';
 import AppProvider from './components/AppProvider.vue';
 
 const { t } = useI18n();

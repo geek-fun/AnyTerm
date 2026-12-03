@@ -176,7 +176,7 @@ npm run tauri build   # 构建当前平台的安装包
 <details>
 <summary><strong>AnyTerm 支持 SSH 密钥认证吗？</strong></summary>
 
-暂不支持。您可以将 SSH 密钥对保存为 Secret，但连接目前仍使用用户名和密码登录。
+[SSH authentication](README.md#ssh-authentication)
 </details>
 
 <details>
