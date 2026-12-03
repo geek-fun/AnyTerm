@@ -185,6 +185,7 @@
               </SelectItem>
             </SelectContent>
           </Select>
+          <p class="text-xs text-muted-foreground">{{ $t('forwarding.jumpUltimate') }}</p>
         </div>
         <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
         <p v-if="testSucceeded" role="status" class="status" data-tone="success">

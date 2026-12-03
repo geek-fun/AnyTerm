@@ -106,3 +106,41 @@ test('compact Chinese editor asks for explicit non-loopback consent', async ({ p
     ),
   ).toMatchObject({ rule: { kind: 'socks5', allowNonLoopback: true, destinationPort: null } });
 });
+
+test('Community keeps direct SSH and saved rules available while starts require Ultimate', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { ultimate: false, jumpHost: true });
+  await page.goto('/');
+
+  const connect = page.getByRole('button', { name: 'Connect to Example host' });
+  await connect.click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Port forwarding' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Port forwarding' });
+  await expect(
+    dialog.getByText('Starting forwarding rules requires an active Ultimate subscription.'),
+  ).toBeVisible();
+  await dialog.getByRole('button', { name: 'Add rule' }).click();
+  await dialog.getByLabel('Target host').fill('127.0.0.1');
+  await dialog.locator('#forwarding-target-port').fill('5432');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Close Example host' }).click();
+  await page.getByRole('link', { name: 'Browse hosts' }).click();
+
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await editor.getByLabel('Jump host').click();
+  await page.getByRole('option', { name: 'Fixture jump' }).click();
+  await editor.getByRole('button', { name: 'Test SSH' }).click();
+  await expect(editor.getByRole('alert')).toContainText(/sign in/i);
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await connect.click();
+  await expect(page.getByRole('alert')).toContainText(/sign in/i);
+  await expect(page.getByRole('button', { name: 'Reconnect' })).toBeVisible();
+});

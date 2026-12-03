@@ -314,6 +314,9 @@ pub(crate) async fn set_forwarding_running(
     rule_id: String,
     running: bool,
 ) -> Result<(), String> {
+    if running {
+        crate::account::require(&app).await?;
+    }
     let _lock = changes.0.lock().await;
     let (connection_id, tab, ssh) = sessions
         .0
@@ -360,7 +363,26 @@ pub(crate) fn restore(
             log::warn!("Could not read forwarding rules for terminal session {session_id}");
             return;
         };
-        for rule in rules.into_iter().filter(|rule| rule.auto_start) {
+        let mut automatic = rules.into_iter().filter(|rule| rule.auto_start).peekable();
+        if automatic.peek().is_none() {
+            return;
+        }
+        if let Err(error) = crate::account::require(&app).await {
+            let mut state = tab.state.lock().unwrap();
+            if !state.closed {
+                for rule in automatic {
+                    state.entries.insert(
+                        rule.id,
+                        Entry {
+                            tunnel: None,
+                            error: Some(error.into()),
+                        },
+                    );
+                }
+            }
+            return;
+        }
+        for rule in automatic {
             if tab.state.lock().unwrap().closed || ssh.is_closed() {
                 break;
             }

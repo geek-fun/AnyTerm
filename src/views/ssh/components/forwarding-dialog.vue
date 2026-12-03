@@ -24,6 +24,21 @@
         </Button>
       </div>
 
+      <div
+        v-if="accountStatus?.ultimate === false"
+        class="flex flex-wrap items-center gap-2 text-sm"
+      >
+        <p>{{ $t('forwarding.ultimateRequired') }}</p>
+        <Button as-child variant="outline" size="sm">
+          <RouterLink
+            :to="{ name: 'Settings', query: { section: 'account' } }"
+            @click="setOpen(false)"
+          >
+            {{ $t('account.manageAccess') }}
+          </RouterLink>
+        </Button>
+      </div>
+
       <p v-if="listError" role="alert" class="text-sm text-destructive-text">
         {{ listError }}
         <Button type="button" size="sm" variant="ghost" @click="refresh(true)">
@@ -94,7 +109,12 @@
                     size="sm"
                     variant="outline"
                     class="forwarding-toggle"
-                    :disabled="!connected || busy || !!draft"
+                    :disabled="
+                      !connected ||
+                      busy ||
+                      !!draft ||
+                      (!isRunning(row) && accountStatus?.ultimate === false)
+                    "
                     :pending="action?.id === row.id"
                     :pending-label="
                       $t(action?.running ? 'forwarding.starting' : 'forwarding.stopping')
@@ -123,7 +143,11 @@
                   /></Button>
                 </td>
               </tr>
-              <tr v-if="rowErrors[row.id] || row.status.error">
+              <tr
+                v-if="
+                  rowErrors[row.id] || (row.status.error && !hideAccountError(row.status.error))
+                "
+              >
                 <td colspan="5" class="text-xs text-destructive-text" role="status">
                   {{ rowErrors[row.id] || errorText(row.status.error) }}
                 </td>
@@ -255,6 +279,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Pencil, Trash2 } from 'lucide-vue-next';
 import { ulid } from 'ulidx';
 import { Button } from '@/components/ui/button';
+import { accountErrorKey, accountStatus, refreshAccount } from '@/common/account';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import {
   Dialog,
@@ -342,6 +367,7 @@ const knownErrors = new Set([
 ]);
 const errorText = (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith('ACCOUNT_')) return t(accountErrorKey(error));
   const [code, ...parts] = message.split(': ');
   return knownErrors.has(code)
     ? t(`forwarding.errors.${code}`, { detail: parts.join(': ') })
@@ -349,6 +375,9 @@ const errorText = (error: unknown) => {
 };
 
 const isRunning = (row: Row) => !!row.status.listeningPort;
+const hideAccountError = (error: string) =>
+  accountStatus.value?.ultimate === false &&
+  ['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_ULTIMATE_REQUIRED'].includes(error);
 const refresh = async (force = false) => {
   if ((!force && reading) || !host.value?.id) return;
   const attempt = ++revision;
@@ -413,6 +442,7 @@ const open = (connection: Connection, buttonId: string, tab?: string) => {
   loading.value = true;
   show.value = true;
   void refresh();
+  void refreshAccount().catch(() => {});
 };
 
 const edit = async (row?: Row) => {
