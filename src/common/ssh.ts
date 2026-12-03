@@ -16,7 +16,8 @@ export type SshChallenge = { id: string; target: string } & (
 
 type SshAnswer = { values: string[]; otpIndex?: number };
 
-export const sshChallenges = shallowRef<SshChallenge[]>([]);
+type VisibleChallenge = SshChallenge & { returnFocus?: HTMLElement };
+export const sshChallenges = shallowRef<VisibleChallenge[]>([]);
 
 const removeChallenge = (id: string) => {
   sshChallenges.value = sshChallenges.value.filter(challenge => challenge.id !== id);
@@ -27,7 +28,7 @@ export const answerSshChallenge = async (id: string, answer: SshAnswer | null) =
   removeChallenge(id);
 };
 
-export const createSshAuthentication = () => {
+export const createSshAuthentication = (returnFocus?: HTMLElement) => {
   const onAuth = new Channel<SshChallenge>();
   const ids = new Set<string>();
   let closed = false;
@@ -41,7 +42,7 @@ export const createSshAuthentication = () => {
       return;
     }
     ids.add(challenge.id);
-    sshChallenges.value = [...sshChallenges.value, challenge];
+    sshChallenges.value = [...sshChallenges.value, { ...challenge, returnFocus }];
   };
   const finish = () => {
     closed = true;
