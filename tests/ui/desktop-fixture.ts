@@ -187,7 +187,7 @@ export const installDesktopFixture = ({
         command: string,
         args: {
           id?: string;
-          args?: { sessionId: string; connectionId: string };
+          args?: { sessionId: string; connectionId: string; jumpHostId?: string };
           connectionId?: string;
           sessionId?: string;
           ruleId?: string;
@@ -281,6 +281,7 @@ export const installDesktopFixture = ({
             announceVault();
             return vault;
           case 'ssh_test_connection':
+            if (args.args?.jumpHostId && !hasUltimate) throw new Error('ACCOUNT_SIGN_IN_REQUIRED');
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
@@ -321,6 +322,7 @@ export const installDesktopFixture = ({
             return;
           case 'set_forwarding_running': {
             const key = forwardKey(args.sessionId!, args.ruleId!);
+            if (args.running && !hasUltimate) throw new Error('ACCOUNT_SIGN_IN_REQUIRED');
             if (args.running) runningForwards.add(key);
             else runningForwards.delete(key);
             return;
@@ -342,17 +344,21 @@ export const installDesktopFixture = ({
               listeners.set(args.event, registered);
             }
             return args.handler;
-          case 'ssh_connect':
+          case 'ssh_connect': {
+            const host = hosts.get(args.args?.connectionId ?? '') as
+              { jumpHostId?: string } | undefined;
+            if (host?.jumpHostId && !hasUltimate) throw new Error('ACCOUNT_SIGN_IN_REQUIRED');
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
             callbacks.get(args.onEvent!.id)?.({ index: 0, message: btoa('\x1b[?2004hfixture$ ') });
             for (const { connectionId, rule } of forwardingRules.values()) {
-              if (rule.autoStart && args.args?.connectionId === connectionId) {
+              if (hasUltimate && rule.autoStart && args.args?.connectionId === connectionId) {
                 runningForwards.add(forwardKey(args.args.sessionId, rule.id));
               }
             }
             return 'example';
+          }
           case 'get_assistant_provider':
             return assistant
               ? { kind: 'ollama', model: 'fixture', endpoint: 'http://127.0.0.1:11434' }

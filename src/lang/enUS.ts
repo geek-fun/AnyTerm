@@ -377,6 +377,8 @@ export const enUS = {
   },
   forwarding: {
     title: 'Port forwarding',
+    ultimateRequired: 'Starting forwarding rules requires an active Ultimate subscription.',
+    jumpUltimate: 'Connecting through a jump host requires GEEKFUN Ultimate.',
     jumpHost: 'Jump host',
     direct: 'Direct connection',
     jumpCycle: 'This jump host would create a loop. Choose a different host.',

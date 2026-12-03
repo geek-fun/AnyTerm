@@ -367,6 +367,8 @@ export const zhCN = {
   },
   forwarding: {
     title: '端口转发',
+    ultimateRequired: '启动端口转发规则需要有效的旗舰版订阅。',
+    jumpUltimate: '通过跳板机连接需要 GEEKFUN 旗舰版。',
     jumpHost: '跳板机',
     direct: '直接连接',
     jumpCycle: '此跳板机会形成循环，请选择其他主机。',

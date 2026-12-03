@@ -322,6 +322,9 @@ async fn connect_host(
     routes: ssh::forwarding::RemoteRoutes,
     on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<ConnectedHost, String> {
+    if hops.len() > 1 {
+        account::require(&app).await?;
+    }
     let mut jumps = Vec::new();
     let mut hops = hops.into_iter().peekable();
     let known_hosts = storage::known_hosts_path(&app)?;

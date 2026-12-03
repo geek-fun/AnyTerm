@@ -2,6 +2,7 @@ import { shallowRef } from 'vue';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { Connection } from '@/store';
 import { vaultErrorKey } from './vault';
+import { accountErrorKey } from './account';
 
 export type SshChallenge = { id: string; target: string } & (
   | { kind: 'passphrase'; retry: boolean }
@@ -90,6 +91,7 @@ export const sshErrorText = (
   t: (key: string, values?: Record<string, string>) => string,
 ): string => {
   const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith('ACCOUNT_')) return t(accountErrorKey(error));
   const [code, ...parts] = message.split(': ');
   const detail = parts.join(': ');
   if (Object.prototype.hasOwnProperty.call(authErrors, code))
