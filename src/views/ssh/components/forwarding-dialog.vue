@@ -94,7 +94,7 @@
                     size="sm"
                     variant="outline"
                     class="forwarding-toggle"
-                    :disabled="!connected || busy"
+                    :disabled="!connected || busy || !!draft"
                     :pending="action?.id === row.id"
                     :pending-label="
                       $t(action?.running ? 'forwarding.starting' : 'forwarding.stopping')
@@ -472,6 +472,7 @@ const remove = async () => {
       ruleId: removing.value.id,
     });
     rows.value = rows.value.filter(row => row.id !== removing.value?.id);
+    deleting.value = false;
     removing.value = undefined;
     await refresh(true);
   } catch (failure) {
