@@ -50,14 +50,48 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "is_new_version=$is_new_version" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Package ${{ matrix.platform }}
+  prepare:
+    name: Prepare draft release
     needs: plan
     if: needs.plan.outputs.is_new_version == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+      release_notes: ${{ steps.draft.outputs.release_notes }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create or resume draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if ! release=$(gh release view "$RELEASE_TAG" --json databaseId,isDraft,targetCommitish,body); then
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AnyTerm $RELEASE_TAG" --generate-notes --draft
+            release=$(gh release view "$RELEASE_TAG" --json databaseId,isDraft,targetCommitish,body)
+          fi
+          release_id=$(jq -er --arg sha "$GITHUB_SHA" 'select(.isDraft and .targetCommitish == $sha) | .databaseId' <<< "$release")
+          delimiter="notes_$(openssl rand -hex 16)"
+          {
+            echo "release_id=$release_id"
+            echo "release_notes<<$delimiter"
+            jq -r '.body // ""' <<< "$release"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Package ${{ matrix.platform }}
+    needs: [plan, prepare]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
+      # Tauri Action reads and replaces the shared latest.json asset on each run.
+      max-parallel: 1
       matrix:
         include:
           - platform: macOS
@@ -91,10 +125,10 @@ jobs:
       - run: npm run lint:check
       - run: npm audit --audit-level=critical
       - run: npm run test:ci
-      - name: Build and sign bundles
+      - name: Configure release signing
+        id: signing
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -104,15 +138,19 @@ jobs:
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_NOTARIZATION_ID || '' }}
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_NOTARIZATION_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_NOTARIZATION_TEAM_ID || '' }}
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-          # Use the locked aws-lc-sys crate's packaged assembly on Windows runners without NASM.
-          AWS_LC_SYS_PREBUILT_NASM: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
-          mkdir -p release-assets
-          if [[ "$RUNNER_OS" == macOS && -z "$APPLE_CERTIFICATE" && -z "$APPLE_SIGNING_IDENTITY" ]]; then
-            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-            export APPLE_SIGNING_IDENTITY=-
-          elif [[ "$RUNNER_OS" == macOS ]]; then
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
+          : "${TAURI_SIGNING_PUBLIC_KEY:?Missing updater verification key}"
+          key=$(printf '%s' "$TAURI_SIGNING_PUBLIC_KEY" | tr -d '[:space:]')
+          [[ "$key" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || {
+            echo "::error::Invalid updater verification key"
+            exit 1
+          }
+          printf '{"bundle":{"createUpdaterArtifacts":true},"plugins":{"updater":{"pubkey":"%s"}}}\n' \
+            "$key" > updater-config.local.json
+
+          if [[ "$RUNNER_OS" == macOS && ( -n "$APPLE_CERTIFICATE" || -n "$APPLE_SIGNING_IDENTITY" ) ]]; then
             : "${APPLE_CERTIFICATE:?Missing Developer ID certificate}"
             : "${APPLE_CERTIFICATE_PASSWORD:?Missing Developer ID certificate password}"
             [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]] || {
@@ -122,70 +160,50 @@ jobs:
             : "${APPLE_ID:?Missing Apple notarization account}"
             : "${APPLE_PASSWORD:?Missing Apple notarization password}"
             : "${APPLE_TEAM_ID:?Missing Apple notarization team ID}"
+            echo "developer_id=true" >> "$GITHUB_OUTPUT"
           fi
 
-          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
-          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
-          : "${TAURI_SIGNING_PUBLIC_KEY:?Missing updater verification key}"
-          printf '%s\n' "$TAURI_SIGNING_PUBLIC_KEY" > release-assets/updater.pub
-
-          bash scripts/release-assets.sh configure
-          npm run tauri -- build --ci --target "$TARGET" --config updater-config.local.json -- --locked
-          bash scripts/release-assets.sh collect "$TARGET"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bundles-${{ matrix.platform }}
-          path: release-assets/
-          if-no-files-found: error
-
-  validate:
-    name: Verify update signatures and manifest
-    needs: [plan, build]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: bundles-*
-          path: platform-assets
-      - run: sudo apt-get update && sudo apt-get install -y minisign
-      - name: Verify release assets
+      - name: Build and upload artifacts
+        uses: tauri-apps/tauri-action@v0
         env:
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
-        run: bash scripts/release-assets.sh verify
-      - uses: actions/upload-artifact@v4
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && (steps.signing.outputs.developer_id == 'true' && secrets.APPLE_DEVELOPER_ID_SIGNING_IDENTITY || '-') || '' }}
+          APPLE_ID: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_NOTARIZATION_ID || '' }}
+          APPLE_PASSWORD: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_NOTARIZATION_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_NOTARIZATION_TEAM_ID || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          # Use the locked aws-lc-sys crate's packaged assembly on Windows runners without NASM.
+          AWS_LC_SYS_PREBUILT_NASM: ${{ runner.os == 'Windows' && '1' || '' }}
         with:
-          name: verified-release-assets
-          path: release-assets/
-          if-no-files-found: error
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ needs.plan.outputs.tag }}
+          releaseBody: ${{ needs.prepare.outputs.release_notes }}
+          includeUpdaterJson: true
+          args: --ci --target ${{ matrix.target }} --config updater-config.local.json -- --locked
 
   publish:
-    name: Publish verified release
-    needs: [plan, validate]
-    if: github.ref == 'refs/heads/master' && needs.plan.outputs.is_new_version == 'true'
+    name: Publish draft release
+    needs: [plan, prepare, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          name: verified-release-assets
-          path: release-assets
-      - name: Publish packages and changelog together
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Verify and publish packages
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
-          # The generated notes also appear in the in-app updater.
-          if ! gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > release-state.json 2>/dev/null; then
-            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AnyTerm $RELEASE_TAG" --generate-notes --draft
-            gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > release-state.json
-          fi
-
-          jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' release-state.json >/dev/null
-          gh release view "$RELEASE_TAG" --json body --jq .body > release-notes.md
-          bash scripts/release-assets.sh notes
-          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release view "$RELEASE_TAG" --json databaseId,isDraft,targetCommitish |
+            jq -e --arg sha "$GITHUB_SHA" --argjson id "$RELEASE_ID" \
+              '.isDraft and .targetCommitish == $sha and .databaseId == $id' >/dev/null
+          gh release download "$RELEASE_TAG" --dir release-assets
+          bash scripts/verify-release.sh release-assets
           gh release edit "$RELEASE_TAG" --draft=false --latest

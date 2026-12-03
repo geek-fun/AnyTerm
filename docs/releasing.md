@@ -1,21 +1,23 @@
 # AnyTerm releases
 
-The [release workflow](../.github/workflows/release.yml) packages universal macOS, Windows x64,
-and Linux x64 independently. It checks all packages against their expected version, verifies
-the signed updater assets with minisign, and assembles a single `latest.json` manifest. The
-workflow runs on pushes to `master` and on manual dispatches from `master`. Its first job
-compares the version in `package.json` with the newest stable tag and skips packaging when
-the version has not advanced. Pull requests run app CI.
+The [release workflow](../.github/workflows/release.yml) follows the draft, build, and publish
+flow used by DocKit and SQLKit. It runs on pushes to `master` and on manual dispatches from
+`master`. The first job compares the version in `package.json` with the newest stable tag
+and skips packaging when the version has not advanced. Pull requests run app CI.
+
+For a new version, Tauri Action builds and uploads universal macOS, Windows x64, and Linux
+x64 packages to the draft and generates `latest.json`. The build jobs run one at a time
+because each updates the same manifest. Before publication, AnyTerm verifies the uploaded
+manifest and the installer signatures and signed versions.
 
 ## Publishing
 
 1. Use `npm version <version> --no-git-tag-version` to bump the version in `package.json` and
    `package-lock.json`. Tauri reads the version from `package.json`. Open a pull request and
    verify the app CI checks.
-2. Merge the version bump to `master`. The workflow creates one draft from the tested commit,
-   adds the verified packages and the GitHub-generated release notes, and then publishes it.
-   If upload fails, rerun the workflow for that commit so it can reuse the draft. An existing
-   published tag is immutable to this workflow.
+2. Merge the version bump to `master`. The workflow creates a draft for that commit with
+   GitHub-generated release notes, builds and uploads the packages, verifies them, and publishes
+   the draft. If a build or upload fails, rerun the workflow for that commit to reuse the draft.
 3. Download the first updater-enabled release from GitHub Releases and install it manually.
    Older AnyTerm releases have no in-app updater.
 
