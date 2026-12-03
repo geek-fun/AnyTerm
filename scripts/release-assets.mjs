@@ -56,16 +56,15 @@ const verify = async () => {
   const tag = process.env.RELEASE_TAG;
   const version = tag.slice(1);
   const baseUrl = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${tag}`;
-  const publishing = process.env.RELEASE_PUBLISH === 'true';
   const expectedKey = process.env.TAURI_SIGNING_PUBLIC_KEY?.trim();
-  if (publishing && !expectedKey) throw new Error('Missing updater verification key');
+  if (!expectedKey) throw new Error('Missing updater verification key');
   const platforms = {};
   await mkdir(output, { recursive: true });
 
   for (const { platform, files } of Object.values(bundles)) {
     const source = join('platform-assets', `bundles-${platform}`);
     const key = (await readFile(join(source, 'updater.pub'), 'utf8')).trim();
-    if (publishing && key !== expectedKey) {
+    if (key !== expectedKey) {
       throw new Error(`Unexpected updater public key for ${platform}`);
     }
     const publicKey = join(source, 'minisign.pub');

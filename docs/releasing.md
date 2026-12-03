@@ -3,14 +3,15 @@
 The [release workflow](../.github/workflows/release.yml) packages universal macOS, Windows x64,
 and Linux x64 independently. It checks all packages against their expected version, verifies
 the signed updater assets with minisign, and assembles a single `latest.json` manifest. The
-workflow uses disposable signing keys for pull requests and for builds of already released
-versions. Only a new version on `master` can publish a GitHub Release.
+workflow runs on pushes to `master` and on manual dispatches from `master`. Its first job
+compares the version in `package.json` with the newest stable tag and skips packaging when
+the version has not advanced. Pull requests run app CI.
 
 ## Publishing
 
 1. Use `npm version <version> --no-git-tag-version` to bump the version in `package.json` and
    `package-lock.json`. Tauri reads the version from `package.json`. Open a pull request and
-   verify both the packaging and app CI checks.
+   verify the app CI checks.
 2. Merge the version bump to `master`. The workflow creates one draft from the tested commit,
    adds the verified packages and the GitHub-generated release notes, and then publishes it.
    If upload fails, rerun the workflow for that commit so it can reuse the draft. An existing
@@ -18,8 +19,8 @@ versions. Only a new version on `master` can publish a GitHub Release.
 3. Download the first updater-enabled release from GitHub Releases and install it manually.
    Older AnyTerm releases have no in-app updater.
 
-On macOS, validation builds are ad-hoc signed. Production builds also use ad-hoc signing until
-the repository has a Developer ID Application certificate and notarization credentials.
+On macOS, releases use ad-hoc signing until the repository has a Developer ID Application
+certificate and notarization credentials.
 For Developer ID signing, set `APPLE_DEVELOPER_ID_CERTIFICATE` (base64-encoded PKCS#12),
 `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`, and `APPLE_DEVELOPER_ID_SIGNING_IDENTITY`.
 Set the matching `APPLE_NOTARIZATION_ID`, `APPLE_NOTARIZATION_PASSWORD`, and
