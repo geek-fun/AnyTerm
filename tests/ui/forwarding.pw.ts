@@ -85,7 +85,7 @@ test('compact Chinese editor asks for explicit non-loopback consent', async ({ p
   await dialog.getByRole('combobox', { name: '类型' }).click();
   await page.getByRole('option', { name: 'SOCKS5 (-D)' }).click();
   await dialog.getByLabel('监听地址').fill('0.0.0.0');
-  const consent = dialog.getByRole('checkbox', { name: /非回环地址/ });
+  const consent = dialog.getByRole('checkbox', { name: /非回环监听地址/ });
   await expect(consent).not.toBeChecked();
   await dialog.locator('button[type=submit]').click();
   expect(
