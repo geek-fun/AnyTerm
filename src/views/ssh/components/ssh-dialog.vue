@@ -170,6 +170,22 @@
             </Button>
           </div>
         </div>
+        <div class="grid gap-1.5">
+          <Label for="conn-jump-host">{{ $t('forwarding.jumpHost') }}</Label>
+          <Select
+            :model-value="form.jumpHostId ?? automatic"
+            :disabled="busy"
+            @update:model-value="value => (form.jumpHostId = value === automatic ? null : value)"
+          >
+            <SelectTrigger id="conn-jump-host"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="automatic">{{ $t('forwarding.direct') }}</SelectItem>
+              <SelectItem v-for="host in jumpHosts" :key="host.id" :value="host.id!">
+                {{ host.name }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
         <p v-if="testSucceeded" role="status" class="status" data-tone="success">
           {{ $t('ssh.testSuccess') }}
@@ -261,6 +277,9 @@ const defaults = (): Connection => ({
   authMethod: 'password',
 });
 const form = ref(defaults());
+const jumpHosts = computed(() =>
+  store.connections.filter(host => host.id && host.id !== form.value.id),
+);
 const show = ref(false);
 const saving = ref(false);
 const testing = ref(false);
@@ -451,8 +470,12 @@ const save = async () => {
   try {
     await store.saveConnection(payload());
     show.value = false;
-  } catch {
-    error.value = t('home.saveFailed');
+  } catch (failure) {
+    const code = String(failure);
+    error.value =
+      code === 'SSH_JUMP_CYCLE'
+        ? sshErrorText(failure, (key, values) => t(key, values ?? {}))
+        : t('home.saveFailed');
   } finally {
     saving.value = false;
   }

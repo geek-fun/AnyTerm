@@ -21,6 +21,7 @@ export const installDesktopFixture = ({
   hardenedVault = false,
   ultimate = true,
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | undefined,
+  jumpHost = false,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -35,6 +36,20 @@ export const installDesktopFixture = ({
       },
     ],
   ]);
+  if (jumpHost) {
+    hosts.set('jump-1', {
+      id: 'jump-1',
+      name: 'Fixture jump',
+      host: 'jump.example.test',
+      port: 22,
+      username: '',
+      secretId: 'key-1',
+    });
+  }
+  type Rule = { id: string; bindPort: number; autoStart: boolean };
+  const forwardingRules = new Map<string, { connectionId: string; rule: Rule }>();
+  const runningForwards = new Set<string>();
+  const forwardKey = (sessionId: string, id: string) => `${sessionId}:${id}`;
   const keychains = new Map<string, unknown>([
     [
       'key-1',
@@ -172,6 +187,12 @@ export const installDesktopFixture = ({
         command: string,
         args: {
           id?: string;
+          args?: { sessionId: string; connectionId: string };
+          connectionId?: string;
+          sessionId?: string;
+          ruleId?: string;
+          rule?: Rule;
+          running?: boolean;
           rid?: number;
           host?: { id: string };
           keychain?: {
@@ -275,7 +296,40 @@ export const installDesktopFixture = ({
             return '/fixtures/id_ed25519';
           case 'ssh_agent_identities':
             return [{ comment: 'Fixture agent key', fingerprint: 'SHA256:fixture' }];
+          case 'list_forwarding_rules':
+            return Array.from(forwardingRules.values())
+              .filter(entry => entry.connectionId === args.connectionId)
+              .map(({ rule }) => {
+                const running = runningForwards.has(forwardKey(args.sessionId ?? '', rule.id));
+                return {
+                  ...rule,
+                  status: {
+                    listeningPort: running ? rule.bindPort || 43123 : null,
+                    bytes: running ? 128 : 0,
+                    error: null,
+                  },
+                };
+              });
+          case 'save_forwarding_rule':
+            forwardingRules.set(args.rule!.id, {
+              connectionId: args.connectionId!,
+              rule: args.rule!,
+            });
+            return;
+          case 'remove_forwarding_rule':
+            forwardingRules.delete(args.ruleId!);
+            return;
+          case 'set_forwarding_running': {
+            const key = forwardKey(args.sessionId!, args.ruleId!);
+            if (args.running) runningForwards.add(key);
+            else runningForwards.delete(key);
+            return;
+          }
           case 'ssh_disconnect':
+            for (const key of runningForwards) {
+              if (key.startsWith(`${args.sessionId}:`)) runningForwards.delete(key);
+            }
+            return;
           case 'ssh_write':
           case 'ssh_resize':
           case 'validate_assistant_suggestion':
@@ -293,6 +347,11 @@ export const installDesktopFixture = ({
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
             callbacks.get(args.onEvent!.id)?.({ index: 0, message: btoa('\x1b[?2004hfixture$ ') });
+            for (const { connectionId, rule } of forwardingRules.values()) {
+              if (rule.autoStart && args.args?.connectionId === connectionId) {
+                runningForwards.add(forwardKey(args.args.sessionId, rule.id));
+              }
+            }
             return 'example';
           case 'get_assistant_provider':
             return assistant

@@ -58,7 +58,11 @@ export const createSshAuthentication = () => {
 };
 
 export const testSshConnection = async (connection: Connection, onAuth: Channel<SshChallenge>) => {
-  await invoke('ssh_test_connection', { args: connection, onAuth });
+  await invoke('ssh_test_connection', {
+    args: connection,
+    connectionId: connection.id ?? null,
+    onAuth,
+  });
 };
 
 export const pickSshKeyFile = () => invoke<string | null>('ssh_pick_key_file');
@@ -83,13 +87,19 @@ const authErrors: Record<string, string> = {
 export const sshErrorText = (
   error: unknown,
   t: (key: string, values?: Record<string, string>) => string,
-) => {
+): string => {
   const message = error instanceof Error ? error.message : String(error);
   const [code, ...parts] = message.split(': ');
   const detail = parts.join(': ');
   if (Object.prototype.hasOwnProperty.call(authErrors, code))
     return t(`sshAuth.${authErrors[code]}`);
   switch (code) {
+    case 'SSH_JUMP_CYCLE':
+      return t('forwarding.jumpCycle');
+    case 'SSH_JUMP_AUTH_FAILED': {
+      const [jump, ...reason] = detail.split(' | ');
+      return t('forwarding.jumpAuthFailed', { jump, detail: sshErrorText(reason.join(' | '), t) });
+    }
     case 'AUTH_FAILED':
       return t('ssh.unAuthorized');
     case 'HOST_KEY_CHANGED':

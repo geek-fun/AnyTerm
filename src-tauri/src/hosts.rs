@@ -8,6 +8,7 @@ pub(crate) use storage::HostTarget;
 pub(crate) struct HostIdentity {
     saved: HostTarget,
     username: String,
+    jump_chain: Vec<(HostTarget, String)>,
 }
 
 impl HostIdentity {
@@ -32,25 +33,67 @@ pub(crate) struct HostSummary {
     pub name: String,
 }
 
+pub(crate) type HostCredentials = (HostIdentity, SshCredentials);
+
 pub(crate) async fn saved_session(
     app: &AppHandle,
     id: String,
-) -> Result<(HostIdentity, SshCredentials), String> {
+) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
         let saved = storage.host(&id)?.target;
-        let credentials = storage.ssh_credentials(&saved)?;
-        storage.require_unlocked()?;
-        let username = credentials.username.clone();
-        Ok((HostIdentity { saved, username }, credentials))
+        resolve_chain(storage, Some(&id), saved)
     })
     .await
+}
+
+fn resolve_chain(
+    storage: &mut storage::Storage,
+    id: Option<&str>,
+    target: HostTarget,
+) -> Result<Vec<HostCredentials>, &'static str> {
+    storage.require_unlocked()?;
+    let mut chain = storage.jump_targets(id, target.jump_host_id.as_deref())?;
+    chain.push(target);
+    let mut hops: Vec<HostCredentials> = chain
+        .into_iter()
+        .map(|saved| {
+            let credentials = storage.ssh_credentials(&saved)?;
+            let username = credentials.username.clone();
+            Ok((
+                HostIdentity {
+                    saved,
+                    username,
+                    jump_chain: vec![],
+                },
+                credentials,
+            ))
+        })
+        .collect::<Result<_, &'static str>>()?;
+    let jump_chain = hops[..hops.len() - 1]
+        .iter()
+        .map(|(hop, _)| (hop.saved.clone(), hop.username.clone()))
+        .collect();
+    hops.last_mut().unwrap().0.jump_chain = jump_chain;
+    Ok(hops)
 }
 
 pub(crate) fn review_identity(app: &AppHandle, id: &str) -> Result<HostIdentity, String> {
     storage::with(app, |storage| {
         let saved = storage.host(id)?.target;
         let username = storage.ssh_credentials(&saved)?.username;
-        Ok(HostIdentity { saved, username })
+        let jump_chain = storage
+            .jump_targets(Some(id), saved.jump_host_id.as_deref())?
+            .into_iter()
+            .map(|hop| {
+                let username = storage.ssh_credentials(&hop)?.username;
+                Ok((hop, username))
+            })
+            .collect::<Result<_, &'static str>>()?;
+        Ok(HostIdentity {
+            saved,
+            username,
+            jump_chain,
+        })
     })
     .map_err(str::to_owned)
 }
@@ -67,8 +110,10 @@ pub(crate) fn test_identity(port: u16, auth: &super::AuthArgs) -> HostIdentity {
             identity_file: None,
             agent_socket: None,
             agent_identity: None,
+            jump_host_id: None,
         },
         username: auth.username.clone(),
+        jump_chain: vec![],
     }
 }
 
@@ -88,19 +133,11 @@ pub(crate) fn summaries(app: &AppHandle) -> Result<Vec<HostSummary>, String> {
 
 pub(crate) async fn authentication(
     app: &AppHandle,
+    id: Option<String>,
     target: HostTarget,
-) -> Result<(HostIdentity, SshCredentials), String> {
+) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
-        let credentials = storage.ssh_credentials(&target)?;
-        storage.require_unlocked()?;
-        let username = credentials.username.clone();
-        Ok((
-            HostIdentity {
-                saved: target,
-                username,
-            },
-            credentials,
-        ))
+        resolve_chain(storage, id.as_deref(), target)
     })
     .await
 }
@@ -120,10 +157,12 @@ mod tests {
             identity_file: None,
             agent_socket: None,
             agent_identity: None,
+            jump_host_id: None,
         };
         let identity = |saved, username: &str| HostIdentity {
             saved,
             username: username.into(),
+            jump_chain: vec![],
         };
         let initial = identity(saved.clone(), "operator");
         assert_eq!(initial.label(), "operator@host.example:22");

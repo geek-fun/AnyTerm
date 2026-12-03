@@ -1123,6 +1123,7 @@ mod tests {
         sessions.0.lock().await.insert(
             "active-tab".into(),
             SshSession {
+                forwarding: Default::default(),
                 connection_id: "approved-host".into(),
                 host_identity,
                 output: terminal_context::Output::default(),

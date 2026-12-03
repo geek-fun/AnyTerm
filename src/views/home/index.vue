@@ -139,6 +139,9 @@
                       <DropdownMenuItem @select="openHostDialog(`host-actions-${host.id}`, host)">
                         {{ $t('ssh.operations.edit') }}
                       </DropdownMenuItem>
+                      <DropdownMenuItem @select="forwarding?.open(host, `host-actions-${host.id}`)">
+                        {{ $t('forwarding.title') }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem
                         class="text-destructive-text"
                         @select="requestRemoval(`host-actions-${host.id}`, { host })"
@@ -238,6 +241,7 @@
       @close-auto-focus="restoreDialogFocus($event, 'host')"
     />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
+    <ForwardingDialog ref="forwarding" />
     <DestructiveConfirmDialog
       :open="!!pending"
       :loading="removing"
@@ -258,7 +262,7 @@
       @confirm="remove"
     >
       <p v-if="removeError" class="text-destructive-text" role="alert">
-        {{ $t('home.removeFailed') }}
+        {{ removeError }}
       </p>
     </DestructiveConfirmDialog>
   </section>
@@ -296,6 +300,7 @@ import {
   useSessionStore,
 } from '@/store';
 import type { Connection, Secret } from '@/store';
+import ForwardingDialog from '@/views/ssh/components/forwarding-dialog.vue';
 import HostDialog from '@/views/ssh/components/ssh-dialog.vue';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
 import { useLang } from '@/lang';
@@ -308,6 +313,7 @@ const { connections } = storeToRefs(hostStore);
 const { secrets } = storeToRefs(keyStore);
 const router = useRouter();
 const { t } = useLang();
+const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
 const hostDialog = ref<InstanceType<typeof HostDialog>>();
 const keyDialog = ref<InstanceType<typeof KeychainDialog>>();
 const keychainsPanel = ref<HTMLElement>();
@@ -315,7 +321,7 @@ const query = ref('');
 const loading = ref(false);
 const loadError = ref(false);
 const removing = ref(false);
-const removeError = ref(false);
+const removeError = ref('');
 type Removal = { host: Connection } | { key: Secret };
 type HomeDialog = 'host' | 'keychain' | 'remove';
 const pending = ref<Removal>();
@@ -389,12 +395,12 @@ const requestRemoval = (opener: string, target: Removal) => {
   pending.value = target;
 };
 
-watch(pending, () => (removeError.value = false));
+watch(pending, () => (removeError.value = ''));
 
 const remove = async () => {
   if (!pending.value || removing.value) return;
   removing.value = true;
-  removeError.value = false;
+  removeError.value = '';
   try {
     if ('host' in pending.value) {
       await hostStore.removeConnection(pending.value.host);
@@ -402,8 +408,13 @@ const remove = async () => {
       await keyStore.removeSecret(pending.value.key);
     }
     pending.value = undefined;
-  } catch {
-    removeError.value = true;
+  } catch (failure) {
+    const failures: Record<string, string> = {
+      SSH_JUMP_IN_USE: 'forwarding.jumpInUse',
+      FORWARD_RULE_RUNNING: 'forwarding.hostRulesRunning',
+    };
+    const code = failure instanceof Error ? failure.message : String(failure);
+    removeError.value = t(failures[code] ?? 'home.removeFailed');
   } finally {
     removing.value = false;
   }
