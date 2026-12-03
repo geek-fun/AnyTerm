@@ -16,6 +16,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
+const DB_FILENAME: &str = "anyterm.db";
 const DB_VERSION: u32 = 1;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
@@ -187,7 +188,7 @@ const KEYCHAIN_SELECT: &str = "SELECT k.id, k.name, k.username, k.kind, s.id, s.
 impl Storage {
     fn open(dir: PathBuf, service: String) -> Result<Self> {
         secrets::prepare_dir(&dir)?;
-        let db = open_db(&dir.join("geekfun.db"))?;
+        let db = open_db(&dir.join(DB_FILENAME))?;
         let has_credentials = db
             .query_row("SELECT EXISTS(SELECT 1 FROM secret_refs)", [], |row| {
                 row.get(0)
@@ -640,7 +641,7 @@ mod tests {
     #[test]
     fn sqlite_references_vault_records_and_does_not_store_credential_material() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("geekfun.db");
+        let path = dir.path().join(DB_FILENAME);
         let keychain = MemoryKeychain::default();
         let mut storage = Storage {
             db: open_db(&path).unwrap(),
@@ -695,7 +696,7 @@ mod tests {
         assert_ne!(replacement.secret_ref.id, key.secret_ref.id);
         assert!(storage.broker.password(&reference).is_err());
         drop(storage);
-        for name in ["geekfun.db", "vault.snap", "vault.meta.json"] {
+        for name in [DB_FILENAME, "vault.snap", "vault.meta.json"] {
             let data = std::fs::read(dir.path().join(name)).unwrap();
             let content = String::from_utf8_lossy(&data);
             assert!(!content.contains(FIXTURE));
