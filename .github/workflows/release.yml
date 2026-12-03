@@ -129,12 +129,9 @@ jobs:
           : "${TAURI_SIGNING_PUBLIC_KEY:?Missing updater verification key}"
           printf '%s\n' "$TAURI_SIGNING_PUBLIC_KEY" > release-assets/updater.pub
 
-          node -e 'const fs = require("node:fs"); fs.writeFileSync("updater-config.local.json", JSON.stringify({
-            bundle: { createUpdaterArtifacts: true },
-            plugins: { updater: { pubkey: fs.readFileSync("release-assets/updater.pub", "utf8").trim() } }
-          }))'
+          bash scripts/release-assets.sh configure
           npm run tauri -- build --ci --target "$TARGET" --config updater-config.local.json -- --locked
-          node scripts/release-assets.mjs collect "$TARGET"
+          bash scripts/release-assets.sh collect "$TARGET"
       - uses: actions/upload-artifact@v4
         with:
           name: bundles-${{ matrix.platform }}
@@ -156,7 +153,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
-        run: node scripts/release-assets.mjs verify
+        run: bash scripts/release-assets.sh verify
       - uses: actions/upload-artifact@v4
         with:
           name: verified-release-assets
@@ -189,6 +186,6 @@ jobs:
 
           jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' release-state.json >/dev/null
           gh release view "$RELEASE_TAG" --json body --jq .body > release-notes.md
-          node scripts/release-assets.mjs notes
+          bash scripts/release-assets.sh notes
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
