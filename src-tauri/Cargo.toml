@@ -18,11 +18,13 @@ async-trait = "0.1"
 axum = "0.8"
 data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", tag = "v0.2.3" }
 dirs = "6"
+fast-socks5 = "1.0"
 data-encoding = "2"
 getrandom = "0.4"
 hmac = "0.12"
 iota_stronghold = "2.1"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
@@ -32,7 +34,7 @@ strip-ansi-escapes = "0.2"
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1", features = ["process"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "sync", "time"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 russh = "0.65"
 base64 = "0.23"
@@ -46,6 +48,7 @@ tauri-plugin-log = "2"
 tauri-plugin-deep-link = "2"
 tempfile = "3"
 time = { version = "0.3", features = ["parsing"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["serde"] }
 
