@@ -447,7 +447,8 @@ const test = async () => {
   error.value = '';
   testSucceeded.value = false;
   testing.value = true;
-  const request = createSshAuthentication();
+  const returnFocus = document.getElementById('host-test-cancel') ?? undefined;
+  const request = createSshAuthentication(returnFocus);
   authentication = request;
   try {
     await testSshConnection(payload(), request.onAuth);
