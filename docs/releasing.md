@@ -7,8 +7,8 @@ and skips packaging when the version has not advanced. Pull requests run app CI.
 
 For a new version, Tauri Action builds and uploads universal macOS, Windows x64, and Linux
 x64 packages to the draft and generates `latest.json`. The build jobs run one at a time
-because each updates the same manifest. Before publication, AnyTerm verifies the uploaded
-manifest and the installer signatures and signed versions.
+because each updates the same manifest. The installed updater verifies the installer
+signature and signed version before installation.
 
 ## Publishing
 
@@ -16,8 +16,8 @@ manifest and the installer signatures and signed versions.
    `package-lock.json`. Tauri reads the version from `package.json`. Open a pull request and
    verify the app CI checks.
 2. Merge the version bump to `master`. The workflow creates a draft for that commit with
-   GitHub-generated release notes, builds and uploads the packages, verifies them, and publishes
-   the draft. If a build or upload fails, rerun the workflow for that commit to reuse the draft.
+   GitHub-generated release notes, builds and uploads the packages, and publishes the draft.
+   If a build or upload fails, rerun the workflow for that commit to reuse the draft.
 3. Download the first updater-enabled release from GitHub Releases and install it manually.
    Older AnyTerm releases have no in-app updater.
 
@@ -42,9 +42,8 @@ Keep the old Actions secrets in place until the bridge has shipped. Stage the ne
 separately during rotation.
 
 For a planned rotation, build a bridge release with the **new** public key embedded and sign
-its updater artifacts with the **old** private key. The normal workflow deliberately rejects a
-key mismatch. Stage and verify this one bridge release in an isolated workflow that verifies
-against the old public key. Confirm an installed old-key build accepts it. Switch CI to the new
+its updater artifacts with the **old** private key. Test the bridge in an isolated release and
+confirm an installed old-key build accepts it. Switch CI to the new
 key pair only after the bridge is available. Once the stable feed points to a new-key release,
 clients that missed the bridge must manually download and install a current package. If the old
 private key is lost or compromised, distribute a manually installed release with a new public

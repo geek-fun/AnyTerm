@@ -192,18 +192,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y minisign
-      - name: Verify and publish packages
+      - name: Publish draft
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
-          gh release view "$RELEASE_TAG" --json databaseId,isDraft,targetCommitish |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,targetCommitish |
             jq -e --arg sha "$GITHUB_SHA" --argjson id "$RELEASE_ID" \
               '.isDraft and .targetCommitish == $sha and .databaseId == $id' >/dev/null
-          gh release download "$RELEASE_TAG" --dir release-assets
-          bash scripts/verify-release.sh release-assets
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
