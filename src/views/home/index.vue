@@ -189,9 +189,7 @@
                   <span>
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
-                      {{
-                        $t(secret.type === SecretType.PASSWORD ? 'home.password' : 'home.sshKey')
-                      }}
+                      {{ $t(keychainTypeLabels[secret.type]) }}
                       · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
                     </small>
                   </span>
@@ -236,7 +234,7 @@
     </div>
     <HostDialog
       ref="hostDialog"
-      @add-keychain="openKeyDialog('host-add-keychain')"
+      @add-keychain="type => openKeyDialog('host-add-keychain', undefined, type)"
       @close-auto-focus="restoreDialogFocus($event, 'host')"
     />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
@@ -289,6 +287,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+  keychainTypeLabels,
   SecretType,
   sessionStatusTone,
   useAppStore,
@@ -352,9 +351,9 @@ const openHostDialog = (opener: string, host?: Connection) => {
   hostDialog.value?.open(host);
 };
 
-const openKeyDialog = (opener: string, key?: Secret) => {
+const openKeyDialog = (opener: string, key?: Secret, type?: SecretType) => {
   dialogOpeners.keychain = opener;
-  keyDialog.value?.open(key);
+  keyDialog.value?.open(key, type);
 };
 
 const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {

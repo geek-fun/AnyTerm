@@ -22,15 +22,17 @@ mod hosts;
 mod mcp_bridge;
 mod mcp_stdio;
 mod monitoring;
+mod otp;
 mod screen_lock;
 mod secrets;
+mod ssh_auth;
 mod storage;
 mod terminal_context;
 mod updates;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
 
-/// Upper bound for the whole connect sequence: TCP, key exchange, auth and shell setup.
+/// Deadline for SSH transport, and separately for PTY and shell setup.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Probe an idle connection at this interval and drop it after `KEEPALIVE_MAX` missed probes.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
@@ -156,6 +158,7 @@ impl SshSessions {
     }
 }
 
+#[cfg(test)]
 struct AuthArgs {
     host: String,
     port: u16,
@@ -201,17 +204,12 @@ async fn expect_reply(
     }
 }
 
-async fn connect_authenticated(
+async fn connect_transport(
     known_hosts: PathBuf,
-    args: AuthArgs,
+    host: &str,
+    port: u16,
     close: Option<ShellClose>,
-    password: impl std::future::Future<Output = Result<zeroize::Zeroizing<String>, String>>,
 ) -> Result<Handle<ForwardingHandler>, String> {
-    let AuthArgs {
-        host,
-        port,
-        username,
-    } = args;
     let config = Arc::new(client::Config {
         keepalive_interval: Some(KEEPALIVE_INTERVAL),
         keepalive_max: KEEPALIVE_MAX,
@@ -220,48 +218,75 @@ async fn connect_authenticated(
     });
     let key_rejected = Arc::new(AtomicBool::new(false));
     let handler = ForwardingHandler {
-        host: host.clone(),
+        host: host.to_owned(),
         port,
         known_hosts: known_hosts.clone(),
         host_key_rejected: key_rejected.clone(),
         close,
     };
-    let mut handle = client::connect(config, (host, port), handler)
-        .await
-        .map_err(|error| {
-            if key_rejected.load(Ordering::SeqCst) {
-                format!("HOST_KEY_CHANGED: {}", known_hosts.display())
-            } else {
-                format!("SSH_CONNECT_FAILED: {error}")
-            }
-        })?;
-    let password = password.await?;
-    let request = handle.authenticate_password(username, password.to_string());
-    drop(password);
-    let authenticated = request
-        .await
-        .map_err(|_| "SSH_CONNECT_FAILED: password authentication did not complete")?;
-    if !authenticated.success() {
-        return Err("AUTH_FAILED: authorization failed".to_string());
-    }
+    let target = format!("{host}:{port}");
+    tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        client::connect(config, (host, port), handler),
+    )
+    .await
+    .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))?
+    .map_err(|error| {
+        if key_rejected.load(Ordering::SeqCst) {
+            format!("HOST_KEY_CHANGED: {}", known_hosts.display())
+        } else {
+            format!("SSH_CONNECT_FAILED: {error}")
+        }
+    })
+}
+
+#[cfg(test)]
+async fn connect_authenticated(
+    known_hosts: PathBuf,
+    args: AuthArgs,
+    close: Option<ShellClose>,
+    password: impl std::future::Future<Output = Result<zeroize::Zeroizing<String>, String>>,
+) -> Result<Handle<ForwardingHandler>, String> {
+    let mut handle = connect_transport(known_hosts, &args.host, args.port, close).await?;
+    ssh_auth::password(&mut handle, &args.username, password.await?).await?;
+    Ok(handle)
+}
+
+async fn connect_host(
+    app: AppHandle,
+    identity: &hosts::HostIdentity,
+    credentials: storage::SshCredentials,
+    close: Option<ShellClose>,
+    on_auth: Channel<ssh_auth::Challenge>,
+) -> Result<Handle<ForwardingHandler>, String> {
+    let target = identity.target();
+    let mut handle = connect_transport(
+        storage::known_hosts_path(&app)?,
+        &target.host,
+        target.port,
+        close,
+    )
+    .await?;
+    ssh_auth::authenticate(
+        app,
+        &mut handle,
+        target,
+        &identity.label(),
+        credentials,
+        on_auth,
+    )
+    .await?;
     Ok(handle)
 }
 
 #[tauri::command]
-async fn ssh_test_connection(app: AppHandle, args: hosts::HostTarget) -> Result<(), String> {
-    let (args, reference) = hosts::authentication(&app, args).await?;
-    let target = format!("{}:{}", args.host, args.port);
-    let handle = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        connect_authenticated(
-            storage::known_hosts_path(&app)?,
-            args,
-            None,
-            storage::password(app, reference),
-        ),
-    )
-    .await
-    .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))??;
+async fn ssh_test_connection(
+    app: AppHandle,
+    args: hosts::HostTarget,
+    on_auth: Channel<ssh_auth::Challenge>,
+) -> Result<(), String> {
+    let (identity, credentials) = hosts::authentication(&app, args.normalized()).await?;
+    let handle = connect_host(app, &identity, credentials, None, on_auth).await?;
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
@@ -274,6 +299,7 @@ async fn ssh_connect(
     sessions: State<'_, SshSessions>,
     args: ConnectArgs,
     on_event: Channel<String>,
+    on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<String, String> {
     let ConnectArgs {
         session_id,
@@ -281,25 +307,24 @@ async fn ssh_connect(
         cols,
         rows,
     } = args;
-    let (host_identity, reference) = hosts::saved_session(&app, connection_id.clone()).await?;
-    let authentication = host_identity.authentication();
-    let username = authentication.username.clone();
-    let target = format!("{}:{}", authentication.host, authentication.port);
+    let (host_identity, credentials) = hosts::saved_session(&app, connection_id.clone()).await?;
+    let username = credentials.username.clone();
+    let target = host_identity.label();
     let close = ShellClose {
         app: app.clone(),
         session_id: session_id.clone(),
         signal: CloseSignal::default(),
     };
-    let known_hosts = storage::known_hosts_path(&app)?;
+    let handle = connect_host(
+        app.clone(),
+        &host_identity,
+        credentials,
+        Some(close.clone()),
+        on_auth,
+    )
+    .await?;
     let output = terminal_context::Output::default();
     let setup = async {
-        let handle = connect_authenticated(
-            known_hosts,
-            authentication,
-            Some(close.clone()),
-            storage::password(app.clone(), reference),
-        )
-        .await?;
         let channel = handle
             .channel_open_session()
             .await
@@ -434,12 +459,14 @@ fn main() {
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(updates::diagnostic_logger())
         .plugin(tauri_plugin_deep_link::init())
         .manage(storage::Runtime::default())
         .manage(SshSessions::default())
+        .manage(ssh_auth::Pending::default())
         .manage(account::Runtime::default())
         .manage(agent::Runtime::default())
         .manage(mcp_bridge::Runtime::default())
@@ -473,6 +500,9 @@ fn main() {
             storage::remove_keychain,
             ssh_connect,
             ssh_test_connection,
+            ssh_auth::ssh_auth_answer,
+            ssh_auth::ssh_agent_identities,
+            ssh_auth::ssh_pick_key_file,
             monitoring::ssh_sample_resources,
             ssh_write,
             ssh_resize,

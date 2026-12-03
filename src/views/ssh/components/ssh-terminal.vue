@@ -11,7 +11,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useLang } from '@/lang';
 import { useSessionStore } from '@/store';
 import type { TerminalSession } from '@/store';
-import { sshErrorText } from '@/common';
+import { createSshAuthentication, sshErrorText } from '@/common';
 
 const props = defineProps<{ session: TerminalSession; active: boolean }>();
 const { t } = useLang();
@@ -28,6 +28,7 @@ let fitTimeout: ReturnType<typeof setTimeout> | undefined;
 let themeObserver: MutationObserver | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 let connectRequest: Promise<unknown> | undefined;
+let authentication: ReturnType<typeof createSshAuthentication> | undefined;
 
 const terminalTheme = () => {
   const style = getComputedStyle(document.documentElement);
@@ -107,6 +108,7 @@ defineExpose({ sessionId, insertSuggestion });
 
 onUnmounted(() => {
   disposed = true;
+  authentication?.cancel();
   cursorMotion.removeEventListener('change', updateCursorMotion);
   observer?.disconnect();
   clearTimeout(fitTimeout);
@@ -161,9 +163,11 @@ onMounted(async () => {
     }
 
     started = true;
+    authentication = createSshAuthentication();
     const connect = invoke<string>('ssh_connect', {
       args: { connectionId, sessionId, cols: terminal.cols, rows: terminal.rows },
       onEvent: channel,
+      onAuth: authentication.onAuth,
     });
     connectRequest = connect;
     const username = await connect;
@@ -179,6 +183,8 @@ onMounted(async () => {
     const detail = sshErrorText(error, (key, values) => t(key, values ?? {}));
     store.update(sessionId, 'error', { error: detail });
     terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
+  } finally {
+    authentication?.finish();
   }
 });
 </script>

@@ -32,68 +32,172 @@
           class="mt-2"
           @update:model-value="value => (formData.type = value as SecretType)"
         >
-          <TabsList class="w-full">
+          <TabsList class="grid h-auto w-full grid-cols-2">
             <TabsTrigger value="SSH_KEY" class="flex-1" :disabled="saveLoading">
               {{ $t('home.sshKey') }}
             </TabsTrigger>
             <TabsTrigger value="PASSWORD" class="flex-1" :disabled="saveLoading">
               {{ $t('home.password') }}
             </TabsTrigger>
+            <TabsTrigger value="KEY_PASSPHRASE" :disabled="saveLoading">
+              {{ $t('sshAuth.passphrase') }}
+            </TabsTrigger>
+            <TabsTrigger value="OTP_SEED" :disabled="saveLoading">
+              {{ $t('sshAuth.oneTimeCode') }}
+            </TabsTrigger>
           </TabsList>
-          <TabsContent value="SSH_KEY" class="grid gap-4">
-            <div class="grid gap-1.5">
-              <Label for="secret-pri-key">{{ $t('secret.priKey') }}</Label>
-              <textarea
-                id="secret-pri-key"
-                name="privateKey"
-                autocomplete="off"
-                spellcheck="false"
-                :disabled="saveLoading"
-                :aria-invalid="invalidField === 'priKey' || undefined"
-                :aria-describedby="invalidField === 'priKey' ? 'secret-error' : undefined"
-                class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
-                :placeholder="keepMaterial ? $t('vault.keepPrivateKey') : $t('secret.priKey')"
-              />
-            </div>
-            <div class="grid gap-1.5">
-              <Label for="secret-pub-key">{{ $t('secret.pubKey') }}</Label>
-              <textarea
-                id="secret-pub-key"
-                name="publicKey"
-                autocomplete="off"
-                spellcheck="false"
-                :disabled="saveLoading"
-                class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
-                :placeholder="$t('secret.pubKey')"
-              />
-            </div>
-          </TabsContent>
-          <TabsContent value="PASSWORD" class="grid gap-4">
-            <div class="grid gap-1.5">
-              <Label for="secret-username">{{ $t('secret.username') }}</Label>
-              <Input
-                id="secret-username"
-                v-model="formData.username"
-                :disabled="saveLoading"
-                :aria-invalid="invalidField === 'username' || undefined"
-                :aria-describedby="invalidField === 'username' ? 'secret-error' : undefined"
-                :placeholder="$t('secret.username')"
-              />
-            </div>
-            <div class="grid gap-1.5">
-              <Label for="secret-password">{{ $t('secret.password') }}</Label>
-              <input
-                id="secret-password"
-                name="password"
-                autocomplete="new-password"
-                class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
-                :disabled="saveLoading"
-                :aria-invalid="invalidField === 'password' || undefined"
-                :aria-describedby="invalidField === 'password' ? 'secret-error' : undefined"
-                type="password"
-                :placeholder="keepMaterial ? $t('vault.keepPassword') : $t('secret.password')"
-              />
-            </div>
+          <TabsContent :key="formData.type" :value="formData.type" class="grid gap-4">
+            <template v-if="formData.type === SecretType.SSH_KEY">
+              <div class="grid gap-1.5">
+                <Label for="secret-key-username">{{ $t('sshAuth.optionalUsername') }}</Label>
+                <Input
+                  id="secret-key-username"
+                  v-model="formData.username"
+                  :disabled="saveLoading"
+                />
+              </div>
+              <div class="grid gap-1.5">
+                <Label for="secret-pri-key">{{ $t('secret.priKey') }}</Label>
+                <textarea
+                  id="secret-pri-key"
+                  name="privateKey"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :disabled="saveLoading"
+                  :aria-invalid="invalidField === 'priKey' || undefined"
+                  :aria-describedby="invalidField === 'priKey' ? 'secret-error' : undefined"
+                  class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
+                  :placeholder="keepMaterial ? $t('vault.keepPrivateKey') : $t('secret.priKey')"
+                />
+              </div>
+              <div class="grid gap-1.5">
+                <Label for="secret-pub-key">{{ $t('secret.pubKey') }}</Label>
+                <textarea
+                  id="secret-pub-key"
+                  name="publicKey"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :disabled="saveLoading"
+                  class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
+                  :placeholder="$t('secret.pubKey')"
+                />
+              </div>
+              <div class="grid gap-1.5">
+                <Label for="secret-key-passphrase">{{ $t('sshAuth.optionalPassphrase') }}</Label>
+                <input
+                  id="secret-key-passphrase"
+                  name="keyPassphrase"
+                  type="password"
+                  autocomplete="new-password"
+                  class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  :disabled="saveLoading || clearPassphrase"
+                  :placeholder="hasPassphrase ? $t('sshAuth.keepPassphrase') : undefined"
+                />
+                <label v-if="hasPassphrase" class="flex items-center gap-2 text-sm">
+                  <input
+                    v-model="clearPassphrase"
+                    class="ui-field"
+                    type="checkbox"
+                    :disabled="saveLoading"
+                  />
+                  {{ $t('sshAuth.removePassphrase') }}
+                </label>
+              </div>
+            </template>
+            <template v-else-if="formData.type === SecretType.PASSWORD">
+              <div class="grid gap-1.5">
+                <Label for="secret-username">{{ $t('secret.username') }}</Label>
+                <Input
+                  id="secret-username"
+                  v-model="formData.username"
+                  :disabled="saveLoading"
+                  :aria-invalid="invalidField === 'username' || undefined"
+                  :aria-describedby="invalidField === 'username' ? 'secret-error' : undefined"
+                  :placeholder="$t('secret.username')"
+                />
+              </div>
+              <div class="grid gap-1.5">
+                <Label for="secret-password">{{ $t('secret.password') }}</Label>
+                <input
+                  id="secret-password"
+                  name="password"
+                  autocomplete="new-password"
+                  class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  :disabled="saveLoading"
+                  :aria-invalid="invalidField === 'password' || undefined"
+                  :aria-describedby="invalidField === 'password' ? 'secret-error' : undefined"
+                  type="password"
+                  :placeholder="keepMaterial ? $t('vault.keepPassword') : $t('secret.password')"
+                />
+              </div>
+            </template>
+            <template v-else-if="formData.type === SecretType.KEY_PASSPHRASE">
+              <div class="grid gap-1.5">
+                <Label for="secret-passphrase">{{ $t('sshAuth.passphrase') }}</Label>
+                <input
+                  id="secret-passphrase"
+                  name="passphrase"
+                  type="password"
+                  autocomplete="new-password"
+                  class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  :disabled="saveLoading"
+                  :aria-invalid="invalidField === 'passphrase' || undefined"
+                  :aria-describedby="invalidField === 'passphrase' ? 'secret-error' : undefined"
+                  :placeholder="keepMaterial ? $t('sshAuth.keepPassphrase') : undefined"
+                />
+              </div>
+            </template>
+            <label
+              v-if="formData.type === SecretType.PASSWORD"
+              class="flex items-center gap-2 text-sm"
+            >
+              <input v-model="saveOtp" class="ui-field" type="checkbox" :disabled="saveLoading" />
+              {{ $t('sshAuth.saveOtp') }}
+            </label>
+            <fieldset
+              v-if="showOtp"
+              class="m-0 grid min-w-0 gap-4 border-0 p-0"
+              :disabled="saveLoading"
+            >
+              <div class="grid gap-1.5">
+                <Label for="secret-otp-kind">{{ $t('sshAuth.otpType') }}</Label>
+                <Select v-model="otpKind" :disabled="saveLoading">
+                  <SelectTrigger id="secret-otp-kind"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="totp">{{ $t('sshAuth.totp') }}</SelectItem>
+                    <SelectItem value="hotp">{{ $t('sshAuth.hotp') }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div class="grid gap-1.5">
+                <Label for="secret-otp-seed">{{ $t('sshAuth.otpSeed') }}</Label>
+                <input
+                  id="secret-otp-seed"
+                  name="otpSeed"
+                  autocomplete="off"
+                  spellcheck="false"
+                  type="password"
+                  class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  :aria-invalid="invalidField === 'otpSeed' || undefined"
+                  :aria-describedby="invalidField === 'otpSeed' ? 'secret-error' : undefined"
+                  :placeholder="keepOtp ? $t('sshAuth.keepOtp') : undefined"
+                  @input="
+                    event => (replacingOtp = !!(event.target as HTMLInputElement).value.trim())
+                  "
+                />
+              </div>
+              <div v-if="otpKind === 'hotp' && (!keepOtp || replacingOtp)" class="grid gap-1.5">
+                <Label for="secret-otp-counter">{{ $t('sshAuth.otpCounter') }}</Label>
+                <Input
+                  id="secret-otp-counter"
+                  v-model="otpCounter"
+                  type="number"
+                  min="0"
+                  :max="Number.MAX_SAFE_INTEGER"
+                  required
+                />
+              </div>
+            </fieldset>
           </TabsContent>
         </Tabs>
         <p
@@ -102,7 +206,7 @@
           class="text-sm text-destructive-text"
           role="alert"
         >
-          {{ invalidField ? $t(requiredFields[invalidField].message) : error }}
+          {{ error || (invalidField && $t(requiredFields[invalidField].message)) }}
         </p>
         <p class="sr-only" role="status">{{ saveLoading ? $t('common.saving') : '' }}</p>
         <DialogFooter class="mt-2">
@@ -137,8 +241,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { SecretType, useSecretStore } from '@/store';
-import type { KeychainInput, Secret } from '@/store';
+import type { KeychainInput, OtpKind, Secret } from '@/store';
 import { saveKeychain } from '@/dataSource/secretDataSource';
 import { vaultErrorKey } from '@/common/vault';
 import { useLang } from '@/lang';
@@ -158,6 +269,8 @@ const requiredFields = {
   username: { id: 'secret-username', message: 'secret.formValidation.usernameRequired' },
   password: { id: 'secret-password', message: 'secret.formValidation.passwordRequired' },
   priKey: { id: 'secret-pri-key', message: 'secret.formValidation.priKeyRequired' },
+  passphrase: { id: 'secret-passphrase', message: 'sshAuth.passphraseRequired' },
+  otpSeed: { id: 'secret-otp-seed', message: 'sshAuth.otpSeedRequired' },
 } as const;
 type CredentialField = keyof typeof requiredFields;
 const invalidField = ref<CredentialField>();
@@ -171,15 +284,30 @@ const defaultFormData = (): Omit<KeychainInput, 'material'> => ({
 const form = ref<HTMLFormElement>();
 const originalType = ref<SecretType>();
 const formData = ref(defaultFormData());
+const originalOtp = ref<OtpKind>();
+const otpKind = ref<OtpKind>('totp');
+const otpCounter = ref<number | string>(0);
+const saveOtp = ref(false);
+const replacingOtp = ref(false);
+const storedPassphrase = ref(false);
+const clearPassphrase = ref(false);
+const showOtp = computed(
+  () =>
+    formData.value.type === SecretType.OTP_SEED ||
+    (formData.value.type === SecretType.PASSWORD && saveOtp.value),
+);
 const keepMaterial = computed(() => originalType.value === formData.value.type);
+const keepOtp = computed(() => keepMaterial.value && originalOtp.value === otpKind.value);
+const hasPassphrase = computed(() => keepMaterial.value && storedPassphrase.value);
 
 const clearValidation = (event: Event) => {
+  error.value = '';
   const field = invalidField.value;
   const input = event.target as HTMLInputElement;
   if (
     field &&
     input.id === requiredFields[field].id &&
-    (field === 'password' ? input.value : input.value.trim())
+    (field === 'password' || field === 'passphrase' ? input.value : input.value.trim())
   ) {
     invalidField.value = undefined;
   }
@@ -187,16 +315,27 @@ const clearValidation = (event: Event) => {
 
 watch(
   () => formData.value.type,
-  () => (invalidField.value = undefined),
+  () => {
+    invalidField.value = undefined;
+    error.value = '';
+    replacingOtp.value = false;
+  },
 );
 
-const open = (secret?: Secret) => {
+const open = (secret?: Secret, type = SecretType.PASSWORD) => {
   invalidField.value = undefined;
   error.value = '';
   originalType.value = secret?.type;
+  originalOtp.value = secret?.otpKind ?? undefined;
+  otpKind.value = originalOtp.value ?? 'totp';
+  saveOtp.value = !!originalOtp.value;
+  replacingOtp.value = false;
+  otpCounter.value = 0;
+  storedPassphrase.value = !!secret?.hasPassphrase;
+  clearPassphrase.value = false;
   formData.value = secret
     ? { id: secret.id, name: secret.name, type: secret.type, username: secret.username }
-    : defaultFormData();
+    : { ...defaultFormData(), type };
   modalTitle.value = secret ? t('home.editKeychain') : t('home.addKeychain');
   showModal.value = true;
 };
@@ -225,16 +364,24 @@ const submitSaveSecret = async () => {
   const password = String(fields.get('password') ?? '');
   const privateKey = String(fields.get('privateKey') ?? '');
   const publicKey = String(fields.get('publicKey') ?? '');
+  const passphrase = String(fields.get('passphrase') ?? '');
+  const keyPassphrase = String(fields.get('keyPassphrase') ?? '');
+  const otpSeed = String(fields.get('otpSeed') ?? '').trim();
   const isPassword = keychain.type === SecretType.PASSWORD;
+  const isKey = keychain.type === SecretType.SSH_KEY;
   const missing = !keychain.name
     ? 'name'
     : isPassword && !keychain.username.trim()
       ? 'username'
       : isPassword && !keepMaterial.value && !password
         ? 'password'
-        : !isPassword && (!keepMaterial.value || publicKey.trim()) && !privateKey.trim()
+        : isKey && (!keepMaterial.value || publicKey.trim()) && !privateKey.trim()
           ? 'priKey'
-          : undefined;
+          : keychain.type === SecretType.KEY_PASSPHRASE && !keepMaterial.value && !passphrase
+            ? 'passphrase'
+            : showOtp.value && !keepOtp.value && !otpSeed
+              ? 'otpSeed'
+              : undefined;
   invalidField.value = missing;
   if (missing) {
     await nextTick();
@@ -244,9 +391,20 @@ const submitSaveSecret = async () => {
 
   if (isPassword && password) {
     keychain.material = { kind: SecretType.PASSWORD, password };
-  } else if (!isPassword && privateKey.trim()) {
+  } else if (isKey && privateKey.trim()) {
     keychain.material = { kind: SecretType.SSH_KEY, privateKey, publicKey: publicKey || undefined };
+  } else if (keychain.type === SecretType.KEY_PASSPHRASE && passphrase) {
+    keychain.material = { kind: SecretType.KEY_PASSPHRASE, passphrase };
   }
+  if (isKey && keyPassphrase) keychain.passphrase = keyPassphrase;
+  if (isKey && clearPassphrase.value) keychain.clearPassphrase = true;
+  if (showOtp.value && otpSeed) {
+    keychain.otp = { kind: otpKind.value, seed: otpSeed };
+    if (otpKind.value === 'hotp') keychain.otp.counter = Number(otpCounter.value);
+  } else if (isPassword && keepMaterial.value && originalOtp.value && !saveOtp.value) {
+    keychain.clearOtp = true;
+  }
+  if (!isPassword && !isKey) keychain.username = '';
   saveLoading.value = true;
   try {
     secretStore.upsertSecret(await saveKeychain(keychain));
@@ -254,9 +412,18 @@ const submitSaveSecret = async () => {
     showModal.value = false;
     formData.value = defaultFormData();
   } catch (failure) {
-    error.value = t(vaultErrorKey(failure, 'home.saveFailed'));
+    if (String(failure) === 'SSH_OTP_INVALID') {
+      invalidField.value = 'otpSeed';
+      error.value = t('sshAuth.otpInvalid');
+    } else {
+      error.value = t(vaultErrorKey(failure, 'home.saveFailed'));
+    }
   } finally {
     saveLoading.value = false;
+    if (invalidField.value === 'otpSeed') {
+      await nextTick();
+      document.getElementById(requiredFields.otpSeed.id)?.focus();
+    }
   }
 };
 

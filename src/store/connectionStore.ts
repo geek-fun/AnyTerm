@@ -2,13 +2,26 @@ import { defineStore } from 'pinia';
 import { loadConnectionDataSource } from '../dataSource';
 import { ulid } from 'ulidx';
 
+export const sshAuthMethods = [
+  'password',
+  'savedKey',
+  'keyFile',
+  'agent',
+  'keyboardInteractive',
+] as const;
+export type SshAuthMethod = (typeof sshAuthMethods)[number];
+
 export type Connection = {
   id?: string;
   name: string;
   host: string;
   port: number;
   username: string;
-  secretId: string;
+  secretId: string | null;
+  authMethod?: SshAuthMethod;
+  identityFile?: string | null;
+  agentSocket?: string | null;
+  agentIdentity?: string | null;
 };
 
 const dataSource = loadConnectionDataSource();
