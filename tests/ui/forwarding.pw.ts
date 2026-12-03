@@ -66,6 +66,12 @@ test('saved rules restore into a terminal tab and a failed start can be retried'
   await start.focus();
   await page.keyboard.press('Space');
   await expect(dialog.getByText('Listening', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Remove rule' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(dialog.getByText('No forwarding rules saved.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Add rule' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(forwarding).toBeFocused();
 });
