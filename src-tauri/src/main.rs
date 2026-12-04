@@ -2,11 +2,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use base64::Engine;
-use russh::client::{self, DisconnectReason, Handle};
-use russh::keys::check_known_hosts_path;
-use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
+use data_studio_agent::net::{
+    auth::AuthProvider,
+    known_hosts::KnownHosts,
+    route::{plan_route, Endpoint, FeatureSet, HostPort, ProxyHop, Route},
+    russh,
+    ssh::{SshChain, SshHandler as ForwardingHandler},
+    NetError,
+};
+use russh::client::{self, Handle};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -18,8 +25,7 @@ mod account;
 mod agent;
 mod agent_provider;
 mod device_identity;
-#[cfg(test)]
-mod forwarding_tests;
+mod entitlement;
 mod hosts;
 mod mcp_bridge;
 mod mcp_stdio;
@@ -28,7 +34,6 @@ mod otp;
 mod port_forwarding;
 mod screen_lock;
 mod secrets;
-mod ssh;
 mod ssh_auth;
 mod storage;
 mod terminal_context;
@@ -38,21 +43,6 @@ use tokio::sync::Mutex as AsyncMutex;
 
 /// Deadline for SSH transport, and separately for PTY and shell setup.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Probe an idle connection at this interval and drop it after `KEEPALIVE_MAX` missed probes.
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
-const KEEPALIVE_MAX: usize = 3;
-
-/// Everything needed to route SSH stream events for one tab.
-struct ForwardingHandler {
-    host: String,
-    port: u16,
-    known_hosts: PathBuf,
-
-    host_key_rejected: Arc<AtomicBool>,
-    close: Option<ShellClose>,
-    routes: ssh::forwarding::RemoteRoutes,
-}
-
 #[derive(Clone)]
 struct ShellClose {
     app: AppHandle,
@@ -86,76 +76,7 @@ impl CloseSignal {
     }
 }
 
-impl client::Handler for ForwardingHandler {
-    type Error = russh::Error;
-
-    // TOFU host key verification: learn on first connect, block on change.
-    // Host certificates are handled uniformly via `.public_key()` (russh wraps
-    // the certificate's key), so the same pinning applies to both.
-    async fn check_server_key(
-        &mut self,
-        server_public_key: &russh::keys::PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        static KNOWN_HOSTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = KNOWN_HOSTS_LOCK.lock().unwrap();
-        let server_public_key = &server_public_key.public_key();
-        let known = match check_known_hosts_path(
-            &self.host,
-            self.port,
-            server_public_key,
-            &self.known_hosts,
-        ) {
-            Ok(matching) => matching,
-            // an entry exists for this host but with a different key
-            Err(russh::keys::Error::KeyChanged { .. }) => false,
-            Err(_) => return Err(russh::Error::CouldNotReadKey),
-        };
-        if known {
-            return Ok(true);
-        }
-        if known_host_keys_path(&self.host, self.port, &self.known_hosts)?.is_empty() {
-            learn_known_hosts_path(&self.host, self.port, server_public_key, &self.known_hosts)?;
-            return Ok(true);
-        }
-        self.host_key_rejected.store(true, Ordering::SeqCst);
-        Ok(false)
-    }
-
-    async fn server_channel_open_forwarded_tcpip(
-        &mut self,
-        channel: russh::Channel<client::Msg>,
-        address: &str,
-        port: u32,
-        _originator_address: &str,
-        _originator_port: u32,
-        reply: client::ChannelOpenHandle,
-        _session: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        if self.routes.dispatch(address, port, channel) {
-            reply.accept().await;
-        }
-        Ok(())
-    }
-
-    // The connection itself ended: network drop, keepalive timeout, a disconnect from either
-    // side. russh reports this here, not as a channel close.
-    async fn disconnected(
-        &mut self,
-        reason: DisconnectReason<Self::Error>,
-    ) -> Result<(), Self::Error> {
-        if let Some(close) = &self.close {
-            close.notify();
-        }
-        match reason {
-            // an error has to be returned again for the session's join handle to see it too
-            DisconnectReason::ReceivedDisconnect(_) => Ok(()),
-            DisconnectReason::Error(e) => Err(e),
-        }
-    }
-}
-
 struct SshSession {
-    forwarding: Arc<port_forwarding::SessionTunnels>,
     connection_id: String,
     host_identity: hosts::HostIdentity,
     output: terminal_context::Output,
@@ -229,63 +150,34 @@ async fn expect_reply(
 }
 
 #[cfg(test)]
+fn endpoint(host: &str, port: u16, username: String, method: &str) -> Endpoint {
+    Endpoint {
+        address: HostPort::new(host, port),
+        username,
+        auth_method: method.to_owned(),
+        auth_scope: Default::default(),
+        timeout: CONNECT_TIMEOUT,
+        keepalive: Duration::from_secs(30),
+        verify_host_key: true,
+    }
+}
+
+#[cfg(test)]
 async fn connect_transport(
     known_hosts: PathBuf,
     host: &str,
     port: u16,
     close: Option<ShellClose>,
 ) -> Result<Handle<ForwardingHandler>, String> {
-    connect_hop(known_hosts, host, port, close, Default::default(), None).await
-}
-
-async fn connect_hop(
-    known_hosts: PathBuf,
-    host: &str,
-    port: u16,
-    close: Option<ShellClose>,
-    routes: ssh::forwarding::RemoteRoutes,
-    via: Option<&Handle<ForwardingHandler>>,
-) -> Result<Handle<ForwardingHandler>, String> {
-    let config = Arc::new(client::Config {
-        keepalive_interval: Some(KEEPALIVE_INTERVAL),
-        keepalive_max: KEEPALIVE_MAX,
-        nodelay: true,
-        ..Default::default()
-    });
-    let key_rejected = Arc::new(AtomicBool::new(false));
-    let handler = ForwardingHandler {
-        host: host.to_owned(),
-        port,
-        known_hosts: known_hosts.clone(),
-        host_key_rejected: key_rejected.clone(),
-        close,
-        routes,
-    };
-    let target = format!("{host}:{port}");
-    let connect = async {
-        if let Some(previous) = via {
-            let channel = ssh::forwarding::direct_channel(
-                previous,
-                host,
-                port,
-                ssh::forwarding::local_origin(),
-            )
-            .await?;
-            client::connect_stream(config, channel.into_stream(), handler).await
-        } else {
-            client::connect(config, (host, port), handler).await
-        }
-    };
-    tokio::time::timeout(CONNECT_TIMEOUT, connect)
-        .await
-        .map_err(|_| format!("SSH_CONNECT_TIMEOUT: {target}"))?
-        .map_err(|error| {
-            if key_rejected.load(Ordering::SeqCst) {
-                format!("HOST_KEY_CHANGED: {target} ({})", known_hosts.display())
-            } else {
-                format!("SSH_CONNECT_FAILED: {target}: {error}")
-            }
-        })
+    data_studio_agent::net::ssh::connect_hop(
+        &endpoint(host, port, String::new(), ""),
+        &data_studio_agent::net::dial::Direct,
+        Arc::new(KnownHosts::new(known_hosts)),
+        Default::default(),
+        close.map(|close| Arc::new(move || close.notify()) as _),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -300,94 +192,113 @@ async fn connect_authenticated(
     Ok(handle)
 }
 
+struct HostAuth {
+    app: AppHandle,
+    hops: Vec<hosts::HostCredentials>,
+    on_auth: Channel<ssh_auth::Challenge>,
+}
+
+#[async_trait::async_trait]
+impl AuthProvider for HostAuth {
+    async fn authenticate(
+        &self,
+        index: usize,
+        _: &Endpoint,
+        handle: &mut Handle<ForwardingHandler>,
+    ) -> Result<(), NetError> {
+        let (identity, credentials) = &self.hops[index];
+        ssh_auth::authenticate(
+            self.app.clone(),
+            handle,
+            identity.target(),
+            &identity.label(),
+            credentials.clone(),
+            self.on_auth.clone(),
+        )
+        .await
+        .map_err(NetError::Authentication)
+    }
+}
+
 struct ConnectedHost {
     identity: hosts::HostIdentity,
     username: String,
-    handle: Handle<ForwardingHandler>,
-    jumps: Vec<Handle<ForwardingHandler>>,
-}
-
-async fn disconnect_path(handle: &Handle<ForwardingHandler>, jumps: &[Handle<ForwardingHandler>]) {
-    for connection in std::iter::once(handle).chain(jumps.iter().rev()) {
-        let _ = connection
-            .disconnect(russh::Disconnect::ByApplication, "", "en")
-            .await;
-    }
+    chain: Arc<SshChain>,
 }
 
 async fn connect_host(
     app: AppHandle,
     hops: Vec<hosts::HostCredentials>,
+    allowed: FeatureSet,
     close: Option<ShellClose>,
-    routes: ssh::forwarding::RemoteRoutes,
     on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<ConnectedHost, String> {
-    if hops.len() > 1 {
-        account::require(&app).await?;
-    }
-    let mut jumps = Vec::new();
-    let mut hops = hops.into_iter().peekable();
+    let (target, credentials) = hops.last().ok_or("SSH_HOST_NOT_FOUND")?;
+    let username = credentials.username.clone();
     let known_hosts = storage::known_hosts_path(&app)?;
-    let connection = async {
-        while let Some((identity, credentials)) = hops.next() {
-            let final_hop = hops.peek().is_none();
-            let target = identity.target();
-            let mut handle = connect_hop(
-                known_hosts.clone(),
-                &target.host,
-                target.port,
-                if final_hop { close.clone() } else { None },
-                if final_hop {
-                    routes.clone()
-                } else {
-                    Default::default()
-                },
-                jumps.last(),
-            )
-            .await?;
-            let username = credentials.username.clone();
-            let label = identity.label();
-            let auth = ssh_auth::authenticate(
-                app.clone(),
-                &mut handle,
-                target,
-                &label,
-                credentials,
-                on_auth.clone(),
-            )
-            .await;
-            if let Err(error) = auth {
-                let _ = handle
-                    .disconnect(russh::Disconnect::ByApplication, "", "en")
-                    .await;
-                return Err(if final_hop {
-                    error
-                } else {
-                    format!("SSH_JUMP_AUTH_FAILED: {label} | {error}")
-                });
-            }
-            if final_hop {
-                return Ok((identity, username, handle));
-            }
-            jumps.push(handle);
-        }
-        Err("SSH_HOST_NOT_FOUND".into())
-    }
-    .await;
-    match connection {
-        Ok((identity, username, handle)) => Ok(ConnectedHost {
-            identity,
-            username,
-            handle,
-            jumps,
-        }),
-        Err(error) => {
-            if let Some((last, previous)) = jumps.split_last() {
-                disconnect_path(last, previous).await;
-            }
-            Err(error)
-        }
-    }
+    let proxy = target.target().use_system_proxy.then_some(ProxyHop::System);
+    let to_endpoint = |(identity, credentials): &hosts::HostCredentials| {
+        let target = identity.target();
+        endpoint(
+            &target.host,
+            target.port,
+            credentials.username.clone(),
+            target.auth_method.name(),
+        )
+    };
+    let jump_route = Route {
+        proxy,
+        hops: hops[..hops.len() - 1].iter().map(to_endpoint).collect(),
+    };
+    let plan = plan_route(jump_route, allowed);
+    let mut route = plan.active;
+    route
+        .hops
+        .push(to_endpoint(hops.last().expect("target endpoint")));
+    let mut auth = HostAuth { app, hops, on_auth };
+    let chain = SshChain::connect(
+        &route,
+        Arc::new(KnownHosts::new(known_hosts)),
+        &auth,
+        close.map(|close| Arc::new(move || close.notify()) as _),
+    )
+    .await
+    .map_err(|error| match error {
+        NetError::Hop { source, .. } if route.hops.len() == 1 => source.to_string(),
+        error => error.to_string(),
+    })?;
+    let (identity, _) = auth.hops.pop().expect("target endpoint");
+    Ok(ConnectedHost {
+        identity,
+        username,
+        chain: Arc::new(chain),
+    })
+}
+
+#[tauri::command]
+async fn ssh_host_fingerprint(
+    app: AppHandle,
+    host: String,
+    port: u16,
+) -> Result<Option<String>, String> {
+    KnownHosts::new(storage::known_hosts_path(&app)?)
+        .fingerprint(&HostPort::new(host, port))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn unpin_ssh_host(app: AppHandle, host: String, port: u16) -> Result<(), String> {
+    KnownHosts::new(storage::known_hosts_path(&app)?)
+        .unpin(&HostPort::new(host, port))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_ssh_config_hosts(
+) -> Result<Vec<data_studio_agent::net::ssh_config::SshConfigHostEntry>, String> {
+    tokio::task::spawn_blocking(data_studio_agent::net::ssh_config::read_ssh_config)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -397,9 +308,11 @@ async fn ssh_test_connection(
     connection_id: Option<String>,
     on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<(), String> {
-    let hops = hosts::authentication(&app, connection_id, args.normalized()).await?;
-    let connection = connect_host(app, hops, None, Default::default(), on_auth).await?;
-    disconnect_path(&connection.handle, &connection.jumps).await;
+    let allowed = entitlement::gate(&app).await;
+    let hops =
+        hosts::authentication(&app, connection_id, args.normalized(), allowed.ssh_jumps).await?;
+    let connection = connect_host(app, hops, allowed, None, on_auth).await?;
+    connection.chain.disconnect().await;
     Ok(())
 }
 
@@ -410,6 +323,7 @@ async fn ssh_connect(
     args: ConnectArgs,
     on_event: Channel<String>,
     on_auth: Channel<ssh_auth::Challenge>,
+    on_route: Channel<bool>,
 ) -> Result<String, String> {
     let ConnectArgs {
         session_id,
@@ -417,26 +331,25 @@ async fn ssh_connect(
         cols,
         rows,
     } = args;
-    let hops = hosts::saved_session(&app, connection_id.clone()).await?;
+    let allowed = entitlement::gate(&app).await;
+    let hops = hosts::saved_session(&app, connection_id.clone(), allowed.ssh_jumps).await?;
+    if let Some((identity, _)) = hops.last() {
+        let target = identity.target();
+        let route_skipped = (!allowed.ssh_jumps && !target.route_hops.is_empty())
+            || (!allowed.proxy && target.use_system_proxy);
+        let _ = on_route.send(route_skipped);
+    }
     let close = ShellClose {
         app: app.clone(),
         session_id: session_id.clone(),
         signal: CloseSignal::default(),
     };
-    let forwarding = Arc::new(port_forwarding::SessionTunnels::default());
     let ConnectedHost {
         identity: host_identity,
         username,
-        handle,
-        jumps,
-    } = connect_host(
-        app.clone(),
-        hops,
-        Some(close.clone()),
-        forwarding.routes.clone(),
-        on_auth,
-    )
-    .await?;
+        chain,
+    } = connect_host(app.clone(), hops, allowed, Some(close.clone()), on_auth).await?;
+    let handle = chain.session();
     let target = host_identity.label();
     let output = terminal_context::Output::default();
     let setup = async {
@@ -464,32 +377,34 @@ async fn ssh_connect(
     let (mut read, write) = match setup {
         Ok(channels) => channels,
         Err(error) => {
-            disconnect_path(&handle, &jumps).await;
+            chain.disconnect().await;
             return Err(error);
         }
     };
 
-    let handle = Arc::new(handle);
     storage::record_connection(app.clone(), connection_id.clone());
-    sessions.0.lock().await.insert(
-        session_id.clone(),
-        SshSession {
-            forwarding: forwarding.clone(),
-            connection_id: connection_id.clone(),
-            host_identity,
-            output: output.clone(),
-            handle: handle.clone(),
-            write: Arc::new(write),
-        },
-    );
+    {
+        let state = app.state::<port_forwarding::RuleChanges>();
+        let mut forwards = state.0.lock().await;
+        let mut sessions = sessions.0.lock().await;
+        if sessions.contains_key(&session_id) {
+            chain.disconnect().await;
+            return Err("SSH_SESSION_ALREADY_CONNECTED".into());
+        }
+        sessions.insert(
+            session_id.clone(),
+            SshSession {
+                connection_id: connection_id.clone(),
+                host_identity,
+                output: output.clone(),
+                handle: handle.clone(),
+                write: Arc::new(write),
+            },
+        );
+        port_forwarding::register(&mut forwards, &connection_id, session_id.clone(), chain);
+    }
     close.signal.set_live();
-    port_forwarding::restore(
-        app,
-        connection_id,
-        session_id,
-        handle.clone(),
-        forwarding.clone(),
-    );
+    port_forwarding::restore(app.clone(), connection_id, session_id.clone());
     // Read the PTY channel only. Exec-channel output belongs to its own consumer.
     tauri::async_runtime::spawn(async move {
         while let Some(message) = read.wait().await {
@@ -501,9 +416,8 @@ async fn ssh_connect(
                 _ => {}
             }
         }
-        forwarding.shutdown();
+        port_forwarding::detach(&app, &session_id, Some(&handle)).await;
         close.notify();
-        disconnect_path(&handle, &jumps).await;
     });
     Ok(username)
 }
@@ -555,20 +469,12 @@ async fn ssh_resize(
 #[tauri::command]
 async fn ssh_disconnect(
     app: AppHandle,
-    sessions: State<'_, SshSessions>,
     runtime: State<'_, agent::Runtime>,
     session_id: String,
 ) -> Result<(), String> {
-    let session = sessions.0.lock().await.remove(&session_id);
     runtime.cancel(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
-    if let Some(session) = session {
-        session.forwarding.shutdown();
-        let _ = session
-            .handle
-            .disconnect(russh::Disconnect::ByApplication, "", "en")
-            .await;
-    }
+    port_forwarding::detach(&app, &session_id, None).await;
     Ok(())
 }
 
@@ -629,6 +535,10 @@ fn main() {
             storage::vault_change_mode,
             storage::vault_retry_keychain_cleanup,
             storage::list_hosts,
+            ssh_host_fingerprint,
+            unpin_ssh_host,
+            list_ssh_config_hosts,
+            entitlement::ssh_route_allowed,
             storage::save_host,
             storage::remove_host,
             storage::list_keychains,

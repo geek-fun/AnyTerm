@@ -10,15 +10,17 @@ test('saved rules restore into a terminal tab and a failed start can be retried'
   await menu.click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
-  await editor.getByLabel('Jump host').click();
+  await editor.getByRole('tab', { name: 'Route' }).click();
+  await editor.getByRole('combobox', { name: 'Jump hosts' }).click();
   await page.getByRole('option', { name: 'Fixture jump' }).click();
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
   await editor.getByRole('button', { name: 'Test SSH' }).click();
   await expect(editor.getByText('Connection test succeeded.')).toBeVisible();
   expect(
     await page.evaluate(
       () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'ssh_test_connection')?.[1],
     ),
-  ).toMatchObject({ args: { jumpHostId: 'jump-1' }, connectionId: 'host-1' });
+  ).toMatchObject({ args: { routeHops: ['jump-1'] }, connectionId: 'host-1' });
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(menu).toBeFocused();
 
@@ -89,7 +91,9 @@ test('compact Chinese editor asks for explicit non-loopback consent', async ({ p
   const dialog = page.getByRole('dialog', { name: '端口转发' });
   await dialog.getByRole('button', { name: '添加规则' }).click();
   await dialog.getByRole('combobox', { name: '类型' }).click();
-  await page.getByRole('option', { name: 'SOCKS5 (-D)' }).click();
+  await page.getByRole('option', { name: '动态', exact: true }).click();
+  await dialog.getByRole('combobox', { name: '动态代理协议' }).click();
+  await page.getByRole('option', { name: 'SOCKS5', exact: true }).click();
   await dialog.getByLabel('监听地址').fill('0.0.0.0');
   const consent = dialog.getByRole('checkbox', { name: /非回环监听地址/ });
   await expect(consent).not.toBeChecked();
@@ -104,13 +108,19 @@ test('compact Chinese editor asks for explicit non-loopback consent', async ({ p
     await page.evaluate(
       () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_forwarding_rule')?.[1],
     ),
-  ).toMatchObject({ rule: { kind: 'socks5', allowNonLoopback: true, destinationPort: null } });
+  ).toMatchObject({
+    rule: { kind: 'dynamic', protocol: 'socks5', allowNonLoopback: true, destinationPort: null },
+  });
 });
 
-test('Community keeps direct SSH and saved rules available while starts require Ultimate', async ({
+test('a restricted policy keeps saved rules and warns before a direct connection', async ({
   page,
 }) => {
-  await page.addInitScript(installDesktopFixture, { ultimate: false, jumpHost: true });
+  await page.addInitScript(installDesktopFixture, {
+    ultimate: false,
+    routeAllowed: false,
+    jumpHost: true,
+  });
   await page.goto('/');
 
   const connect = page.getByRole('button', { name: 'Connect to Example host' });
@@ -135,12 +145,78 @@ test('Community keeps direct SSH and saved rules available while starts require 
   await page.getByRole('button', { name: 'Actions for host Example host' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
-  await editor.getByLabel('Jump host').click();
+  await editor.getByRole('tab', { name: 'Route' }).click();
+  await editor.getByRole('combobox', { name: 'Jump hosts' }).click();
   await page.getByRole('option', { name: 'Fixture jump' }).click();
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
   await editor.getByRole('button', { name: 'Test SSH' }).click();
-  await expect(editor.getByRole('alert')).toContainText(/sign in/i);
+  await expect(editor.getByText(/saved route is skipped/)).toBeVisible();
+  await expect(editor.getByText('Connection test succeeded.')).toBeVisible();
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await connect.click();
-  await expect(page.getByRole('alert')).toContainText(/sign in/i);
-  await expect(page.getByRole('button', { name: 'Reconnect' })).toBeVisible();
+  await expect(page.getByText(/saved route is skipped/)).toBeVisible();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+});
+
+test('an ordered route can be reordered by keyboard and a saved fingerprint can be cleared', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { jumpHost: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await expect(editor.getByText('SHA256:fixture-host-key')).toBeVisible();
+  await editor.getByRole('button', { name: 'Clear fingerprint' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Clear fingerprint' }).click();
+  await expect(editor.getByText(/saved on first connection/)).toBeVisible();
+  await editor.getByRole('tab', { name: 'Route' }).click();
+  for (const label of ['Fixture jump', 'Second jump']) {
+    await editor.getByRole('combobox', { name: 'Jump hosts' }).click();
+    await page.getByRole('option', { name: label }).click();
+    await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  }
+  await editor.getByRole('button', { name: 'Move Second jump up' }).press('Space');
+  await expect(editor.getByText(/Second jump.*→.*Fixture jump.*→.*Example host/)).toBeVisible();
+  await editor.getByRole('checkbox', { name: 'System HTTP proxy' }).check();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host')?.[1],
+    ),
+  ).toMatchObject({ host: { routeHops: ['jump-2', 'jump-1'], useSystemProxy: true } });
+});
+
+test('a second terminal shows the same listener and takes ownership when the first closes', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { ultimate: false });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await editor.getByRole('tab', { name: 'Port forwarding' }).click();
+  await editor.getByRole('button', { name: 'Add rule' }).click();
+  await editor.getByLabel('Target host').fill('127.0.0.1');
+  await editor.locator('#forwarding-target-port').fill('5432');
+  await editor.locator('form button[type=submit]').click();
+  await expect(editor.getByText('Stopped', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'New terminal session' }).click();
+  await page.getByRole('menuitem', { name: 'Example host' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  const forwarding = page.getByRole('button', { name: 'Port forwarding' });
+  await forwarding.click();
+  const dialog = page.getByRole('dialog', { name: 'Port forwarding' });
+  await expect(dialog.getByText('Running in tab 1')).toBeVisible();
+  await expect(dialog.getByText('127.0.0.1:43123')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Close Example host' }).first().click();
+  await forwarding.click();
+  await expect(dialog.getByText('Running in this tab')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
 });

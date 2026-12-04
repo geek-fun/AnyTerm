@@ -125,6 +125,9 @@
           </div>
         </template>
 
+        <p v-if="activeSession?.routeSkipped" class="page-notice" role="status">
+          {{ $t('sshRoute.skipped') }}
+        </p>
         <p v-if="activeSession?.error" class="page-notice" role="alert">
           {{ activeSession.error }}
         </p>

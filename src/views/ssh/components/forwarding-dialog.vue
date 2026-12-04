@@ -1,10 +1,11 @@
 <template>
-  <Dialog :open="show" @update:open="setOpen">
-    <DialogContent
-      class="forwarding-dialog max-w-3xl overflow-y-auto"
+  <component :is="inlineConnection ? 'section' : Dialog" :open="show" @update:open="setOpen">
+    <component
+      :is="inlineConnection ? 'div' : DialogContent"
+      :class="inlineConnection ? 'grid gap-3' : 'forwarding-dialog max-w-3xl overflow-y-auto'"
       @close-auto-focus="restoreFocus"
     >
-      <DialogHeader>
+      <DialogHeader v-if="!inlineConnection">
         <DialogTitle>{{ $t('forwarding.title') }}</DialogTitle>
         <DialogDescription>{{ host?.name }} · {{ host?.host }}</DialogDescription>
       </DialogHeader>
@@ -24,10 +25,7 @@
         </Button>
       </div>
 
-      <div
-        v-if="accountStatus?.ultimate === false"
-        class="flex flex-wrap items-center gap-2 text-sm"
-      >
+      <div v-if="!forwardingAllowed" class="flex flex-wrap items-center gap-2 text-sm">
         <p>{{ $t('forwarding.ultimateRequired') }}</p>
         <Button as-child variant="outline" size="sm">
           <RouterLink
@@ -66,6 +64,9 @@
               <tr class="border-t border-border align-top">
                 <td>
                   {{ $t(`forwarding.kindNames.${row.kind}`) }}
+                  <span v-if="row.protocol" class="block text-xs text-muted-foreground">
+                    {{ $t(`sshRoute.protocols.${row.protocol}`) }}
+                  </span>
                   <span v-if="row.autoStart" class="block text-xs text-muted-foreground">
                     {{ $t('forwarding.autoStartShort') }}
                   </span>
@@ -103,6 +104,22 @@
                   >
                     {{ $t('forwarding.bytes', { count: numbers.format(row.status.bytes) }) }}
                   </span>
+                  <span
+                    v-if="row.status.ownerSessionId"
+                    class="block text-xs text-muted-foreground"
+                  >
+                    {{
+                      $t(
+                        row.status.ownerSessionId === sessionId
+                          ? 'sshRoute.inThisTab'
+                          : 'sshRoute.inTab',
+                        { tab: ownerLabel(row.status.ownerSessionId) },
+                      )
+                    }}
+                  </span>
+                  <span v-else-if="row.autoStart && !forwardingAllowed" class="block text-xs">
+                    {{ $t('sshRoute.ultimate') }}
+                  </span>
                 </td>
                 <td class="text-right whitespace-nowrap">
                   <Button
@@ -110,16 +127,13 @@
                     variant="outline"
                     class="forwarding-toggle"
                     :disabled="
-                      !connected ||
-                      busy ||
-                      !!draft ||
-                      (!isRunning(row) && accountStatus?.ultimate === false)
+                      !connected || busy || !!draft || (!isRunning(row) && !forwardingAllowed)
                     "
                     :pending="action?.id === row.id"
                     :pending-label="
                       $t(action?.running ? 'forwarding.starting' : 'forwarding.stopping')
                     "
-                    @click="setRunning(row)"
+                    @click="setRunning(row, false)"
                   >
                     {{ $t(row.status.listeningPort ? 'forwarding.stop' : 'forwarding.start') }}
                   </Button>
@@ -150,6 +164,29 @@
               >
                 <td colspan="5" class="text-xs text-destructive-text" role="status">
                   {{ rowErrors[row.id] || errorText(row.status.error) }}
+                </td>
+              </tr>
+              <tr v-if="row.status.ownerSessionId && row.status.ownerSessionId !== sessionId">
+                <td colspan="5">
+                  <div class="flex flex-wrap gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      :disabled="busy || !!draft"
+                      @click="switchTo(row.status.ownerSessionId)"
+                    >
+                      {{ $t('sshRoute.switchTab') }}
+                    </Button>
+                    <Button
+                      v-if="connected && forwardingAllowed"
+                      size="sm"
+                      variant="ghost"
+                      :disabled="busy || !!draft"
+                      @click="setRunning(row, true)"
+                    >
+                      {{ $t('sshRoute.transfer') }}
+                    </Button>
+                  </div>
                 </td>
               </tr>
             </template>
@@ -200,6 +237,17 @@
           </div>
         </div>
         <p class="text-xs text-muted-foreground">{{ $t('forwarding.portHint') }}</p>
+        <div v-if="draft.kind === 'dynamic'" class="grid gap-1.5">
+          <Label for="forwarding-protocol">{{ $t('sshRoute.protocol') }}</Label>
+          <Select v-model="draft.protocol" :disabled="busy">
+            <SelectTrigger id="forwarding-protocol"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="protocol in protocols" :key="protocol" :value="protocol">{{
+                $t(`sshRoute.protocols.${protocol}`)
+              }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <div v-if="fixedTarget" class="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
           <div class="grid gap-1.5">
             <Label for="forwarding-target">{{ $t('forwarding.target') }}</Label>
@@ -226,7 +274,7 @@
             />
           </div>
         </div>
-        <p v-if="draft.kind === 'remote'" class="text-xs text-muted-foreground">
+        <p v-if="draft.kind === 'remote' && offLoopback" class="text-xs text-muted-foreground">
           {{ $t('forwarding.remoteHint') }}
         </p>
         <label v-if="offLoopback" class="flex items-start gap-2 text-sm">
@@ -258,7 +306,7 @@
           </Button>
         </DialogFooter>
       </form>
-    </DialogContent>
+    </component>
     <DestructiveConfirmDialog
       :open="!!removing"
       :title="$t('forwarding.remove')"
@@ -271,7 +319,7 @@
     >
       <p v-if="deleteError" role="alert" class="text-sm text-destructive-text">{{ deleteError }}</p>
     </DestructiveConfirmDialog>
-  </Dialog>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -279,7 +327,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { Pencil, Trash2 } from 'lucide-vue-next';
 import { ulid } from 'ulidx';
 import { Button } from '@/components/ui/button';
-import { accountErrorKey, accountStatus, refreshAccount } from '@/common/account';
+import { accountErrorKey } from '@/common/account';
+import { useRouter } from 'vue-router';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import {
   Dialog,
@@ -301,10 +350,12 @@ import {
 import { useLang } from '@/lang';
 import { type Connection, useSessionStore } from '@/store';
 
-const kinds = ['local', 'remote', 'socks5', 'httpConnect'] as const;
+const kinds = ['local', 'remote', 'dynamic'] as const;
+const protocols = ['both', 'socks5', 'httpConnect'] as const;
 type Rule = {
   id: string;
   kind: (typeof kinds)[number];
+  protocol?: (typeof protocols)[number];
   bindAddress: string;
   bindPort: number;
   destinationAddress: string | null;
@@ -312,10 +363,29 @@ type Rule = {
   autoStart: boolean;
   allowNonLoopback: boolean;
 };
-type Row = Rule & { status: { listeningPort: number | null; bytes: number; error: string | null } };
+type Row = Rule & {
+  status: {
+    listeningPort: number | null;
+    ownerSessionId?: string;
+    bytes: number;
+    error: string | null;
+  };
+};
 
 const { t, locale } = useLang();
 const sessions = useSessionStore();
+const router = useRouter();
+const { inlineConnection = undefined } = defineProps<{ inlineConnection?: Connection }>();
+const forwardingAllowed = ref(true);
+const ownerLabel = (id: string) => {
+  const index = sessions.sessions.findIndex(session => session.id === id);
+  return index < 0 ? id : String(index + 1);
+};
+const switchTo = (id: string) => {
+  sessions.activeId = id;
+  setOpen(false);
+  void router.push({ name: 'Terminal' });
+};
 const show = ref(false);
 const host = shallowRef<Connection>();
 const sessionId = ref<string>();
@@ -363,6 +433,7 @@ const knownErrors = new Set([
   'FORWARD_REMOTE_CANCEL_FAILED',
   'FORWARD_RULE_RUNNING',
   'FORWARD_RULE_NOT_FOUND',
+  'FORWARD_RULE_RUNNING_ELSEWHERE',
   'SSH_SESSION_NOT_FOUND',
 ]);
 const errorText = (error: unknown) => {
@@ -376,7 +447,7 @@ const errorText = (error: unknown) => {
 
 const isRunning = (row: Row) => !!row.status.listeningPort;
 const hideAccountError = (error: string) =>
-  accountStatus.value?.ultimate === false &&
+  !forwardingAllowed.value &&
   ['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_ULTIMATE_REQUIRED'].includes(error);
 const refresh = async (force = false) => {
   if ((!force && reading) || !host.value?.id) return;
@@ -415,7 +486,7 @@ const restoreRemovalFocus = (event: Event) => {
 watch(show, (open, _, cleanup) => {
   if (!open) return;
   const timer = window.setInterval(() => {
-    if (sessionId.value && !busy.value) void refresh();
+    if (!busy.value) void refresh();
   }, 1000);
   cleanup(() => window.clearInterval(timer));
 });
@@ -442,16 +513,32 @@ const open = (connection: Connection, buttonId: string, tab?: string) => {
   loading.value = true;
   show.value = true;
   void refresh();
-  void refreshAccount().catch(() => {});
+  void invoke<boolean>('ssh_route_allowed')
+    .then(result => (forwardingAllowed.value = result !== false))
+    .catch(() => {});
 };
+
+watch(
+  () => inlineConnection,
+  connection => {
+    if (connection) {
+      const tab = sessions.sessions.find(
+        session => session.connection.id === connection.id && session.status === 'connected',
+      );
+      open(connection, '', tab?.id);
+    }
+  },
+  { immediate: true },
+);
 
 const edit = async (row?: Row) => {
   editorOpener = row ? `forwarding-edit-${row.id}` : 'forwarding-add';
   draft.value = row
-    ? { ...row }
+    ? { ...row, protocol: row.protocol ?? 'both' }
     : {
         id: ulid(),
         kind: 'local',
+        protocol: 'both',
         bindAddress: '127.0.0.1',
         bindPort: 0,
         destinationAddress: '',
@@ -476,6 +563,7 @@ const save = async () => {
   try {
     const rule: Rule = {
       ...draft.value,
+      protocol: fixedTarget.value ? undefined : (draft.value.protocol ?? 'both'),
       bindPort: Number(draft.value.bindPort),
       destinationPort: fixedTarget.value ? Number(draft.value.destinationPort) : null,
       allowNonLoopback: offLoopback.value && draft.value.allowNonLoopback,
@@ -512,15 +600,16 @@ const remove = async () => {
   }
 };
 
-const setRunning = async (row: Row) => {
+const setRunning = async (row: Row, transfer = false) => {
   if (busy.value || !connected.value) return;
-  action.value = { id: row.id, running: !isRunning(row) };
+  action.value = { id: row.id, running: transfer || !isRunning(row) };
   delete rowErrors.value[row.id];
   try {
     await invoke('set_forwarding_running', {
       sessionId: sessionId.value,
       ruleId: row.id,
       running: action.value.running,
+      transfer,
     });
   } catch (failure) {
     rowErrors.value[row.id] = errorText(failure);
