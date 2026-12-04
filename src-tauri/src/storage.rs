@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 2;
+const DB_VERSION: u32 = 4;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -37,6 +37,14 @@ CREATE TABLE hosts (
     group_id TEXT REFERENCES host_groups(id) ON DELETE SET NULL
 );
 CREATE INDEX hosts_keychain ON hosts(secret_id);
+CREATE TABLE route_hops (
+    owner_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    hop_kind TEXT NOT NULL CHECK (hop_kind IN ('ssh_host', 'proxy_system', 'proxy_profile')),
+    ref_id TEXT,
+    PRIMARY KEY (owner_id, position)
+);
+CREATE INDEX route_hops_ref ON route_hops(hop_kind, ref_id);
 CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE host_tags (
     host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
@@ -44,8 +52,9 @@ CREATE TABLE host_tags (
 );
 CREATE TABLE forwarding_rules (
     id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL, bind_address TEXT NOT NULL, bind_port INTEGER NOT NULL,
-    destination_address TEXT, destination_port INTEGER
+    kind TEXT NOT NULL, protocol TEXT, bind_address TEXT NOT NULL, bind_port INTEGER NOT NULL,
+    destination_address TEXT, destination_port INTEGER,
+    auto_start INTEGER NOT NULL DEFAULT 0, allow_non_loopback INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE connection_history (
     id INTEGER PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
@@ -69,6 +78,37 @@ DROP TABLE hosts;
 ALTER TABLE hosts_v2 RENAME TO hosts;
 CREATE INDEX hosts_keychain ON hosts(secret_id);
 UPDATE schema_version SET version = 2 WHERE id = 1;";
+const MIGRATE_V2: &str = "
+ALTER TABLE hosts ADD COLUMN jump_host_id TEXT REFERENCES hosts(id) ON DELETE RESTRICT;
+ALTER TABLE forwarding_rules ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE forwarding_rules ADD COLUMN allow_non_loopback INTEGER NOT NULL DEFAULT 0;
+UPDATE schema_version SET version = 3 WHERE id = 1;";
+
+const MIGRATE_V3: &str = "
+CREATE TABLE route_hops (
+    owner_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    hop_kind TEXT NOT NULL CHECK (hop_kind IN ('ssh_host', 'proxy_system', 'proxy_profile')),
+    ref_id TEXT,
+    PRIMARY KEY (owner_id, position)
+);
+CREATE INDEX route_hops_ref ON route_hops(hop_kind, ref_id);
+
+WITH RECURSIVE chain(owner_id, ref_id, depth) AS (
+    SELECT id, jump_host_id, 1 FROM hosts WHERE jump_host_id IS NOT NULL
+    UNION ALL
+    SELECT c.owner_id, h.jump_host_id, c.depth + 1
+      FROM chain c JOIN hosts h ON h.id = c.ref_id
+     WHERE h.jump_host_id IS NOT NULL
+)
+INSERT INTO route_hops (owner_id, position, hop_kind, ref_id)
+    SELECT owner_id, row_number() OVER (PARTITION BY owner_id ORDER BY depth DESC) - 1, 'ssh_host', ref_id
+      FROM chain;
+ALTER TABLE hosts DROP COLUMN jump_host_id;
+ALTER TABLE forwarding_rules ADD COLUMN protocol TEXT;
+UPDATE forwarding_rules SET protocol = CASE kind WHEN 'socks5' THEN 'socks5' ELSE 'http_connect' END,
+    kind = 'dynamic' WHERE kind IN ('socks5', 'httpConnect');
+UPDATE schema_version SET version = 4 WHERE id = 1;";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -83,7 +123,7 @@ pub(crate) enum AuthMethod {
 }
 
 impl AuthMethod {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Password => "password",
             Self::SavedKey => "savedKey",
@@ -106,6 +146,10 @@ pub(crate) struct HostTarget {
     pub identity_file: Option<String>,
     pub agent_socket: Option<String>,
     pub agent_identity: Option<String>,
+    #[serde(default)]
+    pub route_hops: Vec<String>,
+    #[serde(default)]
+    pub use_system_proxy: bool,
 }
 
 impl HostTarget {
@@ -126,6 +170,7 @@ impl HostTarget {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct SshCredentials {
     pub username: String,
     pub primary: Option<SecretRef>,
@@ -210,6 +255,8 @@ fn read_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
             identity_file: row.get(7)?,
             agent_socket: row.get(8)?,
             agent_identity: row.get(9)?,
+            route_hops: Vec::new(),
+            use_system_proxy: false,
         },
     })
 }
@@ -264,22 +311,27 @@ fn open_db(path: &Path) -> Result<Connection> {
             |row| row.get(0),
         )
         .map_err(|_| DB_ERROR)?;
-    match version {
-        1 => {
-            tx.execute_batch(MIGRATE_V1).map_err(|_| DB_ERROR)?;
-            if tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|_| DB_ERROR)?
-            {
-                return Err(DB_ERROR);
-            }
+    if !(1..=DB_VERSION).contains(&version) {
+        return Err("STORAGE_SCHEMA_UNSUPPORTED");
+    }
+    if version == 1 {
+        tx.execute_batch(MIGRATE_V1).map_err(|_| DB_ERROR)?;
+    }
+    if version <= 2 {
+        tx.execute_batch(MIGRATE_V2).map_err(|_| DB_ERROR)?;
+    }
+    if version <= 3 {
+        tx.execute_batch(MIGRATE_V3).map_err(|_| DB_ERROR)?;
+        if tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| DB_ERROR)?
+        {
+            return Err(DB_ERROR);
         }
-        DB_VERSION => (),
-        _ => return Err("STORAGE_SCHEMA_UNSUPPORTED"),
     }
     tx.commit().map_err(|_| DB_ERROR)?;
     db.pragma_update(None, "foreign_keys", "ON")
@@ -320,12 +372,12 @@ impl Storage {
             )
             .map_err(|_| DB_ERROR)?;
         let rows = statement.query_map([], read_host).map_err(|_| DB_ERROR)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| DB_ERROR)
+        rows.map(|row| self.read_route(row.map_err(|_| DB_ERROR)?))
+            .collect()
     }
 
     pub(crate) fn host(&self, id: &str) -> Result<Host> {
-        self.db
+        let host = self.db
             .query_row(
                 "SELECT id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity FROM hosts WHERE id = ?1",
                 [id],
@@ -333,10 +385,36 @@ impl Storage {
             )
             .optional()
             .map_err(|_| DB_ERROR)?
-            .ok_or("SSH_HOST_NOT_FOUND")
+            .ok_or("SSH_HOST_NOT_FOUND")?;
+        self.read_route(host)
     }
 
-    fn save_host(&self, host: Host) -> Result<()> {
+    fn read_route(&self, mut host: Host) -> Result<Host> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT hop_kind, ref_id FROM route_hops WHERE owner_id = ?1 ORDER BY position",
+            )
+            .map_err(|_| DB_ERROR)?;
+        let mut rows = statement.query([&host.id]).map_err(|_| DB_ERROR)?;
+        while let Some(row) = rows.next().map_err(|_| DB_ERROR)? {
+            match row
+                .get_ref(0)
+                .and_then(|value| Ok(value.as_str()?))
+                .map_err(|_| DB_ERROR)?
+            {
+                "ssh_host" => host
+                    .target
+                    .route_hops
+                    .push(row.get(1).map_err(|_| DB_ERROR)?),
+                "proxy_system" => host.target.use_system_proxy = true,
+                _ => return Err("SSH_ROUTE_UNSUPPORTED"),
+            }
+        }
+        Ok(host)
+    }
+
+    fn save_host(&mut self, host: Host) -> Result<()> {
         let target = host.target.normalized();
         if host.id.is_empty()
             || host.name.trim().is_empty()
@@ -346,7 +424,9 @@ impl Storage {
             return Err("SSH_HOST_INVALID");
         }
         self.ssh_credentials(&target)?;
-        self.db
+        self.jump_targets(Some(&host.id), &target.route_hops)?;
+        let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
+        tx
             .execute(
                 "INSERT INTO hosts (id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -366,6 +446,92 @@ impl Storage {
                     target.agent_socket,
                     target.agent_identity
                 ],
+            )
+            .map_err(|_| DB_ERROR)?;
+        tx.execute("DELETE FROM route_hops WHERE owner_id = ?1", [&host.id])
+            .map_err(|_| DB_ERROR)?;
+        if target.use_system_proxy {
+            tx.execute(
+                "INSERT INTO route_hops VALUES (?1, 0, 'proxy_system', NULL)",
+                [&host.id],
+            )
+            .map_err(|_| DB_ERROR)?;
+        }
+        for (index, hop) in target.route_hops.into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO route_hops VALUES (?1, ?2, 'ssh_host', ?3)",
+                params![
+                    host.id,
+                    index as i64 + i64::from(target.use_system_proxy),
+                    hop
+                ],
+            )
+            .map_err(|_| DB_ERROR)?;
+        }
+        tx.commit().map_err(|_| DB_ERROR)
+    }
+
+    pub(crate) fn jump_targets(
+        &self,
+        owner: Option<&str>,
+        hops: &[String],
+    ) -> Result<Vec<HostTarget>> {
+        let mut seen = HashSet::new();
+        hops.iter()
+            .map(|id| {
+                if owner == Some(id.as_str()) || !seen.insert(id) {
+                    return Err("SSH_JUMP_CYCLE");
+                }
+                let mut target = self.host(id)?.target;
+                target.route_hops.clear();
+                target.use_system_proxy = false;
+                Ok(target)
+            })
+            .collect()
+    }
+
+    pub(crate) fn forwarding_rules(
+        &self,
+        host_id: &str,
+    ) -> Result<Vec<crate::port_forwarding::SavedRule>> {
+        let mut statement = self.db.prepare(
+            "SELECT id, kind, bind_address, bind_port, destination_address, destination_port,
+                    auto_start, allow_non_loopback, protocol FROM forwarding_rules WHERE host_id = ?1 ORDER BY rowid"
+        ).map_err(|_| DB_ERROR)?;
+        let rows = statement
+            .query_map([host_id], crate::port_forwarding::SavedRule::read)
+            .map_err(|_| DB_ERROR)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| DB_ERROR)
+    }
+
+    pub(crate) fn save_forwarding_rule(
+        &self,
+        host_id: &str,
+        rule: crate::port_forwarding::SavedRule,
+    ) -> Result<()> {
+        let count = self.db.execute(
+            "INSERT INTO forwarding_rules (id, host_id, kind, bind_address, bind_port,
+                       destination_address, destination_port, auto_start, allow_non_loopback, protocol)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, bind_address = excluded.bind_address,
+                 bind_port = excluded.bind_port, destination_address = excluded.destination_address,
+                 destination_port = excluded.destination_port, auto_start = excluded.auto_start,
+                 allow_non_loopback = excluded.allow_non_loopback, protocol = excluded.protocol WHERE host_id = excluded.host_id",
+            params![rule.id, host_id, rule.kind_name(), rule.bind_address, rule.bind_port,
+                rule.destination_address, rule.destination_port, rule.auto_start, rule.allow_non_loopback, rule.protocol_name()],
+        ).map_err(|_| DB_ERROR)?;
+        if count == 0 {
+            return Err("FORWARD_RULE_NOT_FOUND");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_forwarding_rule(&self, host_id: &str, rule_id: &str) -> Result<()> {
+        self.db
+            .execute(
+                "DELETE FROM forwarding_rules WHERE host_id = ?1 AND id = ?2",
+                params![host_id, rule_id],
             )
             .map_err(|_| DB_ERROR)?;
         Ok(())
@@ -886,8 +1052,25 @@ pub(crate) async fn save_host(app: AppHandle, host: Host) -> std::result::Result
 }
 
 #[tauri::command]
-pub(crate) async fn remove_host(app: AppHandle, id: String) -> std::result::Result<(), String> {
+pub(crate) async fn remove_host(
+    app: AppHandle,
+    id: String,
+    changes: tauri::State<'_, crate::port_forwarding::RuleChanges>,
+) -> std::result::Result<(), String> {
+    let hosts = changes.0.lock().await;
+    crate::port_forwarding::RuleChanges::ensure_stopped(&hosts, &id, None)?;
     blocking(app, move |storage| {
+        let used: bool = storage
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM route_hops WHERE hop_kind = 'ssh_host' AND ref_id = ?1)",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DB_ERROR)?;
+        if used {
+            return Err("SSH_JUMP_IN_USE");
+        }
         storage
             .db
             .execute("DELETE FROM hosts WHERE id = ?1", [id])
@@ -969,6 +1152,8 @@ mod tests {
                 identity_file: None,
                 agent_socket: None,
                 agent_identity: None,
+                route_hops: Vec::new(),
+                use_system_proxy: false,
             },
         };
         let credentials = storage.ssh_credentials(&host.target).unwrap();
@@ -978,6 +1163,7 @@ mod tests {
             storage.broker.read_text(&reference).unwrap().as_str(),
             FIXTURE
         );
+        let mut storage = storage;
         storage.save_host(host).unwrap();
         assert_eq!(
             storage.remove_keychain("keychain"),
@@ -1016,10 +1202,13 @@ mod tests {
             CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT, host TEXT, port INTEGER, username TEXT,
                 secret_id TEXT NOT NULL REFERENCES keychains(id), group_id TEXT REFERENCES host_groups(id));
             CREATE TABLE host_tags (host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE);
+            CREATE TABLE forwarding_rules (id TEXT PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE,
+                kind TEXT, bind_address TEXT, bind_port INTEGER, destination_address TEXT, destination_port INTEGER);
             CREATE TABLE connection_history (host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL);
             INSERT INTO keychains VALUES ('pw', 'Password', 'operator', 'PASSWORD'), ('key', 'Key', '', 'SSH_KEY');
             INSERT INTO hosts VALUES ('old', 'Existing', 'fixture.test', 22, '', 'pw', NULL),
                                      ('key', 'Existing key', 'fixture.test', 22, 'operator', 'key', NULL);
+            INSERT INTO forwarding_rules VALUES ('rule', 'old', 'local', '127.0.0.1', 0, 'localhost', 8080);
             INSERT INTO host_tags VALUES ('old');
             INSERT INTO connection_history VALUES ('old');
         ").unwrap();
@@ -1032,6 +1221,14 @@ mod tests {
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!((password.as_str(), key.as_str()), ("password", "savedKey"));
+        let forwarding_flags: (bool, bool) = db
+            .query_row(
+                "SELECT auto_start, allow_non_loopback FROM forwarding_rules WHERE id = 'rule'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(forwarding_flags, (false, false));
         let bindings: i64 = db
             .query_row(
                 "SELECT (SELECT count(*) FROM host_tags WHERE host_id = 'old') +
@@ -1049,6 +1246,87 @@ mod tests {
         assert!(db
             .execute("DELETE FROM keychains WHERE id = 'key'", [])
             .is_err());
+    }
+
+    #[test]
+    fn forwarding_rules_and_jump_chains_survive_reopening_the_database() {
+        use crate::port_forwarding::{Mode, SavedRule};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let keychain = MemoryKeychain::default();
+        let open = || Storage {
+            db: open_db(&path).unwrap(),
+            broker: keychain.open_broker(dir.path(), false),
+        };
+        let host = |id: &str, jumps: &[&str]| Host {
+            id: id.into(),
+            name: id.into(),
+            target: HostTarget {
+                host: format!("{id}.example.test"),
+                port: 22,
+                username: "fixture".into(),
+                secret_id: None,
+                auth_method: AuthMethod::Agent,
+                identity_file: None,
+                agent_socket: None,
+                agent_identity: None,
+                route_hops: jumps.iter().map(|&id| id.to_owned()).collect(),
+                use_system_proxy: id == "target",
+            },
+        };
+        let mut storage = open();
+        storage.save_host(host("first", &[])).unwrap();
+        storage.save_host(host("second", &["first"])).unwrap();
+        storage
+            .save_host(host("target", &["first", "second"]))
+            .unwrap();
+        assert_eq!(
+            storage.save_host(host("first", &["first"])),
+            Err("SSH_JUMP_CYCLE")
+        );
+
+        let rule = SavedRule {
+            id: "rule".into(),
+            kind: Mode::Remote,
+            protocol: None,
+            bind_address: "127.0.0.1".into(),
+            bind_port: 0,
+            destination_address: Some("localhost".into()),
+            destination_port: Some(8080),
+            auto_start: true,
+            allow_non_loopback: false,
+        };
+        storage
+            .save_forwarding_rule("target", rule.clone())
+            .unwrap();
+        assert_eq!(
+            storage.save_forwarding_rule("first", rule),
+            Err("FORWARD_RULE_NOT_FOUND")
+        );
+        drop(storage);
+
+        let storage = open();
+        let target = storage.host("target").unwrap().target;
+        let jumps = storage
+            .jump_targets(Some("target"), &target.route_hops)
+            .unwrap();
+        assert_eq!(
+            jumps
+                .iter()
+                .map(|hop| hop.host.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first.example.test", "second.example.test"]
+        );
+        let rules = storage.forwarding_rules("target").unwrap();
+        assert_eq!(rules.len(), 1);
+        let saved = &rules[0];
+        assert_eq!(saved.kind, Mode::Remote);
+        assert_eq!(saved.bind_port, 0);
+        assert_eq!(saved.destination_port, Some(8080));
+        assert!(saved.auto_start);
+        assert!(!saved.allow_non_loopback);
+        assert!(storage.forwarding_rules("first").unwrap().is_empty());
     }
 
     #[test]

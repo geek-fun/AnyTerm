@@ -1,4 +1,5 @@
 use crate::storage::{self, AuthMethod, HostTarget, SshCredentials};
+use data_studio_agent::net::russh;
 use russh::{
     client::{Handle, Handler, KeyboardInteractiveAuthResponse},
     keys::{
@@ -559,7 +560,11 @@ pub(crate) async fn authenticate<H: Handler>(
                     .identity_file
                     .as_ref()
                     .ok_or("SSH_KEY_FILE_INVALID")?;
-                network(label, read_key_file(path.into())).await??
+                network(
+                    label,
+                    read_key_file(data_studio_agent::net::ssh_config::expand_home(path)),
+                )
+                .await??
             } else {
                 let reference = credentials.primary.ok_or("SSH_CREDENTIAL_MISSING")?;
                 storage::private_key(app.clone(), reference).await?

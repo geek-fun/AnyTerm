@@ -2,6 +2,7 @@ import { shallowRef } from 'vue';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { Connection } from '@/store';
 import { vaultErrorKey } from './vault';
+import { accountErrorKey } from './account';
 
 export type SshChallenge = { id: string; target: string } & (
   | { kind: 'passphrase'; retry: boolean }
@@ -16,7 +17,8 @@ export type SshChallenge = { id: string; target: string } & (
 
 type SshAnswer = { values: string[]; otpIndex?: number };
 
-export const sshChallenges = shallowRef<SshChallenge[]>([]);
+type VisibleChallenge = SshChallenge & { returnFocus?: HTMLElement };
+export const sshChallenges = shallowRef<VisibleChallenge[]>([]);
 
 const removeChallenge = (id: string) => {
   sshChallenges.value = sshChallenges.value.filter(challenge => challenge.id !== id);
@@ -27,7 +29,7 @@ export const answerSshChallenge = async (id: string, answer: SshAnswer | null) =
   removeChallenge(id);
 };
 
-export const createSshAuthentication = () => {
+export const createSshAuthentication = (returnFocus?: HTMLElement) => {
   const onAuth = new Channel<SshChallenge>();
   const ids = new Set<string>();
   let closed = false;
@@ -41,7 +43,7 @@ export const createSshAuthentication = () => {
       return;
     }
     ids.add(challenge.id);
-    sshChallenges.value = [...sshChallenges.value, challenge];
+    sshChallenges.value = [...sshChallenges.value, { ...challenge, returnFocus }];
   };
   const finish = () => {
     closed = true;
@@ -58,7 +60,11 @@ export const createSshAuthentication = () => {
 };
 
 export const testSshConnection = async (connection: Connection, onAuth: Channel<SshChallenge>) => {
-  await invoke('ssh_test_connection', { args: connection, onAuth });
+  await invoke('ssh_test_connection', {
+    args: connection,
+    connectionId: connection.id ?? null,
+    onAuth,
+  });
 };
 
 export const pickSshKeyFile = () => invoke<string | null>('ssh_pick_key_file');
@@ -83,13 +89,24 @@ const authErrors: Record<string, string> = {
 export const sshErrorText = (
   error: unknown,
   t: (key: string, values?: Record<string, string>) => string,
-) => {
+): string => {
   const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith('ACCOUNT_')) return t(accountErrorKey(error));
+  const hop = /^SSH hop (\d+) \((.+)\): (.+)$/s.exec(message);
+  if (hop) {
+    return t('forwarding.jumpAuthFailed', { jump: hop[2], detail: sshErrorText(hop[3], t) });
+  }
   const [code, ...parts] = message.split(': ');
   const detail = parts.join(': ');
   if (Object.prototype.hasOwnProperty.call(authErrors, code))
     return t(`sshAuth.${authErrors[code]}`);
   switch (code) {
+    case 'SSH_JUMP_CYCLE':
+      return t('forwarding.jumpCycle');
+    case 'SSH_JUMP_AUTH_FAILED': {
+      const [jump, ...reason] = detail.split(' | ');
+      return t('forwarding.jumpAuthFailed', { jump, detail: sshErrorText(reason.join(' | '), t) });
+    }
     case 'AUTH_FAILED':
       return t('ssh.unAuthorized');
     case 'HOST_KEY_CHANGED':

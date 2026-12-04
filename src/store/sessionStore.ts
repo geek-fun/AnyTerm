@@ -18,6 +18,7 @@ export type TerminalSession = {
   status: SessionStatus;
   username?: string;
   error?: string;
+  routeSkipped?: boolean;
 };
 
 export const useSessionStore = defineStore('terminalSessions', {
@@ -70,6 +71,10 @@ export const useSessionStore = defineStore('terminalSessions', {
       };
       this.sessions[index] = replacement;
       if (this.activeId === id) this.activeId = replacement.id;
+    },
+    setRouteSkipped(id: string, skipped: boolean) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (session) session.routeSkipped = skipped;
     },
     update(id: string, status: SessionStatus, details?: { username?: string; error?: string }) {
       const session = this.sessions.find(entry => entry.id === id);

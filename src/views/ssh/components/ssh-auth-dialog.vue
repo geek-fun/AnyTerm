@@ -116,14 +116,13 @@ const focusPrompt = () =>
 const restoreFocus = () => {
   if (challenge.value) return;
   previousFocus?.focus();
-  if (document.activeElement === document.body) {
-    document.getElementById('host-test-cancel')?.focus();
-  }
   previousFocus = null;
 };
 
 watch(challenge, (current, previous) => {
-  if (current && !previous) previousFocus = document.activeElement as HTMLElement;
+  if (current && !previous) {
+    previousFocus = current.returnFocus ?? (document.activeElement as HTMLElement | null);
+  }
   otpIndex.value = undefined;
   submitting.value = false;
   error.value = '';

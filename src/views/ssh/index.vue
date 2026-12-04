@@ -2,14 +2,27 @@
   <section class="terminal-page">
     <header class="page-header">
       <h1>{{ $t('navigation.terminal') }}</h1>
-      <Button
-        variant="outline"
-        class="gap-1.5"
-        :disabled="activeSession?.status !== 'connected'"
-        @click="monitorHost"
-      >
-        <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
-      </Button>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button
+          v-if="activeSession"
+          id="terminal-forwarding"
+          type="button"
+          variant="outline"
+          @click="
+            forwarding?.open(activeSession.connection, 'terminal-forwarding', activeSession.id)
+          "
+        >
+          {{ $t('forwarding.title') }}
+        </Button>
+        <Button
+          variant="outline"
+          class="gap-1.5"
+          :disabled="activeSession?.status !== 'connected'"
+          @click="monitorHost"
+        >
+          <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
+        </Button>
+      </div>
     </header>
 
     <div v-if="!sessions.length" class="empty-page">
@@ -112,6 +125,9 @@
           </div>
         </template>
 
+        <p v-if="activeSession?.routeSkipped" class="page-notice" role="status">
+          {{ $t('sshRoute.skipped') }}
+        </p>
         <p v-if="activeSession?.error" class="page-notice" role="alert">
           {{ activeSession.error }}
         </p>
@@ -179,6 +195,7 @@
         </div>
       </aside>
     </div>
+    <ForwardingDialog ref="forwarding" />
   </section>
 </template>
 
@@ -198,6 +215,7 @@ import {
   useConnectionStore,
   useSessionStore,
 } from '@/store';
+import ForwardingDialog from './components/forwarding-dialog.vue';
 import SshTerminal from './components/ssh-terminal.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
 import { assistantProvider, loadAssistantProvider } from '@/common/assistant';
@@ -220,6 +238,7 @@ const tools = computed(() =>
 );
 const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
+const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
 const terminals = useTemplateRef<InstanceType<typeof SshTerminal>[]>('terminals');
 const insertSuggestion = async (sessionId: string, command: string) => {
   const terminal = terminals.value?.find(item => item.sessionId === sessionId);

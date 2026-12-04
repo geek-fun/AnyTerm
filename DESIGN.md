@@ -48,3 +48,9 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 - Hold a request open to inspect the first pending frame, action sizes, and duplicate-request prevention. Fail it once to verify error placement and recovery.
 - Observe the intermediate frames of navigation and panel transitions. Reverse a transition partway through and check that focus, the compact toolbar, and terminal content remain steady. Repeat with Reduced Motion enabled.
 - Run `npm run test:ui` for production-frontend interaction regressions. Verify platform-specific input and window behavior in the relevant native Tauri build.
+
+## SSH routes and forwarding
+
+- Keep connection and authentication fields, ordered jump hosts, and saved forwarding rules on three tabs in the host editor. Make jump order visible in the route preview and support both drag and keyboard-accessible move buttons.
+- Show the host key fingerprint next to connection details. Ask the user to confirm clearing a fingerprint and identify the host and key in the confirmation.
+- Show each host's active forwarding rules in every terminal tab for that host. Indicate which tab owns a running rule and keep the switch and move actions beside its status.

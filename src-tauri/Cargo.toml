@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 argon2 = { version = "0.6", features = ["zeroize"] }
 async-trait = "0.1"
 axum = "0.8"
-data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", tag = "v0.2.3" }
+data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", rev = "8b6705998ff59610e07c2cbbbde0f62b4d4a1979", features = ["net"] }
 dirs = "6"
 data-encoding = "2"
 getrandom = "0.4"
@@ -32,9 +32,8 @@ strip-ansi-escapes = "0.2"
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1", features = ["process"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "sync", "time"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
-russh = "0.65"
 base64 = "0.23"
 log = "0.4"
 tauri-plugin-store = "2"
@@ -46,6 +45,7 @@ tauri-plugin-log = "2"
 tauri-plugin-deep-link = "2"
 tempfile = "3"
 time = { version = "0.3", features = ["parsing"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["serde"] }
 
