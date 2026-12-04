@@ -149,7 +149,6 @@ async fn expect_reply(
     }
 }
 
-#[cfg(test)]
 fn endpoint(host: &str, port: u16, username: String, method: &str) -> Endpoint {
     Endpoint {
         address: HostPort::new(host, port),
