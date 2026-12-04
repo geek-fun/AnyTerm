@@ -164,10 +164,15 @@ onMounted(async () => {
 
     started = true;
     authentication = createSshAuthentication();
+    const onRoute = new Channel<boolean>();
+    onRoute.onmessage = skipped => {
+      if (!disposed) store.setRouteSkipped(sessionId, skipped);
+    };
     const connect = invoke<string>('ssh_connect', {
       args: { connectionId, sessionId, cols: terminal.cols, rows: terminal.rows },
       onEvent: channel,
       onAuth: authentication.onAuth,
+      onRoute,
     });
     connectRequest = connect;
     const username = await connect;

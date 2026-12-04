@@ -22,7 +22,8 @@ export type Connection = {
   identityFile?: string | null;
   agentSocket?: string | null;
   agentIdentity?: string | null;
-  jumpHostId?: string | null;
+  routeHops?: string[];
+  useSystemProxy?: boolean;
 };
 
 const dataSource = loadConnectionDataSource();

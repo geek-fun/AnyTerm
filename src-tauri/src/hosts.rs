@@ -38,10 +38,11 @@ pub(crate) type HostCredentials = (HostIdentity, SshCredentials);
 pub(crate) async fn saved_session(
     app: &AppHandle,
     id: String,
+    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
         let saved = storage.host(&id)?.target;
-        resolve_chain(storage, Some(&id), saved)
+        resolve_chain(storage, Some(&id), saved, allow_jumps)
     })
     .await
 }
@@ -50,9 +51,14 @@ fn resolve_chain(
     storage: &mut storage::Storage,
     id: Option<&str>,
     target: HostTarget,
+    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, &'static str> {
     storage.require_unlocked()?;
-    let mut chain = storage.jump_targets(id, target.jump_host_id.as_deref())?;
+    let mut chain = if allow_jumps {
+        storage.jump_targets(id, &target.route_hops)?
+    } else {
+        Vec::new()
+    };
     chain.push(target);
     let mut hops: Vec<HostCredentials> = chain
         .into_iter()
@@ -82,7 +88,7 @@ pub(crate) fn review_identity(app: &AppHandle, id: &str) -> Result<HostIdentity,
         let saved = storage.host(id)?.target;
         let username = storage.ssh_credentials(&saved)?.username;
         let jump_chain = storage
-            .jump_targets(Some(id), saved.jump_host_id.as_deref())?
+            .jump_targets(Some(id), &saved.route_hops)?
             .into_iter()
             .map(|hop| {
                 let username = storage.ssh_credentials(&hop)?.username;
@@ -110,7 +116,8 @@ pub(crate) fn test_identity(port: u16, auth: &super::AuthArgs) -> HostIdentity {
             identity_file: None,
             agent_socket: None,
             agent_identity: None,
-            jump_host_id: None,
+            route_hops: Vec::new(),
+            use_system_proxy: false,
         },
         username: auth.username.clone(),
         jump_chain: vec![],
@@ -135,9 +142,10 @@ pub(crate) async fn authentication(
     app: &AppHandle,
     id: Option<String>,
     target: HostTarget,
+    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
-        resolve_chain(storage, id.as_deref(), target)
+        resolve_chain(storage, id.as_deref(), target, allow_jumps)
     })
     .await
 }
@@ -157,7 +165,8 @@ mod tests {
             identity_file: None,
             agent_socket: None,
             agent_identity: None,
-            jump_host_id: None,
+            route_hops: Vec::new(),
+            use_system_proxy: false,
         };
         let identity = |saved, username: &str| HostIdentity {
             saved,

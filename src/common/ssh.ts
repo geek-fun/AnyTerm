@@ -92,6 +92,10 @@ export const sshErrorText = (
 ): string => {
   const message = error instanceof Error ? error.message : String(error);
   if (message.startsWith('ACCOUNT_')) return t(accountErrorKey(error));
+  const hop = /^SSH hop (\d+) \((.+)\): (.+)$/s.exec(message);
+  if (hop) {
+    return t('forwarding.jumpAuthFailed', { jump: hop[2], detail: sshErrorText(hop[3], t) });
+  }
   const [code, ...parts] = message.split(': ');
   const detail = parts.join(': ');
   if (Object.prototype.hasOwnProperty.call(authErrors, code))
