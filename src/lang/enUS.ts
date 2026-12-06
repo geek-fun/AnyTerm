@@ -234,7 +234,7 @@ export const enUS = {
   },
   assistant: {
     providerDescription:
-      'Choose the model used by the terminal assistant. API keys are stored in your system keychain.',
+      'Choose the model used by the terminal assistant. API keys are stored in the encrypted credential vault.',
     provider: 'Provider',
     model: 'Model ID',
     apiKey: 'API key',
@@ -281,6 +281,8 @@ export const enUS = {
       'This shell has bracketed paste turned off. Copy the command to insert it yourself.',
     invalidInput: 'Shorten the message or remove the attached output and try again.',
     keychainUnavailable: 'Could not access the system keychain. Unlock it and try again.',
+    legacyKeychainCleanup:
+      'Your API key moved to the credential vault, but AnyTerm could not remove the previous copy from your system keychain. Retry when the keychain is available.',
     keyRequired: 'Enter an API key for this provider.',
     invalidProvider: 'Check the model ID and API key.',
     providerRequired: 'Configure a model provider first.',
@@ -299,7 +301,7 @@ export const enUS = {
   },
   vault: {
     title: 'Credential vault',
-    description: 'Manage how AnyTerm unlocks your saved SSH credentials.',
+    description: 'Manage how AnyTerm unlocks your saved SSH credentials and assistant API keys.',
     standard: 'Standard mode',
     hardened: 'Hardened mode',
     standardHelp: 'Your system keychain automatically unlocks the encrypted vault.',

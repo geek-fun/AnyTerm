@@ -1,5 +1,10 @@
 //! AnyTerm's SQLite metadata and the routes that bind it to the credential vault.
-use crate::secrets::{self, Mode, SecretBroker, SecretInput, SecretKind, SecretRef, Status};
+use crate::{
+    agent_provider::{
+        validate_fields, LegacyKeychain, OsLegacyKeychain, Provider, ProviderKind, ProviderSettings,
+    },
+    secrets::{self, Mode, SecretBroker, SecretInput, SecretKind, SecretRef, Status},
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,7 +22,7 @@ use zeroize::Zeroizing;
 
 const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 4;
+const DB_VERSION: u32 = 5;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -59,6 +64,15 @@ CREATE TABLE forwarding_rules (
 CREATE TABLE connection_history (
     id INTEGER PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
     connected_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE assistant_provider (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    kind TEXT NOT NULL CHECK (kind IN ('openai', 'anthropic', 'deepseek', 'ollama')),
+    model TEXT NOT NULL,
+    secret_id TEXT,
+    secret_created_at INTEGER,
+    legacy_cleanup_pending INTEGER NOT NULL DEFAULT 0,
+    CHECK ((secret_id IS NULL) = (secret_created_at IS NULL))
 );";
 // Keep the IDs and all relationships to hosts when lifting the required keychain constraint.
 const MIGRATE_V1: &str = "
@@ -109,6 +123,18 @@ ALTER TABLE forwarding_rules ADD COLUMN protocol TEXT;
 UPDATE forwarding_rules SET protocol = CASE kind WHEN 'socks5' THEN 'socks5' ELSE 'http_connect' END,
     kind = 'dynamic' WHERE kind IN ('socks5', 'httpConnect');
 UPDATE schema_version SET version = 4 WHERE id = 1;";
+
+const MIGRATE_V4: &str = "
+CREATE TABLE assistant_provider (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    kind TEXT NOT NULL CHECK (kind IN ('openai', 'anthropic', 'deepseek', 'ollama')),
+    model TEXT NOT NULL,
+    secret_id TEXT,
+    secret_created_at INTEGER,
+    legacy_cleanup_pending INTEGER NOT NULL DEFAULT 0,
+    CHECK ((secret_id IS NULL) = (secret_created_at IS NULL))
+);
+UPDATE schema_version SET version = 5 WHERE id = 1;";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -222,6 +248,7 @@ fn kind_name(kind: SecretKind) -> &'static str {
         SecretKind::SshKey => "SSH_KEY",
         SecretKind::KeyPassphrase => "KEY_PASSPHRASE",
         SecretKind::OtpSeed => "OTP_SEED",
+        SecretKind::ApiKey => "API_KEY",
     }
 }
 
@@ -333,15 +360,53 @@ fn open_db(path: &Path) -> Result<Connection> {
             return Err(DB_ERROR);
         }
     }
+    if version <= 4 {
+        tx.execute_batch(MIGRATE_V4).map_err(|_| DB_ERROR)?;
+    }
     tx.commit().map_err(|_| DB_ERROR)?;
     db.pragma_update(None, "foreign_keys", "ON")
         .map_err(|_| DB_ERROR)?;
     Ok(db)
 }
 
+struct AssistantProviderRow {
+    kind: ProviderKind,
+    model: String,
+    secret_ref: Option<SecretRef>,
+    legacy_cleanup_pending: bool,
+}
+
+impl AssistantProviderRow {
+    fn into_settings(self) -> ProviderSettings {
+        ProviderSettings {
+            kind: self.kind,
+            model: self.model,
+            endpoint: self.kind.endpoint(),
+            has_key: self.secret_ref.is_some(),
+            legacy_keychain_cleanup_pending: self.legacy_cleanup_pending,
+        }
+    }
+}
+
+enum LegacyMigration {
+    Migrated(AssistantProviderRow, Zeroizing<String>),
+    Deferred(ProviderSettings),
+}
+
+fn has_vault_credentials(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secret_refs)
+             OR EXISTS(SELECT 1 FROM assistant_provider WHERE secret_id IS NOT NULL)",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|_| DB_ERROR)
+}
+
 pub(crate) struct Storage {
     db: Connection,
     broker: SecretBroker,
+    legacy_provider_absent: bool,
 }
 
 const KEYCHAIN_SELECT: &str = "SELECT k.id, k.name, k.username, k.kind, s.id, s.created_at,
@@ -354,14 +419,14 @@ impl Storage {
     fn open(dir: PathBuf, service: String) -> Result<Self> {
         secrets::prepare_dir(&dir)?;
         let db = open_db(&dir.join(DB_FILENAME))?;
-        let has_credentials = db
-            .query_row("SELECT EXISTS(SELECT 1 FROM secret_refs)", [], |row| {
-                row.get(0)
-            })
-            .map_err(|_| DB_ERROR)?;
+        let has_credentials = has_vault_credentials(&db)?;
         let mut broker = SecretBroker::open(dir, service, has_credentials)?;
         let _ = broker.retry_keychain_cleanup();
-        Ok(Self { db, broker })
+        Ok(Self {
+            db,
+            broker,
+            legacy_provider_absent: false,
+        })
     }
 
     pub(crate) fn hosts(&self) -> Result<Vec<Host>> {
@@ -564,6 +629,7 @@ impl Storage {
     fn save_keychain(&mut self, input: SaveKeychain) -> Result<Keychain> {
         if input.id.is_empty()
             || input.name.trim().is_empty()
+            || input.kind == SecretKind::ApiKey
             || (input.kind == SecretKind::Password && input.username.trim().is_empty())
         {
             return Err(secrets::INVALID_SECRET);
@@ -664,7 +730,11 @@ impl Storage {
     fn prune(&mut self) -> Result<()> {
         let mut statement = self
             .db
-            .prepare("SELECT id FROM secret_refs")
+            .prepare(
+                "SELECT id FROM secret_refs
+                 UNION
+                 SELECT secret_id FROM assistant_provider WHERE secret_id IS NOT NULL",
+            )
             .map_err(|_| DB_ERROR)?;
         let ids = statement
             .query_map([], |row| row.get::<_, String>(0))
@@ -674,6 +744,328 @@ impl Storage {
             keep.insert(Uuid::parse_str(&id.map_err(|_| DB_ERROR)?).map_err(|_| DB_ERROR)?);
         }
         self.broker.prune(|id| keep.contains(&id))
+    }
+
+    fn read_assistant_provider_row(&self) -> Result<Option<AssistantProviderRow>> {
+        self.db
+            .query_row(
+                "SELECT kind, model, secret_id, secret_created_at, legacy_cleanup_pending
+                 FROM assistant_provider WHERE id = 1",
+                [],
+                |row| {
+                    let kind = ProviderKind::from_str(row.get_ref(0)?.as_str()?)
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
+                    let secret_id: Option<String> = row.get(2)?;
+                    let created_at: Option<i64> = row.get(3)?;
+                    let secret_ref = match (secret_id, created_at) {
+                        (Some(id), Some(created_at)) => Some(SecretRef {
+                            id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                            kind: SecretKind::ApiKey,
+                            created_at,
+                        }),
+                        (None, None) => None,
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    };
+                    Ok(AssistantProviderRow {
+                        kind,
+                        model: row.get(1)?,
+                        secret_ref,
+                        legacy_cleanup_pending: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|_| DB_ERROR)
+    }
+
+    fn write_assistant_provider_row(
+        &self,
+        kind: ProviderKind,
+        model: &str,
+        secret_ref: Option<&SecretRef>,
+        legacy_cleanup_pending: bool,
+    ) -> Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO assistant_provider
+                    (id, kind, model, secret_id, secret_created_at, legacy_cleanup_pending)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (id) DO UPDATE SET
+                    kind = excluded.kind,
+                    model = excluded.model,
+                    secret_id = excluded.secret_id,
+                    secret_created_at = excluded.secret_created_at,
+                    legacy_cleanup_pending = excluded.legacy_cleanup_pending",
+                params![
+                    kind.as_str(),
+                    model,
+                    secret_ref.map(|reference| reference.id.to_string()),
+                    secret_ref.map(|reference| reference.created_at),
+                    legacy_cleanup_pending,
+                ],
+            )
+            .map_err(|_| DB_ERROR)?;
+        Ok(())
+    }
+
+    fn finish_legacy_cleanup(&mut self, legacy: &dyn LegacyKeychain) -> bool {
+        if legacy.remove().is_err() {
+            return true;
+        }
+        let updated = self
+            .db
+            .execute(
+                "UPDATE assistant_provider SET legacy_cleanup_pending = 0 WHERE id = 1",
+                [],
+            )
+            .is_ok();
+        if updated {
+            self.legacy_provider_absent = true;
+        }
+        !updated
+    }
+
+    fn retry_legacy_provider_cleanup(&mut self, legacy: &dyn LegacyKeychain) -> Result<()> {
+        if self
+            .read_assistant_provider_row()?
+            .is_some_and(|row| row.legacy_cleanup_pending)
+        {
+            legacy.remove()?;
+            self.db
+                .execute(
+                    "UPDATE assistant_provider SET legacy_cleanup_pending = 0 WHERE id = 1",
+                    [],
+                )
+                .map_err(|_| DB_ERROR)?;
+            self.legacy_provider_absent = true;
+        }
+        Ok(())
+    }
+
+    fn try_migrate_legacy_provider(
+        &mut self,
+        legacy: &dyn LegacyKeychain,
+        require_secret: bool,
+    ) -> Result<Option<LegacyMigration>> {
+        if self.legacy_provider_absent {
+            return Ok(None);
+        }
+        let legacy_provider = match legacy.get() {
+            Ok(Some(provider)) => provider,
+            Ok(None) => {
+                self.legacy_provider_absent = true;
+                return Ok(None);
+            }
+            Err(_) if self.broker.status().mode == Mode::Hardened => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (model, api_key) = validate_fields(&legacy_provider.model, &legacy_provider.api_key)?;
+        if legacy_provider.kind == ProviderKind::Ollama {
+            self.write_assistant_provider_row(ProviderKind::Ollama, &model, None, true)?;
+            let legacy_cleanup_pending = self.finish_legacy_cleanup(legacy);
+            return Ok(Some(LegacyMigration::Migrated(
+                AssistantProviderRow {
+                    kind: ProviderKind::Ollama,
+                    model,
+                    secret_ref: None,
+                    legacy_cleanup_pending,
+                },
+                Zeroizing::new(String::new()),
+            )));
+        }
+        if api_key.is_empty() {
+            return Err("ASSISTANT_PROVIDER_INVALID");
+        }
+        match self.broker.require_unlocked() {
+            Ok(()) => {}
+            Err(secrets::LOCKED) if !require_secret => {
+                return Ok(Some(LegacyMigration::Deferred(ProviderSettings {
+                    kind: legacy_provider.kind,
+                    model,
+                    endpoint: legacy_provider.kind.endpoint(),
+                    has_key: true,
+                    legacy_keychain_cleanup_pending: false,
+                })));
+            }
+            Err(error) => return Err(error),
+        }
+        // Publish the vault record before SQLite points at it and before deleting the legacy entry.
+        let reference = self.broker.insert(SecretInput::ApiKey {
+            api_key: api_key.clone(),
+        })?;
+        self.write_assistant_provider_row(legacy_provider.kind, &model, Some(&reference), true)?;
+        let legacy_cleanup_pending = self.finish_legacy_cleanup(legacy);
+        Ok(Some(LegacyMigration::Migrated(
+            AssistantProviderRow {
+                kind: legacy_provider.kind,
+                model,
+                secret_ref: Some(reference),
+                legacy_cleanup_pending,
+            },
+            api_key,
+        )))
+    }
+
+    fn migrate_legacy_assistant_provider(&mut self, legacy: &dyn LegacyKeychain) -> Result<()> {
+        if let Some(row) = self.read_assistant_provider_row()? {
+            if row.legacy_cleanup_pending {
+                let _ = self.finish_legacy_cleanup(legacy);
+            }
+            return Ok(());
+        }
+        let _ = self.try_migrate_legacy_provider(legacy, false)?;
+        Ok(())
+    }
+
+    pub(crate) fn assistant_provider_settings(
+        &mut self,
+        legacy: &dyn LegacyKeychain,
+    ) -> Result<Option<ProviderSettings>> {
+        if let Some(mut row) = self.read_assistant_provider_row()? {
+            if row.legacy_cleanup_pending {
+                row.legacy_cleanup_pending = self.finish_legacy_cleanup(legacy);
+            }
+            return Ok(Some(row.into_settings()));
+        }
+        Ok(match self.try_migrate_legacy_provider(legacy, false)? {
+            Some(LegacyMigration::Migrated(row, _)) => Some(row.into_settings()),
+            Some(LegacyMigration::Deferred(settings)) => Some(settings),
+            None => None,
+        })
+    }
+
+    pub(crate) fn load_assistant_provider(
+        &mut self,
+        legacy: &dyn LegacyKeychain,
+    ) -> Result<Option<Provider>> {
+        if let Some(row) = self.read_assistant_provider_row()? {
+            if row.legacy_cleanup_pending {
+                let _ = self.finish_legacy_cleanup(legacy);
+            }
+            let api_key = match row.kind {
+                ProviderKind::Ollama => Zeroizing::new(String::new()),
+                _ => {
+                    let reference = row.secret_ref.ok_or(secrets::MISSING)?;
+                    self.broker.read_text(&reference)?
+                }
+            };
+            return Ok(Some(Provider {
+                kind: row.kind,
+                model: row.model,
+                api_key,
+            }));
+        }
+        Ok(match self.try_migrate_legacy_provider(legacy, true)? {
+            Some(LegacyMigration::Migrated(row, api_key)) => Some(Provider {
+                kind: row.kind,
+                model: row.model,
+                api_key,
+            }),
+            Some(LegacyMigration::Deferred(_)) => return Err(secrets::LOCKED),
+            None => None,
+        })
+    }
+
+    pub(crate) fn save_assistant_provider(
+        &mut self,
+        kind: ProviderKind,
+        model: String,
+        api_key: Zeroizing<String>,
+        legacy: &dyn LegacyKeychain,
+    ) -> Result<ProviderSettings> {
+        let (model, api_key) = validate_fields(&model, &api_key)?;
+        let mut existing = self.read_assistant_provider_row()?;
+        let mut legacy_present = existing
+            .as_ref()
+            .is_some_and(|row| row.legacy_cleanup_pending);
+        if existing.is_none() && !self.legacy_provider_absent {
+            if kind != ProviderKind::Ollama && api_key.is_empty() {
+                let _ = self.try_migrate_legacy_provider(legacy, true)?;
+                existing = self.read_assistant_provider_row()?;
+                legacy_present = existing
+                    .as_ref()
+                    .is_some_and(|row| row.legacy_cleanup_pending);
+            } else {
+                match legacy.get() {
+                    Ok(Some(_)) => legacy_present = true,
+                    Ok(None) => self.legacy_provider_absent = true,
+                    Err(_) => {}
+                }
+            }
+        }
+        let had_secret = existing
+            .as_ref()
+            .is_some_and(|row| row.secret_ref.is_some());
+        let needs_vault = kind != ProviderKind::Ollama || had_secret;
+        if needs_vault {
+            self.broker.require_unlocked()?;
+        }
+        let secret_ref = if kind == ProviderKind::Ollama {
+            None
+        } else if api_key.is_empty() {
+            let reference = existing
+                .as_ref()
+                .filter(|row| row.kind == kind)
+                .and_then(|row| row.secret_ref.clone())
+                .ok_or("ASSISTANT_KEY_REQUIRED")?;
+            let _ = self.broker.read_text(&reference)?;
+            Some(reference)
+        } else {
+            Some(self.broker.insert(SecretInput::ApiKey { api_key })?)
+        };
+        let replaced_or_removed = had_secret
+            && existing
+                .as_ref()
+                .and_then(|row| row.secret_ref.as_ref().map(|r| r.id))
+                != secret_ref.as_ref().map(|r| r.id);
+        self.write_assistant_provider_row(kind, &model, secret_ref.as_ref(), legacy_present)?;
+        if replaced_or_removed {
+            let _ = self.prune();
+        }
+        let legacy_keychain_cleanup_pending = if legacy_present {
+            self.finish_legacy_cleanup(legacy)
+        } else {
+            false
+        };
+        Ok(ProviderSettings {
+            kind,
+            model,
+            endpoint: kind.endpoint(),
+            has_key: secret_ref.is_some(),
+            legacy_keychain_cleanup_pending,
+        })
+    }
+
+    pub(crate) fn clear_assistant_provider(&mut self, legacy: &dyn LegacyKeychain) -> Result<()> {
+        let existing = self.read_assistant_provider_row()?;
+        let had_secret = existing
+            .as_ref()
+            .is_some_and(|row| row.secret_ref.is_some());
+        if had_secret {
+            self.broker.require_unlocked()?;
+        }
+        if existing
+            .as_ref()
+            .is_some_and(|row| row.legacy_cleanup_pending)
+        {
+            legacy.remove()?;
+            self.legacy_provider_absent = true;
+        } else if existing.is_none() && !self.legacy_provider_absent {
+            match legacy.remove() {
+                Ok(()) => self.legacy_provider_absent = true,
+                Err(error) if self.broker.status().mode == Mode::Standard => return Err(error),
+                Err(_) => {}
+            }
+        }
+        if existing.is_some() {
+            self.db
+                .execute("DELETE FROM assistant_provider WHERE id = 1", [])
+                .map_err(|_| DB_ERROR)?;
+            if had_secret {
+                let _ = self.prune();
+            }
+        }
+        Ok(())
     }
 
     fn reference(&self, keychain_id: &str, kind: SecretKind) -> Result<Option<SecretRef>> {
@@ -865,7 +1257,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map(|(value, _)| value)
 }
 
-async fn blocking_with_status<T: Send + 'static>(
+pub(crate) async fn blocking_with_status<T: Send + 'static>(
     app: AppHandle,
     operation: impl FnOnce(&mut Storage) -> Result<T> + Send + 'static,
 ) -> std::result::Result<(T, Status), String> {
@@ -984,11 +1376,13 @@ pub(crate) fn lock_on_screen_event(app: &AppHandle) {
 
 #[tauri::command]
 pub(crate) async fn vault_status(app: AppHandle) -> std::result::Result<Status, String> {
-    vault_action(app, |storage| {
+    let legacy = OsLegacyKeychain::for_app(&app);
+    vault_action(app, move |storage| {
         let before = storage.broker.status();
         storage.broker.auto_unlock()?;
         if before != storage.broker.status() {
             let _ = storage.prune();
+            let _ = storage.migrate_legacy_assistant_provider(&legacy);
         }
         Ok(())
     })
@@ -1000,9 +1394,11 @@ pub(crate) async fn vault_unlock(
     app: AppHandle,
     passphrase: Zeroizing<String>,
 ) -> std::result::Result<Status, String> {
+    let legacy = OsLegacyKeychain::for_app(&app);
     vault_action(app, move |storage| {
         storage.broker.unlock(passphrase)?;
         let _ = storage.prune();
+        let _ = storage.migrate_legacy_assistant_provider(&legacy);
         Ok(())
     })
     .await
@@ -1034,8 +1430,10 @@ pub(crate) async fn vault_change_mode(
 pub(crate) async fn vault_retry_keychain_cleanup(
     app: AppHandle,
 ) -> std::result::Result<Status, String> {
-    vault_action(app, |storage| {
+    let legacy = OsLegacyKeychain::for_app(&app);
+    vault_action(app, move |storage| {
         storage.broker.retry_keychain_cleanup()?;
+        storage.retry_legacy_provider_cleanup(&legacy)?;
         Ok(())
     })
     .await
@@ -1113,6 +1511,7 @@ mod tests {
         let mut storage = Storage {
             db: open_db(&path).unwrap(),
             broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
         };
         let version: u32 = storage
             .db
@@ -1246,6 +1645,20 @@ mod tests {
         assert!(db
             .execute("DELETE FROM keychains WHERE id = 'key'", [])
             .is_err());
+        let migrated_version: u32 = db
+            .query_row(
+                "SELECT version FROM schema_version WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(migrated_version, DB_VERSION);
+        let provider_rows: i64 = db
+            .query_row("SELECT count(*) FROM assistant_provider", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(provider_rows, 0);
     }
 
     #[test]
@@ -1258,6 +1671,7 @@ mod tests {
         let open = || Storage {
             db: open_db(&path).unwrap(),
             broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
         };
         let host = |id: &str, jumps: &[&str]| Host {
             id: id.into(),
@@ -1338,6 +1752,7 @@ mod tests {
         let mut storage = Storage {
             db: open_db(&path).unwrap(),
             broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
         };
         let save = |value| serde_json::from_value::<SaveKeychain>(value).unwrap();
         let password = storage
@@ -1394,6 +1809,7 @@ mod tests {
         let mut reopened = Storage {
             db: open_db(&path).unwrap(),
             broker: keychain.open_broker(dir.path(), true),
+            legacy_provider_absent: false,
         };
         assert_eq!(reopened.otp_code(&otp).unwrap().as_str(), "287082");
         let updated = reopened
@@ -1424,5 +1840,515 @@ mod tests {
                 assert!(!contents.contains(secret));
             }
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct MemoryLegacyKeychain {
+        inner: std::sync::Arc<Mutex<LegacyState>>,
+    }
+
+    #[derive(Default)]
+    struct LegacyState {
+        raw: Option<String>,
+        fail_get: bool,
+        fail_remove: bool,
+    }
+
+    impl MemoryLegacyKeychain {
+        fn with_provider(kind: ProviderKind, model: &str, api_key: &str) -> Self {
+            let value = serde_json::to_string(&Provider {
+                kind,
+                model: model.into(),
+                api_key: api_key.to_owned().into(),
+            })
+            .unwrap();
+            Self {
+                inner: std::sync::Arc::new(Mutex::new(LegacyState {
+                    raw: Some(value),
+                    ..LegacyState::default()
+                })),
+            }
+        }
+
+        fn is_empty(&self) -> bool {
+            self.inner.lock().unwrap().raw.is_none()
+        }
+
+        fn set_fail_remove(&self, fail: bool) {
+            self.inner.lock().unwrap().fail_remove = fail;
+        }
+
+        fn set_fail_get(&self, fail: bool) {
+            self.inner.lock().unwrap().fail_get = fail;
+        }
+    }
+
+    impl LegacyKeychain for MemoryLegacyKeychain {
+        fn get(&self) -> Result<Option<Provider>> {
+            let state = self.inner.lock().unwrap();
+            if state.fail_get {
+                return Err("ASSISTANT_KEYCHAIN_UNAVAILABLE");
+            }
+            match state.raw.as_deref() {
+                Some(raw) => serde_json::from_str(raw)
+                    .map(Some)
+                    .map_err(|_| "ASSISTANT_PROVIDER_INVALID"),
+                None => Ok(None),
+            }
+        }
+
+        fn remove(&self) -> Result<()> {
+            let mut state = self.inner.lock().unwrap();
+            if state.fail_remove {
+                return Err("ASSISTANT_KEYCHAIN_UNAVAILABLE");
+            }
+            state.raw = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn assistant_provider_stores_api_key_in_vault_and_survives_keychain_pruning() {
+        const FIRST_KEY: &str = "sk-fixture-assistant-first-secret";
+        const SECOND_KEY: &str = "sk-fixture-assistant-second-secret";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let keychain = MemoryKeychain::default();
+        let legacy = MemoryLegacyKeychain::default();
+        let mut storage = Storage {
+            db: open_db(&path).unwrap(),
+            broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+
+        assert!(!has_vault_credentials(&storage.db).unwrap());
+        assert_eq!(
+            storage.save_assistant_provider(
+                ProviderKind::Openai,
+                "gpt-4o-mini".into(),
+                "".to_owned().into(),
+                &legacy,
+            ),
+            Err("ASSISTANT_KEY_REQUIRED")
+        );
+        assert_eq!(
+            storage.save_assistant_provider(
+                ProviderKind::Openai,
+                "gpt-4o-mini".into(),
+                "bad\nkey".to_owned().into(),
+                &legacy,
+            ),
+            Err("ASSISTANT_PROVIDER_INVALID")
+        );
+        assert_eq!(
+            storage
+                .save_keychain(SaveKeychain {
+                    id: "bad-kind".into(),
+                    name: "Not SSH".into(),
+                    kind: SecretKind::ApiKey,
+                    username: String::new(),
+                    material: Some(SecretInput::ApiKey {
+                        api_key: FIRST_KEY.to_owned().into(),
+                    }),
+                    passphrase: None,
+                    clear_passphrase: None,
+                    otp: None,
+                    clear_otp: None,
+                })
+                .err(),
+            Some(secrets::INVALID_SECRET)
+        );
+
+        let saved = storage
+            .save_assistant_provider(
+                ProviderKind::Openai,
+                " gpt-4o-mini ".into(),
+                format!(" {FIRST_KEY} ").into(),
+                &legacy,
+            )
+            .unwrap();
+        assert_eq!(saved.kind, ProviderKind::Openai);
+        assert_eq!(saved.model, "gpt-4o-mini");
+        assert!(saved.has_key);
+        assert!(!saved.legacy_keychain_cleanup_pending);
+        assert!(!serde_json::to_string(&saved).unwrap().contains(FIRST_KEY));
+        assert!(has_vault_credentials(&storage.db).unwrap());
+        let first_ref = storage
+            .read_assistant_provider_row()
+            .unwrap()
+            .unwrap()
+            .secret_ref
+            .unwrap();
+
+        // Editing the model without a replacement key reuses the same vault record.
+        let renamed = storage
+            .save_assistant_provider(
+                ProviderKind::Openai,
+                "gpt-4.1-mini".into(),
+                String::new().into(),
+                &legacy,
+            )
+            .unwrap();
+        assert_eq!(renamed.model, "gpt-4.1-mini");
+        assert_eq!(
+            storage
+                .read_assistant_provider_row()
+                .unwrap()
+                .unwrap()
+                .secret_ref
+                .unwrap()
+                .id,
+            first_ref.id
+        );
+        assert_eq!(
+            storage.save_assistant_provider(
+                ProviderKind::Anthropic,
+                "claude-sonnet".into(),
+                String::new().into(),
+                &legacy,
+            ),
+            Err("ASSISTANT_KEY_REQUIRED")
+        );
+
+        // Saving and removing an SSH keychain runs prune() and must keep the assistant API key.
+        storage
+            .save_keychain(SaveKeychain {
+                id: "ssh-pw".into(),
+                name: "SSH".into(),
+                kind: SecretKind::Password,
+                username: "operator".into(),
+                material: Some(SecretInput::Password {
+                    password: FIXTURE.to_owned().into(),
+                }),
+                passphrase: None,
+                clear_passphrase: None,
+                otp: None,
+                clear_otp: None,
+            })
+            .unwrap();
+        storage.remove_keychain("ssh-pw").unwrap();
+        assert!(storage.keychains().unwrap().is_empty());
+        assert_eq!(
+            storage
+                .load_assistant_provider(&legacy)
+                .unwrap()
+                .unwrap()
+                .api_key
+                .as_str(),
+            FIRST_KEY
+        );
+
+        // Replacing the key writes a new vault record and prunes the old one.
+        storage
+            .save_assistant_provider(
+                ProviderKind::Openai,
+                "gpt-4.1-mini".into(),
+                SECOND_KEY.to_owned().into(),
+                &legacy,
+            )
+            .unwrap();
+        let second_ref = storage
+            .read_assistant_provider_row()
+            .unwrap()
+            .unwrap()
+            .secret_ref
+            .unwrap();
+        assert_ne!(second_ref.id, first_ref.id);
+        assert!(storage.broker.read_text(&first_ref).is_err());
+        assert_eq!(
+            storage
+                .load_assistant_provider(&legacy)
+                .unwrap()
+                .unwrap()
+                .api_key
+                .as_str(),
+            SECOND_KEY
+        );
+
+        for file in [DB_FILENAME, "vault.snap", "vault.meta.json"] {
+            let data = std::fs::read(dir.path().join(file)).unwrap();
+            let content = String::from_utf8_lossy(&data);
+            assert!(!content.contains(FIRST_KEY));
+            assert!(!content.contains(SECOND_KEY));
+        }
+
+        // Switching to Ollama removes the API key record from Stronghold.
+        let ollama = storage
+            .save_assistant_provider(
+                ProviderKind::Ollama,
+                "llama3.2".into(),
+                String::new().into(),
+                &legacy,
+            )
+            .unwrap();
+        assert!(!ollama.has_key);
+        assert!(!has_vault_credentials(&storage.db).unwrap());
+        assert!(storage.broker.read_text(&second_ref).is_err());
+
+        storage
+            .save_assistant_provider(
+                ProviderKind::Deepseek,
+                "deepseek-chat".into(),
+                FIRST_KEY.to_owned().into(),
+                &legacy,
+            )
+            .unwrap();
+        let third_ref = storage
+            .read_assistant_provider_row()
+            .unwrap()
+            .unwrap()
+            .secret_ref
+            .unwrap();
+        storage.clear_assistant_provider(&legacy).unwrap();
+        assert!(storage
+            .assistant_provider_settings(&legacy)
+            .unwrap()
+            .is_none());
+        assert!(storage.broker.read_text(&third_ref).is_err());
+        assert!(!has_vault_credentials(&storage.db).unwrap());
+    }
+
+    #[test]
+    fn assistant_provider_respects_hardened_lock_and_allows_ollama() {
+        const PASSPHRASE: &str = "fixture hardened passphrase";
+        const API_KEY: &str = "sk-fixture-hardened-secret";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let keychain = MemoryKeychain::default();
+        let legacy = MemoryLegacyKeychain::default();
+        let mut storage = Storage {
+            db: open_db(&path).unwrap(),
+            broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+        storage
+            .save_assistant_provider(
+                ProviderKind::Anthropic,
+                "claude-3-7-sonnet".into(),
+                API_KEY.to_owned().into(),
+                &legacy,
+            )
+            .unwrap();
+        storage
+            .broker
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .unwrap();
+        assert!(storage.broker.lock());
+
+        // Metadata remains readable while locked; secret reads and mutations are blocked.
+        let meta = storage
+            .assistant_provider_settings(&legacy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(meta.kind, ProviderKind::Anthropic);
+        assert_eq!(meta.model, "claude-3-7-sonnet");
+        assert!(meta.has_key);
+        assert_eq!(
+            storage.load_assistant_provider(&legacy).err(),
+            Some(secrets::LOCKED)
+        );
+        assert_eq!(
+            storage.save_assistant_provider(
+                ProviderKind::Anthropic,
+                "claude-4".into(),
+                String::new().into(),
+                &legacy,
+            ),
+            Err(secrets::LOCKED)
+        );
+        assert_eq!(
+            storage.save_assistant_provider(
+                ProviderKind::Ollama,
+                "llama3.2".into(),
+                String::new().into(),
+                &legacy,
+            ),
+            Err(secrets::LOCKED)
+        );
+        assert_eq!(
+            storage.clear_assistant_provider(&legacy),
+            Err(secrets::LOCKED)
+        );
+
+        storage.broker.unlock(PASSPHRASE.to_owned().into()).unwrap();
+        assert_eq!(
+            storage
+                .load_assistant_provider(&legacy)
+                .unwrap()
+                .unwrap()
+                .api_key
+                .as_str(),
+            API_KEY
+        );
+        storage
+            .save_assistant_provider(
+                ProviderKind::Ollama,
+                "llama3.2".into(),
+                String::new().into(),
+                &legacy,
+            )
+            .unwrap();
+        assert!(storage.broker.lock());
+        assert_eq!(
+            storage
+                .load_assistant_provider(&legacy)
+                .unwrap()
+                .unwrap()
+                .model,
+            "llama3.2"
+        );
+        storage
+            .save_assistant_provider(
+                ProviderKind::Ollama,
+                "qwen2.5-coder".into(),
+                String::new().into(),
+                &legacy,
+            )
+            .unwrap();
+        storage.clear_assistant_provider(&legacy).unwrap();
+        assert!(storage
+            .assistant_provider_settings(&legacy)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn migrates_legacy_assistant_provider_keychain_and_retries_cleanup() {
+        const PASSPHRASE: &str = "fixture migration passphrase";
+        const LEGACY_KEY: &str = "sk-fixture-legacy-keychain-secret";
+
+        // 1. Standard mode migration with initial legacy delete failure and retry.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let keychain = MemoryKeychain::default();
+        let legacy =
+            MemoryLegacyKeychain::with_provider(ProviderKind::Openai, "gpt-4o-mini", LEGACY_KEY);
+        legacy.set_fail_remove(true);
+        let mut storage = Storage {
+            db: open_db(&path).unwrap(),
+            broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+        let settings = storage
+            .assistant_provider_settings(&legacy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings.kind, ProviderKind::Openai);
+        assert!(settings.has_key);
+        assert!(settings.legacy_keychain_cleanup_pending);
+        assert!(!legacy.is_empty());
+        assert_eq!(
+            storage.clear_assistant_provider(&legacy),
+            Err("ASSISTANT_KEYCHAIN_UNAVAILABLE")
+        );
+        legacy.set_fail_remove(false);
+        storage.retry_legacy_provider_cleanup(&legacy).unwrap();
+        assert!(legacy.is_empty());
+        let cleaned = storage
+            .assistant_provider_settings(&legacy)
+            .unwrap()
+            .unwrap();
+        assert!(!cleaned.legacy_keychain_cleanup_pending);
+        assert_eq!(
+            storage
+                .load_assistant_provider(&legacy)
+                .unwrap()
+                .unwrap()
+                .api_key
+                .as_str(),
+            LEGACY_KEY
+        );
+
+        // 2. Hardened locked mode defers migration without deleting the legacy entry.
+        let dir2 = tempfile::tempdir().unwrap();
+        let path2 = dir2.path().join(DB_FILENAME);
+        let keychain2 = MemoryKeychain::default();
+        let legacy2 = MemoryLegacyKeychain::with_provider(
+            ProviderKind::Deepseek,
+            "deepseek-chat",
+            LEGACY_KEY,
+        );
+        let mut storage2 = Storage {
+            db: open_db(&path2).unwrap(),
+            broker: keychain2.open_broker(dir2.path(), false),
+            legacy_provider_absent: false,
+        };
+        storage2.broker.auto_unlock().unwrap();
+        storage2
+            .broker
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .unwrap();
+        assert!(storage2.broker.lock());
+
+        let deferred = storage2
+            .assistant_provider_settings(&legacy2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(deferred.kind, ProviderKind::Deepseek);
+        assert!(deferred.has_key);
+        assert!(!legacy2.is_empty());
+        assert!(storage2.read_assistant_provider_row().unwrap().is_none());
+        assert_eq!(
+            storage2.load_assistant_provider(&legacy2).err(),
+            Some(secrets::LOCKED)
+        );
+        assert_eq!(
+            storage2.save_assistant_provider(
+                ProviderKind::Deepseek,
+                "deepseek-reasoner".into(),
+                String::new().into(),
+                &legacy2,
+            ),
+            Err(secrets::LOCKED)
+        );
+
+        storage2
+            .broker
+            .unlock(PASSPHRASE.to_owned().into())
+            .unwrap();
+        storage2
+            .migrate_legacy_assistant_provider(&legacy2)
+            .unwrap();
+        assert!(legacy2.is_empty());
+        assert!(storage2.read_assistant_provider_row().unwrap().is_some());
+        assert_eq!(
+            storage2
+                .load_assistant_provider(&legacy2)
+                .unwrap()
+                .unwrap()
+                .api_key
+                .as_str(),
+            LEGACY_KEY
+        );
+
+        // 3. Hardened mode without an OS keychain still loads empty metadata and saves Ollama.
+        let dir3 = tempfile::tempdir().unwrap();
+        let path3 = dir3.path().join(DB_FILENAME);
+        let keychain3 = MemoryKeychain::default();
+        let broken_legacy = MemoryLegacyKeychain::default();
+        broken_legacy.set_fail_get(true);
+        let mut storage3 = Storage {
+            db: open_db(&path3).unwrap(),
+            broker: keychain3.open_broker(dir3.path(), false),
+            legacy_provider_absent: false,
+        };
+        storage3.broker.auto_unlock().unwrap();
+        storage3
+            .broker
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .unwrap();
+        assert!(storage3.broker.lock());
+        assert!(storage3
+            .assistant_provider_settings(&broken_legacy)
+            .unwrap()
+            .is_none());
+        assert!(storage3
+            .save_assistant_provider(
+                ProviderKind::Ollama,
+                "llama3.2".into(),
+                String::new().into(),
+                &broken_legacy,
+            )
+            .is_ok());
     }
 }

@@ -25,23 +25,52 @@
         v-model="apiKey"
         type="password"
         :disabled="busy"
-        :required="assistantProvider?.kind !== kind"
+        :required="!hasSavedKey"
         maxlength="1500"
       />
-      <small v-if="assistantProvider?.kind === kind">{{ $t('assistant.keepKey') }}</small>
+      <small v-if="hasSavedKey">{{ $t('assistant.keepKey') }}</small>
     </label>
     <p class="provider-endpoint">{{ providerDefaults[kind].endpoint }}</p>
-    <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
+    <p v-if="error" class="page-notice provider-notice" role="alert">
+      <span>{{ $t(error) }}</span>
+      <RouterLink
+        v-if="error === 'vault.lockedHelp'"
+        :to="{ name: 'Settings', query: { section: 'vault' } }"
+      >
+        {{ $t('vault.unlock') }}
+      </RouterLink>
+    </p>
     <p v-else-if="status" role="status">{{ $t(status) }}</p>
+    <div v-if="assistantProvider?.legacyKeychainCleanupPending" class="cleanup-notice">
+      <p role="status">{{ $t('assistant.legacyKeychainCleanup') }}</p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        :disabled="busy"
+        :pending="pendingAction === 'cleanup'"
+        :pending-label="$t('vault.working')"
+        @click="retryCleanup"
+      >
+        {{ $t('common.retry') }}
+      </Button>
+    </div>
     <div class="provider-actions">
-      <Button type="submit" :disabled="busy">
-        {{ $t(busy ? 'assistant.saving' : 'assistant.saveProvider') }}
+      <Button
+        type="submit"
+        :disabled="busy"
+        :pending="pendingAction === 'save'"
+        :pending-label="$t('assistant.saving')"
+      >
+        {{ $t('assistant.saveProvider') }}
       </Button>
       <Button
         v-if="assistantProvider"
         type="button"
         variant="outline"
         :disabled="busy"
+        :pending="pendingAction === 'clear'"
+        :pending-label="$t('vault.working')"
         @click="clear"
       >
         {{ $t('assistant.clearProvider') }}
@@ -66,8 +95,15 @@
     </label>
     <p v-if="rulesError" class="page-notice" role="alert">{{ $t(rulesError) }}</p>
     <p v-else-if="rulesSaved" role="status">{{ $t('assistant.commandRulesSaved') }}</p>
-    <Button type="submit" variant="outline" class="justify-self-start" :disabled="savingRules">
-      {{ $t(savingRules ? 'assistant.saving' : 'assistant.saveCommandRules') }}
+    <Button
+      type="submit"
+      variant="outline"
+      class="justify-self-start"
+      :disabled="savingRules"
+      :pending="savingRules && rulesSubmitting"
+      :pending-label="$t('assistant.saving')"
+    >
+      {{ $t('assistant.saveCommandRules') }}
     </Button>
   </form>
 </template>
@@ -84,17 +120,25 @@ import {
   type ProviderKind,
   type ProviderSettings,
 } from '@/common/assistant';
+import { retryVaultKeychainCleanup } from '@/common/vault';
+import { useVaultStore } from '@/store/vaultStore';
 
+const vault = useVaultStore();
 const kind = ref<ProviderKind>('openai');
 const model = ref(providerDefaults.openai.model);
 const apiKey = ref('');
 const error = ref('');
 const status = ref('');
-const busy = ref(false);
+const pendingAction = ref<'' | 'load' | 'save' | 'clear' | 'cleanup'>('');
+const busy = computed(() => pendingAction.value !== '');
+const hasSavedKey = computed(
+  () => assistantProvider.value?.kind === kind.value && assistantProvider.value.hasKey !== false,
+);
 const blockedPatterns = ref('');
 const rulesError = ref('');
 const rulesSaved = ref(false);
 const savingRules = ref(false);
+const rulesSubmitting = ref(false);
 
 const changeProvider = () => {
   apiKey.value = '';
@@ -107,7 +151,7 @@ const changeProvider = () => {
 };
 
 onMounted(async () => {
-  busy.value = true;
+  pendingAction.value = 'load';
   try {
     await loadAssistantProvider();
     kind.value = assistantProvider.value?.kind ?? 'openai';
@@ -115,9 +159,19 @@ onMounted(async () => {
   } catch (failure) {
     error.value = assistantErrorKey(failure);
   } finally {
-    busy.value = false;
+    pendingAction.value = '';
   }
 });
+
+watch(
+  () => vault.status?.locked,
+  (locked, wasLocked) => {
+    if (wasLocked && locked === false && error.value === 'vault.lockedHelp') {
+      error.value = '';
+      void loadAssistantProvider().catch(() => {});
+    }
+  },
+);
 
 onMounted(async () => {
   savingRules.value = true;
@@ -135,6 +189,7 @@ const saveRules = async () => {
   rulesError.value = '';
   rulesSaved.value = false;
   savingRules.value = true;
+  rulesSubmitting.value = true;
   try {
     const patterns = blockedPatterns.value
       .split('\n')
@@ -149,6 +204,7 @@ const saveRules = async () => {
       : 'assistant.commandRulesUnavailable';
   } finally {
     savingRules.value = false;
+    rulesSubmitting.value = false;
   }
 };
 
@@ -156,7 +212,7 @@ const save = async () => {
   if (busy.value || !model.value.trim()) return;
   error.value = '';
   status.value = '';
-  busy.value = true;
+  pendingAction.value = 'save';
   try {
     assistantProvider.value = await invoke<ProviderSettings>('save_assistant_provider', {
       kind: kind.value,
@@ -168,7 +224,7 @@ const save = async () => {
   } catch (failure) {
     error.value = assistantErrorKey(failure);
   } finally {
-    busy.value = false;
+    pendingAction.value = '';
   }
 };
 
@@ -176,7 +232,7 @@ const clear = async () => {
   if (busy.value) return;
   error.value = '';
   status.value = '';
-  busy.value = true;
+  pendingAction.value = 'clear';
   try {
     await invoke('clear_assistant_provider');
     assistantProvider.value = null;
@@ -185,7 +241,22 @@ const clear = async () => {
   } catch (failure) {
     error.value = assistantErrorKey(failure);
   } finally {
-    busy.value = false;
+    pendingAction.value = '';
+  }
+};
+
+const retryCleanup = async () => {
+  if (busy.value) return;
+  error.value = '';
+  status.value = '';
+  pendingAction.value = 'cleanup';
+  try {
+    vault.apply(await retryVaultKeychainCleanup());
+    await loadAssistantProvider();
+  } catch (failure) {
+    error.value = assistantErrorKey(failure);
+  } finally {
+    pendingAction.value = '';
   }
 };
 </script>
@@ -223,6 +294,28 @@ const clear = async () => {
 small {
   color: hsl(var(--muted-foreground));
   overflow-wrap: anywhere;
+}
+.provider-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+}
+.provider-notice a {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cleanup-notice {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--surface));
+  color: hsl(var(--muted-foreground));
+  font-size: 13px;
 }
 .provider-actions {
   display: flex;

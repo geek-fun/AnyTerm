@@ -230,7 +230,7 @@ export const zhCN = {
     unavailable: '无法同步 GEEKFUN 账户，请重试。',
   },
   assistant: {
-    providerDescription: '选择终端助手使用的模型。API 密钥保存在系统钥匙串中。',
+    providerDescription: '选择终端助手使用的模型。API 密钥保存在加密的凭据保险库中。',
     provider: '模型服务商',
     model: '模型 ID',
     apiKey: 'API 密钥',
@@ -275,6 +275,8 @@ export const zhCN = {
     pasteUnavailable: '此终端未启用括号粘贴。请复制命令后自行粘贴。',
     invalidInput: '请缩短消息或移除附加输出后重试。',
     keychainUnavailable: '无法访问系统钥匙串。请解锁后重试。',
+    legacyKeychainCleanup:
+      '你的 API 密钥已迁移到凭据保险库，但 AnyTerm 未能从系统钥匙串移除旧副本。请在钥匙串可用时重试。',
     keyRequired: '请输入此服务商的 API 密钥。',
     invalidProvider: '请检查模型 ID 和 API 密钥。',
     providerRequired: '请先配置模型服务商。',
@@ -293,7 +295,7 @@ export const zhCN = {
   },
   vault: {
     title: '凭据保险库',
-    description: '管理 AnyTerm 解锁已保存 SSH 凭据的方式。',
+    description: '管理 AnyTerm 解锁已保存的 SSH 凭据和助手 API 密钥的方式。',
     standard: '标准模式',
     hardened: '强化模式',
     standardHelp: '系统钥匙串会自动解锁加密的保险库。',

@@ -122,3 +122,114 @@ test('the account gate leaves SSH available and sends agent setup to GEEKFUN sig
   ).toBeVisible();
   expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('start_anyterm_sign_in');
 });
+
+test('assistant stays hidden when no model provider is configured', async ({ page }) => {
+  await page.addInitScript(installDesktopFixture, { assistant: false, ultimate: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Connected' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Set up assistant' })).toBeVisible();
+});
+
+test('assistant provider uses the credential vault with unlock recovery and stable controls', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { hardenedVault: true, ultimate: true });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'Assistant', exact: true }).click();
+  await expect(page.getByText('encrypted credential vault', { exact: false })).toBeVisible();
+
+  const apiKey = page.getByLabel('API key');
+  const saveButton = page.getByRole('button', { name: 'Save provider' });
+  await apiKey.fill('sk-fixture-secret-key');
+  await page.evaluate(() => window.anytermFixture.defer('save_assistant_provider'));
+  const bounds = await saveButton.boundingBox();
+  await saveButton.click();
+  const pending = page.getByRole('button', { name: 'Saving…' });
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(bounds);
+  await apiKey.evaluate(input => input.closest('form')?.requestSubmit());
+  expect(
+    await page.evaluate(
+      () =>
+        window.anytermFixture.calls.filter(command => command === 'save_assistant_provider').length,
+    ),
+  ).toBe(1);
+  await page.evaluate(() => window.anytermFixture.settle('save_assistant_provider'));
+
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('Unlock the credential vault in Settings and try again.');
+  await alert.getByRole('link', { name: 'Unlock vault' }).click();
+  await page.getByLabel('Vault passphrase').fill('test fixture passphrase');
+  await page.getByLabel('Vault passphrase').press('Enter');
+  await expect(page.getByRole('button', { name: 'Lock vault' })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Assistant', exact: true }).click();
+  await page.getByLabel('API key').fill('sk-fixture-secret-key');
+  await page.getByRole('button', { name: 'Save provider' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Provider saved.' })).toBeVisible();
+  await expect(page.getByLabel('API key')).toHaveValue('');
+  await expect(page.getByText('Leave blank to keep the saved key.')).toBeVisible();
+
+  // Updating the model ID without re-entering the API key keeps the vaulted key.
+  await page.getByLabel('Model ID').fill('gpt-4.1-mini');
+  await page.getByRole('button', { name: 'Save provider' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Provider saved.' })).toBeVisible();
+  const savedArgs = await page.evaluate(() =>
+    window.anytermFixture.arguments.filter(([command]) => command === 'save_assistant_provider'),
+  );
+  expect(savedArgs.at(-1)?.[1]).toEqual({ kind: 'openai', model: 'gpt-4.1-mini', apiKey: '' });
+  expect(
+    await page.evaluate(() => JSON.stringify(localStorage).includes('sk-fixture-secret-key')),
+  ).toBe(false);
+
+  // Locking the vault keeps context usage readable, preserves drafts, and recovers after unlock.
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  await expect(panel.getByText('Context 30 / 4000 tokens')).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.lockVault());
+  await panel.getByRole('textbox', { name: 'Message' }).fill('Explain disk usage');
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  const panelAlert = panel.getByRole('alert');
+  await expect(panelAlert).toContainText('Unlock the credential vault in Settings and try again.');
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
+
+  await panelAlert.getByRole('link', { name: 'Unlock vault' }).click();
+  await page.getByLabel('Vault passphrase').fill('test fixture passphrase');
+  await page.getByLabel('Vault passphrase').press('Enter');
+  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await expect(panel.getByRole('alert')).toBeHidden();
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(panel.getByText('Show the current directory.')).toBeVisible();
+});
+
+test('legacy assistant keychain cleanup retry works in compact dark Simplified Chinese UI', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 590, height: 700 });
+  await page.addInitScript(installDesktopFixture, {
+    assistantConfig: {
+      kind: 'openai',
+      model: 'gpt-4o-mini',
+      hasKey: true,
+      legacyKeychainCleanupPending: true,
+    },
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Language' }).click();
+  await page.getByRole('option', { name: '简体中文' }).click();
+  await page.getByRole('link', { name: '助手', exact: true }).click();
+  await expect(page.getByText('API 密钥保存在加密的凭据保险库中', { exact: false })).toBeVisible();
+  await expect(page.getByText('未能从系统钥匙串移除旧副本', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: '重试' }).click();
+  await expect(page.getByText('未能从系统钥匙串移除旧副本', { exact: false })).toBeHidden();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).toContain(
+    'vault_retry_keychain_cleanup',
+  );
+});

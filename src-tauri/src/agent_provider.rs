@@ -1,9 +1,11 @@
+use crate::{secrets, storage};
 use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+use zeroize::Zeroizing;
 
-const SERVICE: &str = "club.geekfun.anyterm";
-const ACCOUNT: &str = "terminal-assistant-provider";
+const LEGACY_ACCOUNT: &str = "terminal-assistant-provider";
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ProviderKind {
     Openai,
@@ -13,6 +15,25 @@ pub(crate) enum ProviderKind {
 }
 
 impl ProviderKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Deepseek => "deepseek",
+            Self::Ollama => "ollama",
+        }
+    }
+
+    pub(crate) fn from_str(raw: &str) -> Option<Self> {
+        match raw {
+            "openai" => Some(Self::Openai),
+            "anthropic" => Some(Self::Anthropic),
+            "deepseek" => Some(Self::Deepseek),
+            "ollama" => Some(Self::Ollama),
+            _ => None,
+        }
+    }
+
     pub(crate) fn endpoint(self) -> &'static str {
         match self {
             Self::Openai => "https://api.openai.com",
@@ -34,98 +55,127 @@ impl ProviderKind {
 pub(crate) struct Provider {
     pub kind: ProviderKind,
     pub model: String,
-    pub api_key: String,
+    pub api_key: Zeroizing<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProviderSettings {
-    kind: ProviderKind,
-    model: String,
-    endpoint: &'static str,
+    pub kind: ProviderKind,
+    pub model: String,
+    pub endpoint: &'static str,
+    pub has_key: bool,
+    pub legacy_keychain_cleanup_pending: bool,
 }
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, ACCOUNT).map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE".into())
-}
-
-fn read(entry: &keyring::Entry) -> Result<Option<Provider>, String> {
-    match entry.get_password() {
-        Ok(value) => serde_json::from_str(&value)
-            .map(Some)
-            .map_err(|_| "ASSISTANT_PROVIDER_INVALID".into()),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(_) => Err("ASSISTANT_KEYCHAIN_UNAVAILABLE".into()),
-    }
-}
-
-pub(crate) async fn load() -> Result<Option<Provider>, String> {
-    tokio::task::spawn_blocking(|| read(&entry()?))
-        .await
-        .map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE")?
-}
-
-#[tauri::command]
-pub(crate) async fn get_assistant_provider() -> Result<Option<ProviderSettings>, String> {
-    Ok(load().await?.map(|provider| ProviderSettings {
-        kind: provider.kind,
-        model: provider.model,
-        endpoint: provider.kind.endpoint(),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn save_assistant_provider(
-    kind: ProviderKind,
-    model: String,
-    api_key: String,
-) -> Result<ProviderSettings, String> {
+pub(crate) fn validate_fields(
+    model: &str,
+    api_key: &str,
+) -> Result<(String, Zeroizing<String>), &'static str> {
     let model = model.trim().to_owned();
+    let trimmed_key = api_key.trim();
     if model.is_empty()
         || model.len() > 200
         || model.chars().any(char::is_control)
         || api_key.len() > 1500
+        || trimmed_key.chars().any(char::is_control)
     {
-        return Err("ASSISTANT_PROVIDER_INVALID".into());
+        return Err("ASSISTANT_PROVIDER_INVALID");
     }
-    tokio::task::spawn_blocking(move || {
-        let entry = entry()?;
-        let api_key = if kind == ProviderKind::Ollama {
-            String::new()
-        } else if api_key.trim().is_empty() {
-            read(&entry)?
-                .filter(|provider| provider.kind == kind)
-                .map(|provider| provider.api_key)
-                .ok_or("ASSISTANT_KEY_REQUIRED")?
-        } else {
-            api_key.trim().to_owned()
-        };
+    Ok((model, Zeroizing::new(trimmed_key.to_owned())))
+}
 
-        let config = Provider {
-            kind,
-            model,
-            api_key,
-        };
-        let encoded = serde_json::to_string(&config).map_err(|_| "ASSISTANT_PROVIDER_INVALID")?;
-        entry
-            .set_password(&encoded)
-            .map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE")?;
-        Ok(ProviderSettings {
-            kind,
-            model: config.model,
-            endpoint: kind.endpoint(),
-        })
+/// Legacy OS keychain access is injectable so migration tests never touch the user's keychain.
+pub(crate) trait LegacyKeychain: Send + Sync {
+    fn get(&self) -> Result<Option<Provider>, &'static str>;
+    fn remove(&self) -> Result<(), &'static str>;
+}
+
+pub(crate) struct OsLegacyKeychain(String);
+
+impl OsLegacyKeychain {
+    pub(crate) fn for_app(app: &AppHandle) -> Self {
+        Self(app.config().identifier.clone())
+    }
+
+    fn entry(&self) -> Result<keyring::Entry, &'static str> {
+        keyring::Entry::new(&self.0, LEGACY_ACCOUNT).map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE")
+    }
+}
+
+impl LegacyKeychain for OsLegacyKeychain {
+    fn get(&self) -> Result<Option<Provider>, &'static str> {
+        match self.entry()?.get_password() {
+            Ok(value) => {
+                let value = Zeroizing::new(value);
+                serde_json::from_str(&value)
+                    .map(Some)
+                    .map_err(|_| "ASSISTANT_PROVIDER_INVALID")
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("ASSISTANT_KEYCHAIN_UNAVAILABLE"),
+        }
+    }
+
+    fn remove(&self) -> Result<(), &'static str> {
+        match self.entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err("ASSISTANT_KEYCHAIN_UNAVAILABLE"),
+        }
+    }
+}
+
+pub(crate) async fn load(app: &AppHandle) -> Result<Option<Provider>, String> {
+    let legacy = OsLegacyKeychain::for_app(app);
+    let (provider, status) = storage::blocking_with_status(app.clone(), move |storage| {
+        storage.load_assistant_provider(&legacy)
+    })
+    .await?;
+    if status.locked
+        && provider
+            .as_ref()
+            .is_some_and(|item| item.kind != ProviderKind::Ollama)
+    {
+        return Err(secrets::LOCKED.into());
+    }
+    Ok(provider)
+}
+
+pub(crate) async fn load_metadata(app: &AppHandle) -> Result<Option<ProviderSettings>, String> {
+    let legacy = OsLegacyKeychain::for_app(app);
+    storage::blocking(app.clone(), move |storage| {
+        storage.assistant_provider_settings(&legacy)
     })
     .await
-    .map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE")?
 }
 
 #[tauri::command]
-pub(crate) async fn clear_assistant_provider() -> Result<(), String> {
-    tokio::task::spawn_blocking(|| match entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("ASSISTANT_KEYCHAIN_UNAVAILABLE".into()),
+pub(crate) async fn get_assistant_provider(
+    app: AppHandle,
+) -> Result<Option<ProviderSettings>, String> {
+    load_metadata(&app).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_assistant_provider(
+    app: AppHandle,
+    kind: ProviderKind,
+    model: String,
+    api_key: Zeroizing<String>,
+) -> Result<ProviderSettings, String> {
+    let (model, api_key) = validate_fields(&model, &api_key).map_err(str::to_owned)?;
+    let legacy = OsLegacyKeychain::for_app(&app);
+    storage::blocking(app, move |storage| {
+        storage.save_assistant_provider(kind, model, api_key, &legacy)
     })
     .await
-    .map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE")?
+}
+
+#[tauri::command]
+pub(crate) async fn clear_assistant_provider(app: AppHandle) -> Result<(), String> {
+    let legacy = OsLegacyKeychain::for_app(&app);
+    storage::blocking(app, move |storage| {
+        storage.clear_assistant_provider(&legacy)
+    })
+    .await
 }

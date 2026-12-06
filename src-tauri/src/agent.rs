@@ -307,7 +307,7 @@ pub(crate) async fn run_agent_loop(
     let _reservation = runtime.reserve(&session_id)?;
     sessions.output(&connection_id, &session_id).await?;
     crate::account::require(&app).await.map_err(str::to_owned)?;
-    let settings = load_agent_settings().await?;
+    let settings = load_agent_settings(&app).await?;
     let db = runtime.database(&app).await?;
     ensure_conversation(db.clone(), session_id.clone()).await?;
     sessions.output(&connection_id, &session_id).await?;
@@ -330,11 +330,23 @@ pub(crate) async fn run_agent_loop(
     .await
 }
 
-async fn load_agent_settings() -> Result<Value, String> {
-    let provider = agent_provider::load()
+async fn load_agent_settings(app: &AppHandle) -> Result<Value, String> {
+    let provider = agent_provider::load(app)
         .await?
         .ok_or("ASSISTANT_PROVIDER_REQUIRED")?;
     agent_settings(&provider, provider.kind.endpoint())
+}
+
+async fn load_agent_context_settings(app: &AppHandle) -> Result<Value, String> {
+    let metadata = agent_provider::load_metadata(app)
+        .await?
+        .ok_or("ASSISTANT_PROVIDER_REQUIRED")?;
+    let provider = agent_provider::Provider {
+        kind: metadata.kind,
+        model: metadata.model,
+        api_key: zeroize::Zeroizing::new(String::new()),
+    };
+    agent_settings(&provider, metadata.endpoint)
 }
 
 fn agent_settings(provider: &agent_provider::Provider, endpoint: &str) -> Result<Value, String> {
@@ -344,7 +356,7 @@ fn agent_settings(provider: &agent_provider::Provider, endpoint: &str) -> Result
     Ok(json!({
         "provider": provider.kind,
         "apiCompatibility": provider.kind.compatibility(),
-        "apiKey": provider.api_key,
+        "apiKey": provider.api_key.as_str(),
         "baseUrl": endpoint,
         "model": provider.model,
         "proxyMode": "none",
@@ -369,7 +381,7 @@ pub(crate) async fn get_agent_context_usage(
 ) -> Result<ContextUsage, String> {
     sessions.output(&connection_id, &session_id).await?;
     crate::account::require(&app).await.map_err(str::to_owned)?;
-    let settings = load_agent_settings().await?;
+    let settings = load_agent_context_settings(&app).await?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
     let usage = loop_runner::get_agent_context_usage(&session_id, &settings, &store).await?;
     serde_json::from_value(usage).map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE".into())
@@ -392,7 +404,7 @@ pub(crate) async fn compact_agent_session(
     let _reservation = runtime.reserve(&session_id)?;
     sessions.output(&connection_id, &session_id).await?;
     crate::account::require(&app).await.map_err(str::to_owned)?;
-    let settings = load_agent_settings().await?;
+    let settings = load_agent_settings(&app).await?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
     sessions.output(&connection_id, &session_id).await?;
     if !crate::account::check_current(&app) {
@@ -551,7 +563,7 @@ mod tests {
         let provider = agent_provider::Provider {
             kind: agent_provider::ProviderKind::Ollama,
             model: "fixture".into(),
-            api_key: String::new(),
+            api_key: zeroize::Zeroizing::new(String::new()),
         };
         let settings = agent_settings(&provider, &format!("http://{address}")).unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
