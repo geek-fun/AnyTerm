@@ -159,8 +159,10 @@ dependencies = [
  "data-encoding",
  "data-studio-agent",
  "dirs 6.0.0",
+ "dunce",
  "futures-util",
  "getrandom 0.4.3",
+ "glob",
  "hmac 0.12.1",
  "iota_stronghold",
  "keyring",
@@ -192,6 +194,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "winreg",
  "zbus 5.19.0",
  "zeroize",
 ]

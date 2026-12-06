@@ -16,6 +16,7 @@
       <Tabs v-model="activeTab" class="grid gap-3">
         <TabsList class="w-full">
           <TabsTrigger value="connection">{{ $t('sshRoute.connection') }}</TabsTrigger>
+          <TabsTrigger value="organization">{{ $t('hostLibrary.organization') }}</TabsTrigger>
           <TabsTrigger value="route">{{ $t('sshRoute.title') }}</TabsTrigger>
           <TabsTrigger value="forwarding">{{ $t('forwarding.title') }}</TabsTrigger>
         </TabsList>
@@ -76,7 +77,10 @@
                 </SelectContent>
               </Select>
             </div>
-            <div v-if="method !== 'password'" class="grid gap-1.5">
+            <div
+              v-if="method !== 'password' || !selectedKeychain?.username.trim()"
+              class="grid gap-1.5"
+            >
               <Label for="conn-username">{{ $t('secret.username') }}</Label>
               <Input
                 id="conn-username"
@@ -178,7 +182,7 @@
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem v-if="!needsKeychain" :value="automatic">{{
-                    $t('sshAuth.none')
+                    $t(method === 'password' ? 'sshAuth.askForPassword' : 'sshAuth.none')
                   }}</SelectItem>
                   <SelectItem
                     v-for="secret in matchingKeychains"
@@ -202,6 +206,37 @@
                 </Button>
               </div>
             </div>
+            <p v-if="needsKeychain && !selectedKeychain" class="text-xs text-muted-foreground">
+              {{ $t('hostLibrary.linkKeyToConnect') }}
+            </p>
+            <div class="grid gap-1.5">
+              <Label for="conn-keepalive">{{ $t('hostLibrary.keepalive') }}</Label>
+              <Input
+                id="conn-keepalive"
+                v-model="keepalive"
+                type="number"
+                min="5"
+                max="4294967295"
+                placeholder="30"
+                :disabled="busy"
+                :aria-invalid="!validKeepalive || undefined"
+                aria-describedby="conn-keepalive-help"
+              />
+              <p id="conn-keepalive-help" class="text-xs text-muted-foreground">
+                {{ $t('hostLibrary.keepaliveHelp') }}
+              </p>
+            </div>
+            <details v-if="form.sshOptions?.length">
+              <summary class="ui-pressable cursor-pointer text-sm font-medium">
+                {{ $t('hostLibrary.sshOptions') }}
+              </summary>
+              <p class="my-2 text-xs text-muted-foreground">
+                {{ $t('hostLibrary.sshOptionsHelp') }}
+              </p>
+              <pre
+                class="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted p-2 text-xs"
+                >{{ form.sshOptions.join('\n') }}</pre>
+            </details>
             <div class="grid gap-1.5 border-t border-border pt-3">
               <p class="text-sm font-medium">{{ $t('sshRoute.hostKey') }}</p>
               <p class="break-all font-mono text-xs text-muted-foreground" aria-live="polite">
@@ -220,6 +255,16 @@
             </div>
             <button type="submit" hidden tabindex="-1" aria-hidden="true"></button>
           </form>
+        </TabsContent>
+        <TabsContent value="organization">
+          <HostOrganization
+            v-model:group="group"
+            v-model:tags="tags"
+            v-model:icon="icon"
+            v-model:color="color"
+            :groups="groups"
+            :disabled="busy"
+          />
         </TabsContent>
         <TabsContent value="route" class="grid gap-3">
           <label class="flex items-center gap-2 text-sm">
@@ -323,7 +368,7 @@
             <Button
               type="button"
               variant="ghost"
-              :disabled="busy || !valid"
+              :disabled="busy || !canTest"
               :pending="testing"
               :pending-label="$t('home.testing')"
               @click="test"
@@ -387,6 +432,7 @@ import { Input } from '@/components/ui/input';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ForwardingDialog from './forwarding-dialog.vue';
+import HostOrganization from './host-organization.vue';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -424,6 +470,14 @@ const defaults = (): Connection => ({
   useSystemProxy: false,
 });
 const form = ref(defaults());
+const group = ref('');
+const tags = ref('');
+const color = ref('default');
+const icon = ref('server');
+const keepalive = ref<string | number>('');
+const groups = computed(() =>
+  [...new Set(store.connections.flatMap(host => (host.group ? [host.group] : [])))].sort(),
+);
 const show = ref(false);
 const activeTab = ref('connection');
 const selectedJump = ref<string>();
@@ -482,6 +536,8 @@ type Alias = {
   port?: number;
   user?: string;
   identityFile?: string;
+  keepaliveSeconds?: number;
+  sshOptions?: string[];
 };
 const aliases = ref<Alias[]>([]);
 const importError = ref('');
@@ -489,14 +545,16 @@ const importHost = (alias: unknown) => {
   const entry = aliases.value.find(item => item.host === alias);
   if (!entry) return;
   const path = entry.identityFile;
-  if (path) changeMethod('keyFile');
+  changeMethod(path ? 'keyFile' : 'agent');
+  keepalive.value = entry.keepaliveSeconds ?? '';
   form.value = {
     ...form.value,
     name: form.value.name || entry.host,
     host: entry.hostName || entry.host,
     port: entry.port ?? 22,
     username: entry.user ?? form.value.username,
-    identityFile: path ?? form.value.identityFile,
+    identityFile: path ?? null,
+    sshOptions: entry.sshOptions ?? [],
   };
 };
 
@@ -560,7 +618,7 @@ const busy = computed(
   () => saving.value || testing.value || pickingFile.value || listingAgent.value,
 );
 const method = computed(() => form.value.authMethod ?? 'password');
-const needsKeychain = computed(() => method.value === 'password' || method.value === 'savedKey');
+const needsKeychain = computed(() => method.value === 'savedKey');
 const keychainTypes = {
   password: SecretType.PASSWORD,
   savedKey: SecretType.SSH_KEY,
@@ -590,20 +648,34 @@ const unlistedIdentity = computed(() => {
 
 let revision = 0;
 let authentication: ReturnType<typeof createSshAuthentication> | undefined;
+const validKeepalive = computed(() => {
+  const seconds = Number(keepalive.value);
+  return (
+    keepalive.value === '' || (Number.isInteger(seconds) && seconds >= 5 && seconds <= 4294967295)
+  );
+});
 const valid = computed(() => {
   const value = form.value;
   const port = Number(value.port);
   return !!(
     value.name.trim() &&
     value.host.trim() &&
-    (value.username.trim() || selectedKeychain.value?.username.trim()) &&
-    (!needsKeychain.value || selectedKeychain.value) &&
+    (value.username.trim() || selectedKeychain.value?.username.trim() || !!value.id) &&
+    (value.id || !needsKeychain.value || selectedKeychain.value) &&
     (method.value !== 'keyFile' || value.identityFile?.trim()) &&
+    validKeepalive.value &&
     Number.isInteger(port) &&
     port > 0 &&
     port <= 65535
   );
 });
+
+const canTest = computed(
+  () =>
+    valid.value &&
+    !!(form.value.username.trim() || selectedKeychain.value?.username.trim()) &&
+    (!needsKeychain.value || !!selectedKeychain.value),
+);
 
 const focusConnectionName = (event: Event) => {
   const name = document.getElementById('conn-name');
@@ -629,6 +701,11 @@ const open = (connection?: Connection) => {
     ? { ...connection, routeHops: [...(connection.routeHops ?? [])] }
     : defaults();
   savedHost.value = connection;
+  group.value = connection?.group ?? '';
+  tags.value = connection?.tags?.join(', ') ?? '';
+  icon.value = connection?.icon ?? 'server';
+  color.value = connection?.color ?? 'default';
+  keepalive.value = connection?.keepaliveSeconds ?? '';
   activeTab.value = 'connection';
   selectedJump.value = undefined;
   aliases.value = [];
@@ -715,6 +792,11 @@ watch(
   },
 );
 
+watch(keepalive, () => {
+  testSucceeded.value = false;
+  error.value = '';
+});
+
 const payload = (): Connection => ({
   ...form.value,
   name: form.value.name.trim(),
@@ -722,6 +804,21 @@ const payload = (): Connection => ({
   port: Number(form.value.port),
   username: form.value.username.trim(),
   authMethod: method.value,
+  group: group.value.trim() || null,
+  tags:
+    tags.value === (savedHost.value?.tags?.join(', ') ?? '')
+      ? (savedHost.value?.tags ?? [])
+      : [
+          ...new Set(
+            tags.value
+              .split(/[,，]/)
+              .map(tag => tag.trim())
+              .filter(Boolean),
+          ),
+        ],
+  color: color.value === 'default' ? null : color.value,
+  icon: icon.value,
+  keepaliveSeconds: keepalive.value === '' ? null : Number(keepalive.value),
   secretId: method.value === 'agent' ? null : form.value.secretId,
   identityFile: method.value === 'keyFile' ? form.value.identityFile?.trim() : null,
   agentSocket: method.value === 'agent' ? form.value.agentSocket?.trim() || null : null,
@@ -729,7 +826,7 @@ const payload = (): Connection => ({
 });
 
 const test = async () => {
-  if (!valid.value || busy.value) return;
+  if (!canTest.value || busy.value) return;
   const attempt = ++revision;
   error.value = '';
   testSucceeded.value = false;

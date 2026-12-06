@@ -9,9 +9,7 @@
     >
       <DialogHeader>
         <DialogTitle>
-          {{
-            $t(challenge.kind === 'passphrase' ? 'sshAuth.passphrase' : 'sshAuth.verifyIdentity')
-          }}
+          {{ $t(promptTitle) }}
         </DialogTitle>
         <DialogDescription class="break-all">{{ challenge.target }}</DialogDescription>
       </DialogHeader>
@@ -42,7 +40,7 @@
               :type="prompt.echo ? 'text' : 'password'"
               :placeholder="otpIndex === index ? $t('sshAuth.savedCodeSelected') : undefined"
               :disabled="submitting"
-              :required="challenge.kind === 'passphrase'"
+              :required="challenge.kind !== 'keyboardInteractive'"
               autocomplete="off"
               spellcheck="false"
               class="ui-field h-8 min-w-30 flex-1 rounded-md border border-input bg-background px-3 text-sm"
@@ -100,10 +98,27 @@ import { useVaultStore } from '@/store/vaultStore';
 const { t } = useLang();
 const vault = useVaultStore();
 const challenge = computed(() => sshChallenges.value[0]);
+const promptTitle = computed(() => {
+  switch (challenge.value?.kind) {
+    case 'password':
+      return 'sshAuth.passwordPrompt';
+    case 'passphrase':
+      return 'sshAuth.passphrase';
+    default:
+      return 'sshAuth.verifyIdentity';
+  }
+});
 const fields = computed(() =>
   challenge.value?.kind === 'keyboardInteractive'
     ? challenge.value.prompts
-    : [{ label: t('sshAuth.passphrase'), echo: false }],
+    : [
+        {
+          label: t(
+            challenge.value?.kind === 'password' ? 'sshAuth.password' : 'sshAuth.passphrase',
+          ),
+          echo: false,
+        },
+      ],
 );
 const form = ref<HTMLFormElement>();
 const otpIndex = ref<number>();

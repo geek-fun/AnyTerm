@@ -26,6 +26,7 @@ mod agent;
 mod agent_provider;
 mod device_identity;
 mod entitlement;
+mod host_transfer;
 mod hosts;
 mod mcp_bridge;
 mod mcp_stdio;
@@ -238,12 +239,16 @@ async fn connect_host(
     let proxy = target.target().use_system_proxy.then_some(ProxyHop::System);
     let to_endpoint = |(identity, credentials): &hosts::HostCredentials| {
         let target = identity.target();
-        endpoint(
+        let mut endpoint = endpoint(
             &target.host,
             target.port,
             credentials.username.clone(),
             target.auth_method.name(),
-        )
+        );
+        if let Some(seconds) = target.keepalive_seconds {
+            endpoint.keepalive = Duration::from_secs(u64::from(seconds));
+        }
+        endpoint
     };
     let jump_route = Route {
         proxy,
@@ -290,14 +295,6 @@ async fn unpin_ssh_host(app: AppHandle, host: String, port: u16) -> Result<(), S
     KnownHosts::new(storage::known_hosts_path(&app)?)
         .unpin(&HostPort::new(host, port))
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn list_ssh_config_hosts(
-) -> Result<Vec<data_studio_agent::net::ssh_config::SshConfigHostEntry>, String> {
-    tokio::task::spawn_blocking(data_studio_agent::net::ssh_config::read_ssh_config)
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -536,7 +533,11 @@ fn main() {
             storage::list_hosts,
             ssh_host_fingerprint,
             unpin_ssh_host,
-            list_ssh_config_hosts,
+            host_transfer::list_ssh_config_hosts,
+            host_transfer::host_import_sources,
+            host_transfer::preview_host_import,
+            host_transfer::import_hosts,
+            host_transfer::export_hosts,
             entitlement::ssh_route_allowed,
             storage::save_host,
             storage::remove_host,

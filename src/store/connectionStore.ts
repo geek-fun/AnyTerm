@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { loadConnectionDataSource } from '../dataSource';
+import type { HostArchive } from '@/common/hostTransfer';
 import { ulid } from 'ulidx';
 
 export const sshAuthMethods = [
@@ -24,6 +25,12 @@ export type Connection = {
   agentIdentity?: string | null;
   routeHops?: string[];
   useSystemProxy?: boolean;
+  keepaliveSeconds?: number | null;
+  group?: string | null;
+  tags?: string[];
+  color?: string | null;
+  icon?: string | null;
+  sshOptions?: string[];
 };
 
 const dataSource = loadConnectionDataSource();
@@ -40,6 +47,9 @@ export const useConnectionStore = defineStore('connectionStore', {
       const index = this.connections.findIndex(item => item.id === saved.id);
       if (index < 0) this.connections.push(saved);
       else this.connections[index] = saved;
+    },
+    async importConnections(archive: HostArchive) {
+      this.connections = await dataSource.importConnections(archive);
     },
     async removeConnection(connection: Connection) {
       if (!connection.id) return;

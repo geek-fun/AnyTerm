@@ -31,6 +31,7 @@ export const installDesktopFixture = ({
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | undefined,
   jumpHost = false,
   routeAllowed = true,
+  largeHostLibrary = false,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -62,6 +63,24 @@ export const installDesktopFixture = ({
       username: '',
       secretId: 'key-1',
     });
+  }
+  if (largeHostLibrary) {
+    for (let i = 0; i < 240; i++) {
+      const id = `node-${i}`;
+      hosts.set(id, {
+        id,
+        name: `Worker ${i}`,
+        host: `${id}.example.test`,
+        port: 22,
+        username: 'deploy',
+        secretId: null,
+        authMethod: 'agent',
+        group: i < 120 ? 'Production' : 'Staging',
+        tags: [i % 2 ? 'queue' : 'database'],
+        color: 'teal',
+        icon: 'cloud',
+      });
+    }
   }
   type Rule = { id: string; bindPort: number; autoStart: boolean };
   const forwardingRules = new Map<string, { connectionId: string; rule: Rule }>();
@@ -249,6 +268,7 @@ export const installDesktopFixture = ({
           transfer?: boolean;
           rid?: number;
           host?: { id: string };
+          archive?: { hosts: { id: string }[] };
           keychain?: {
             id: string;
             type: string;
@@ -288,6 +308,31 @@ export const installDesktopFixture = ({
               throw new Error('Fixture could not load hosts');
             }
             return Array.from(hosts.values());
+          case 'host_import_sources':
+            return { puttyRegistry: true };
+          case 'preview_host_import':
+            return {
+              version: 1,
+              hosts: [
+                {
+                  id: 'imported',
+                  name: 'Build runner',
+                  host: 'runner.example.test',
+                  port: 2222,
+                  username: 'build',
+                  authMethod: 'keyFile',
+                  identityFile: '~/.ssh/build_key',
+                  keepaliveSeconds: 45,
+                  sshOptions: ['FutureDirective preserved'],
+                },
+              ],
+            };
+          case 'import_hosts':
+            for (const host of args.archive?.hosts ?? [])
+              hosts.set(host.id, { ...host, secretId: null });
+            return Array.from(hosts.values());
+          case 'export_hosts':
+            return hosts.size;
           case 'save_host':
             if (args.host) hosts.set(args.host.id, args.host);
             return;

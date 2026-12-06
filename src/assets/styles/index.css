@@ -304,3 +304,60 @@ body {
 .empty-page p {
   color: hsl(var(--muted-foreground));
 }
+
+/* Host markers identify saved hosts independently of their session status. */
+[data-host-color='slate'] {
+  --host-marker-color: 215 22% 43%;
+}
+
+[data-host-color='blue'] {
+  --host-marker-color: 212 70% 39%;
+}
+
+[data-host-color='teal'] {
+  --host-marker-color: 170 76% 29%;
+}
+
+[data-host-color='amber'] {
+  --host-marker-color: 32 79% 34%;
+}
+
+[data-host-color='rose'] {
+  --host-marker-color: 343 60% 44%;
+}
+
+[data-host-color='violet'] {
+  --host-marker-color: 267 54% 47%;
+}
+
+.dark [data-host-color='slate'] {
+  --host-marker-color: 215 27% 72%;
+}
+
+.dark [data-host-color='blue'] {
+  --host-marker-color: 212 78% 72%;
+}
+
+.dark [data-host-color='teal'] {
+  --host-marker-color: 170 56% 64%;
+}
+
+.dark [data-host-color='amber'] {
+  --host-marker-color: 35 76% 65%;
+}
+
+.dark [data-host-color='rose'] {
+  --host-marker-color: 343 76% 74%;
+}
+
+.dark [data-host-color='violet'] {
+  --host-marker-color: 267 65% 77%;
+}
+
+.host-color-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: hsl(var(--host-marker-color));
+}

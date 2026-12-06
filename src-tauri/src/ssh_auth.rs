@@ -59,6 +59,7 @@ pub(crate) struct Challenge {
     rename_all_fields = "camelCase"
 )]
 enum ChallengeKind {
+    Password,
     Passphrase {
         retry: bool,
     },
@@ -550,8 +551,17 @@ pub(crate) async fn authenticate<H: Handler>(
     let user = &credentials.username;
     match target.auth_method {
         AuthMethod::Password => {
-            let reference = credentials.primary.ok_or("SSH_CREDENTIAL_MISSING")?;
-            let value = storage::read_secret(app, reference).await?;
+            let value = match credentials.primary {
+                Some(reference) => storage::read_secret(app.clone(), reference).await?,
+                None => {
+                    let mut answer = prompts.ask(ChallengeKind::Password).await?;
+                    if answer.values.len() != 1 {
+                        return Err(CANCELLED.into());
+                    }
+                    answer.values.pop().ok_or(CANCELLED)?
+                }
+            };
+            storage::blocking(app, |storage| storage.require_unlocked()).await?;
             network(label, password(handle, user, value)).await?
         }
         AuthMethod::SavedKey | AuthMethod::KeyFile => {
