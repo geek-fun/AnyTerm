@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 argon2 = { version = "0.6", features = ["zeroize"] }
 async-trait = "0.1"
 axum = "0.8"
-data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", rev = "8b6705998ff59610e07c2cbbbde0f62b4d4a1979", features = ["net"] }
+data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", tag = "v0.3.0", features = ["net"] }
 dirs = "6"
 data-encoding = "2"
 getrandom = "0.4"
