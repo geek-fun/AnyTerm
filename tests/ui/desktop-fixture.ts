@@ -18,6 +18,14 @@ declare global {
 export const installDesktopFixture = ({
   failInitialHostLoad = false,
   assistant = false,
+  assistantConfig = undefined as
+    | {
+        kind: 'openai' | 'anthropic' | 'deepseek' | 'ollama';
+        model: string;
+        hasKey?: boolean;
+        legacyKeychainCleanupPending?: boolean;
+      }
+    | undefined,
   hardenedVault = false,
   ultimate = true,
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | undefined,
@@ -118,6 +126,36 @@ export const installDesktopFixture = ({
   let hasUltimate = ultimate;
   let signingIn = false;
   let usedTokens = 30;
+  const providerEndpoints = {
+    openai: 'https://api.openai.com',
+    anthropic: 'https://api.anthropic.com',
+    deepseek: 'https://api.deepseek.com',
+    ollama: 'http://127.0.0.1:11434',
+  } as const;
+  let savedProvider: {
+    kind: keyof typeof providerEndpoints;
+    model: string;
+    endpoint: string;
+    hasKey: boolean;
+    legacyKeychainCleanupPending: boolean;
+  } | null = assistantConfig
+    ? {
+        kind: assistantConfig.kind,
+        model: assistantConfig.model,
+        endpoint: providerEndpoints[assistantConfig.kind],
+        hasKey: assistantConfig.hasKey ?? assistantConfig.kind !== 'ollama',
+        legacyKeychainCleanupPending: assistantConfig.legacyKeychainCleanupPending ?? false,
+      }
+    : assistant
+      ? {
+          kind: 'ollama',
+          model: 'fixture',
+          endpoint: providerEndpoints.ollama,
+          hasKey: false,
+          legacyKeychainCleanupPending: false,
+        }
+      : null;
+  let commandRules: string[] = [];
   let vault = {
     mode: hardenedVault ? 'hardened' : 'standard',
     locked: hardenedVault,
@@ -222,6 +260,10 @@ export const installDesktopFixture = ({
           };
           mode?: string;
           passphrase?: string;
+          kind?: keyof typeof providerEndpoints;
+          model?: string;
+          apiKey?: string;
+          patterns?: string[];
           diagnostics?: boolean;
           handler?: number;
           event?: string;
@@ -279,7 +321,12 @@ export const installDesktopFixture = ({
             if (args.id) keychains.delete(args.id);
             return;
           case 'vault_status':
+            return vault;
           case 'vault_retry_keychain_cleanup':
+            vault = { ...vault, keychainCleanupPending: false };
+            if (savedProvider) {
+              savedProvider = { ...savedProvider, legacyKeychainCleanupPending: false };
+            }
             return vault;
           case 'vault_change_mode':
             if (args.mode) {
@@ -418,9 +465,34 @@ export const installDesktopFixture = ({
             return 'example';
           }
           case 'get_assistant_provider':
-            return assistant
-              ? { kind: 'ollama', model: 'fixture', endpoint: 'http://127.0.0.1:11434' }
-              : null;
+            return savedProvider;
+          case 'save_assistant_provider': {
+            const kind = args.kind ?? 'openai';
+            const model = (args.model ?? '').trim();
+            const key = (args.apiKey ?? '').trim();
+            if (!model) throw new Error('ASSISTANT_PROVIDER_INVALID');
+            const needsVault = kind !== 'ollama' || Boolean(savedProvider?.hasKey);
+            if (needsVault && vault.locked) throw new Error('VAULT_LOCKED');
+            const keep = savedProvider?.kind === kind && savedProvider.hasKey;
+            if (kind !== 'ollama' && !key && !keep) throw new Error('ASSISTANT_KEY_REQUIRED');
+            savedProvider = {
+              kind,
+              model,
+              endpoint: providerEndpoints[kind],
+              hasKey: kind !== 'ollama',
+              legacyKeychainCleanupPending: savedProvider?.legacyKeychainCleanupPending ?? false,
+            };
+            return savedProvider;
+          }
+          case 'clear_assistant_provider':
+            if (savedProvider?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
+            savedProvider = null;
+            return;
+          case 'get_assistant_command_rules':
+            return commandRules;
+          case 'save_assistant_command_rules':
+            commandRules = args.patterns ?? [];
+            return commandRules;
           case 'get_anyterm_account':
             return {
               signedIn: hasUltimate,
@@ -441,9 +513,11 @@ export const installDesktopFixture = ({
           case 'get_agent_context_usage':
             return { usedTokens, capacity: 4000 };
           case 'compact_agent_session':
+            if (savedProvider?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             usedTokens = 45;
             return { usedTokens, capacity: 4000 };
           case 'run_agent_loop': {
+            if (savedProvider?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             const stream = callbacks.get(args.onEvent!.id);
             usedTokens = 120;
             stream?.({ index: 0, message: { kind: 'delta', content: 'Here is a suggestion.' } });

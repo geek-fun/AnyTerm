@@ -35,6 +35,7 @@ pub(crate) enum SecretKind {
     SshKey,
     KeyPassphrase,
     OtpSeed,
+    ApiKey,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -65,6 +66,9 @@ pub(crate) enum SecretInput {
     OtpSeed {
         seed: Zeroizing<String>,
     },
+    ApiKey {
+        api_key: Zeroizing<String>,
+    },
 }
 
 impl SecretInput {
@@ -74,6 +78,7 @@ impl SecretInput {
             Self::SshKey { .. } => SecretKind::SshKey,
             Self::KeyPassphrase { .. } => SecretKind::KeyPassphrase,
             Self::OtpSeed { .. } => SecretKind::OtpSeed,
+            Self::ApiKey { .. } => SecretKind::ApiKey,
         }
     }
 
@@ -99,6 +104,9 @@ impl SecretInput {
                 Ok((SecretKind::KeyPassphrase, bytes(passphrase)))
             }
             Self::OtpSeed { seed } if !seed.is_empty() => Ok((SecretKind::OtpSeed, bytes(seed))),
+            Self::ApiKey { api_key } if !api_key.is_empty() => {
+                Ok((SecretKind::ApiKey, bytes(api_key)))
+            }
             _ => Err(INVALID_SECRET),
         }
     }
@@ -114,7 +122,7 @@ pub(crate) enum Mode {
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Status {
-    mode: Mode,
+    pub(super) mode: Mode,
     pub(super) locked: bool,
     keychain_cleanup_pending: bool,
 }

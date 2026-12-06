@@ -75,7 +75,15 @@
           {{ $t('assistant.removeExcerpt') }}
         </Button>
       </details>
-      <p v-if="error" role="alert" class="page-notice">{{ $t(error) }}</p>
+      <p v-if="error" role="alert" class="page-notice assistant-notice">
+        <span>{{ $t(error) }}</span>
+        <RouterLink
+          v-if="error === 'vault.lockedHelp'"
+          :to="{ name: 'Settings', query: { section: 'vault' } }"
+        >
+          {{ $t('vault.unlock') }}
+        </RouterLink>
+      </p>
       <p v-if="status" role="status" class="assistant-status">{{ $t(status) }}</p>
       <div class="assistant-actions">
         <Button type="submit" size="sm" :disabled="!connected || busy || !message.trim()">
@@ -107,6 +115,7 @@ import {
   type ContextUsage,
   type Suggestion,
 } from '@/common/assistant';
+import { useVaultStore } from '@/store/vaultStore';
 import type { TerminalSession } from '@/store';
 
 const props = defineProps<{
@@ -114,6 +123,7 @@ const props = defineProps<{
   visible: boolean;
   insertCommand: (sessionId: string, command: string) => Promise<void>;
 }>();
+const vault = useVaultStore();
 const message = ref('');
 const excerpt = ref<string>();
 const loadingExcerpt = ref(false);
@@ -145,6 +155,13 @@ watchEffect(cleanup => {
     })
     .catch(() => {});
 });
+
+watch(
+  () => vault.status?.locked,
+  (locked, wasLocked) => {
+    if (wasLocked && locked === false && error.value === 'vault.lockedHelp') error.value = '';
+  },
+);
 
 const compact = async () => {
   if (!connected.value || busy.value || !turns.value.length) return;
@@ -320,6 +337,16 @@ const copy = async (command: string) => {
 }
 .suggestion code {
   user-select: text;
+}
+.assistant-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.assistant-notice a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .assistant-actions {
   display: flex;
