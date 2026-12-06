@@ -87,9 +87,11 @@
         {{ $t('common.retry') }}
       </Button>
     </div>
-    <div v-if="transferStatus || transferError || exporting" class="page-notice">
-      <p v-if="transferError" role="alert">{{ transferError }}</p>
-      <p v-else role="status">{{ exporting ? $t('hostLibrary.exporting') : transferStatus }}</p>
+    <div v-if="transferStatus || transferError || exporting" class="page-notice transfer-notice">
+      <p v-if="transferError" class="text-destructive-text" role="alert">{{ transferError }}</p>
+      <p v-else role="status" :class="{ 'transfer-complete': !exporting }">
+        {{ exporting ? $t('hostLibrary.exporting') : transferStatus }}
+      </p>
     </div>
     <div class="home-columns" :data-keychains-collapsed="app.keychainsCollapsed">
       <section
@@ -690,6 +692,14 @@ onMounted(load);
 
 .add-menu-trigger {
   inline-size: 32px;
+}
+
+.transfer-notice {
+  color: hsl(var(--foreground));
+}
+
+.transfer-complete {
+  color: hsl(var(--status-success));
 }
 
 .home-columns {

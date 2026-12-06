@@ -60,7 +60,8 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked
       - name: Test native host imports on Windows
         if: matrix.os == 'windows-latest'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked host_transfer::
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --locked host_transfer::
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

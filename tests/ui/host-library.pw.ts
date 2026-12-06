@@ -95,3 +95,26 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await page.getByRole('menuitem', { name: 'Export hosts' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Exported 2 hosts' })).toBeVisible();
 });
+
+test('compact Simplified Chinese import exposes the PuTTY sources and restores focus', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 620 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  const menu = page.locator('#home-add-item');
+  await menu.click();
+  await page.getByRole('menuitem', { name: '导入主机' }).click();
+  const dialog = page.getByRole('dialog', { name: '导入主机' });
+  const source = dialog.getByRole('combobox', { name: '来源' });
+  await source.press('Space');
+  await expect(page.getByRole('option', { name: 'PuTTY · Windows 注册表' })).toBeVisible();
+  await page.getByRole('option', { name: 'PuTTY 注册表导出文件 (.reg)' }).click();
+  await expect(dialog.getByRole('button', { name: '选择文件…' })).toBeVisible();
+  await expect(dialog).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(menu).toBeFocused();
+});
