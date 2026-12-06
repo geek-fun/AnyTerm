@@ -20,9 +20,11 @@ use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub(crate) mod terminal_data;
+
 const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 6;
+const DB_VERSION: u32 = 7;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -407,6 +409,15 @@ fn open_db(path: &Path) -> Result<Connection> {
     }
     if version <= 5 {
         tx.execute_batch(MIGRATE_V5).map_err(|_| DB_ERROR)?;
+    }
+    if tables == 0 || version <= 6 {
+        tx.execute_batch(terminal_data::SCHEMA)
+            .map_err(|_| DB_ERROR)?;
+        tx.execute(
+            "UPDATE schema_version SET version = ?1 WHERE id = 1",
+            [DB_VERSION],
+        )
+        .map_err(|_| DB_ERROR)?;
     }
     tx.commit().map_err(|_| DB_ERROR)?;
     db.pragma_update(None, "foreign_keys", "ON")

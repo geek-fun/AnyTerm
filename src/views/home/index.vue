@@ -426,6 +426,7 @@ const sessionStore = useSessionStore();
 const { connections } = storeToRefs(hostStore);
 const { secrets } = storeToRefs(keyStore);
 const router = useRouter();
+const route = useRoute();
 const { t } = useLang();
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
 const hostDialog = ref<InstanceType<typeof HostDialog>>();
@@ -580,6 +581,14 @@ const openHostDialog = (opener: string, host?: Connection) => {
   dialogOpeners.host = opener;
   hostDialog.value?.open(host);
 };
+
+const openRequestedHost = () => {
+  if (route.name !== 'Home' || route.query.addHost !== '1') return;
+  openHostDialog('home-add-item');
+  void router.replace({ name: 'Home' });
+};
+onMounted(openRequestedHost);
+watch(() => route.query.addHost, openRequestedHost, { flush: 'post' });
 
 const openKeyDialog = (opener: string, key?: Secret, type?: SecretType) => {
   dialogOpeners.keychain = opener;

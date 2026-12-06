@@ -301,7 +301,7 @@ const resolve = (request: McpRequest, allowed: boolean) =>
       throw new Error();
     const sessionId = existing?.id ?? ulid();
     await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: sessionId });
-    if (existing) sessionStore.activeId = existing.id;
+    if (existing) sessionStore.activate(existing.id);
     else sessionStore.open(host, true, sessionId);
     await router.push({ name: 'Terminal', query: { session: sessionId } });
   });

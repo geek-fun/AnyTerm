@@ -79,6 +79,7 @@
         </RadioGroup>
       </div>
 
+      <TerminalSettings v-else-if="activeSection.id === 'terminal'" />
       <AssistantProvider v-else-if="activeSection.id === 'assistant'" />
       <VaultSettings v-else-if="activeSection.id === 'vault'" />
       <AccountSettings v-else-if="activeSection.id === 'account'" />
@@ -113,6 +114,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   SunMoon,
+  Terminal,
   UserRound,
 } from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
@@ -124,6 +126,7 @@ import { RadioGroup } from '@/components/ui/radio-group';
 import { RadioGroupIndicator, RadioGroupItem } from 'radix-vue';
 import AppUpdates from './components/app-updates.vue';
 import ThemePreview from './components/theme-preview.vue';
+import TerminalSettings from './components/terminal-settings.vue';
 import AssistantProvider from './components/assistant-provider.vue';
 import AccountSettings from './components/account-settings.vue';
 import VaultSettings from './components/vault-settings.vue';
@@ -158,6 +161,12 @@ const sections = [
     title: 'setting.appearance',
     description: 'setting.appearanceDescription',
     icon: SunMoon,
+  },
+  {
+    id: 'terminal',
+    title: 'terminalExperience.settings',
+    description: 'terminalExperience.settingsDescription',
+    icon: Terminal,
   },
   {
     id: 'assistant',
