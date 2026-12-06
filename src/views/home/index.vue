@@ -48,7 +48,7 @@
               size="icon"
               class="add-menu-trigger"
               :aria-label="$t('home.addItem')"
-              :title="$t('home.addItem')"
+              :title="$t('hostLibrary.hostActions')"
             >
               <Plus :size="18" aria-hidden="true" />
             </Button>
@@ -59,6 +59,17 @@
             </DropdownMenuItem>
             <DropdownMenuItem class="gap-2" @select="openKeyDialog('home-add-item')">
               <KeyRound :size="15" aria-hidden="true" />{{ $t('home.addKeychain') }}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem class="gap-2" @select="importDialog?.open()">
+              <FileUp :size="15" aria-hidden="true" />{{ $t('hostLibrary.importHosts') }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="gap-2"
+              :disabled="exporting || loading || !connections.length"
+              @select="exportConnections"
+            >
+              <FileDown :size="15" aria-hidden="true" />{{ $t('hostLibrary.exportHosts') }}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -76,6 +87,10 @@
         {{ $t('common.retry') }}
       </Button>
     </div>
+    <div v-if="transferStatus || transferError || exporting" class="page-notice">
+      <p v-if="transferError" role="alert">{{ transferError }}</p>
+      <p v-else role="status">{{ exporting ? $t('hostLibrary.exporting') : transferStatus }}</p>
+    </div>
     <div class="home-columns" :data-keychains-collapsed="app.keychainsCollapsed">
       <section
         id="home-hosts"
@@ -83,80 +98,164 @@
         :aria-label="$t('home.hosts')"
         :aria-busy="loading"
       >
-        <table class="host-table">
-          <thead>
-            <tr>
-              <th scope="col">
-                {{ $t('ssh.host') }}
-                <span v-if="!loading && !loadError" class="subtle host-count">
-                  {{ $t('home.savedCount', { count: connections.length }) }}
-                </span>
-              </th>
-              <th scope="col">{{ $t('home.session') }}</th>
-              <th scope="col">
-                <span class="sr-only">{{ $t('common.actions') }}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="{ host, session } in hostRows" :key="host.id">
-              <td>
-                <strong>{{ host.name }}</strong>
-                <span class="host-address subtle">{{ hostAddress(host) }}</span>
-              </td>
-              <td>
-                <span class="status" :data-tone="sessionStatusTone(session?.status)">
-                  {{ $t(`sessions.status.${session?.status ?? 'idle'}`) }}
-                </span>
-              </td>
-              <td>
-                <div class="row-actions">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    :aria-label="
-                      $t(session ? 'home.openNamed' : 'home.connectNamed', {
-                        name: host.name,
-                      })
-                    "
-                    @click="openHost(host)"
-                  >
-                    {{ $t(session ? 'common.open' : 'ssh.operations.connect') }}
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger as-child>
+        <div
+          ref="hostViewport"
+          class="host-viewport"
+          :class="{ 'is-virtual': virtualized }"
+          :tabindex="virtualized ? 0 : undefined"
+          :aria-label="virtualized ? $t('home.hosts') : undefined"
+          @scroll.passive="onHostScroll"
+        >
+          <table class="host-table" :aria-rowcount="inventory.length + 1">
+            <colgroup>
+              <col />
+              <col class="host-session-col" />
+              <col class="host-actions-col" />
+            </colgroup>
+            <thead>
+              <tr aria-rowindex="1">
+                <th scope="col">
+                  {{ $t('ssh.host') }}
+                  <span v-if="!loading && !loadError" class="subtle host-count" aria-live="polite">
+                    {{
+                      query.trim()
+                        ? $t('hostLibrary.matchCount', {
+                            count: filteredHosts.length,
+                            total: connections.length,
+                          })
+                        : $t('home.savedCount', { count: connections.length })
+                    }}
+                  </span>
+                </th>
+                <th scope="col">{{ $t('home.session') }}</th>
+                <th scope="col">
+                  <span class="sr-only">{{ $t('common.actions') }}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="windowRows.before" aria-hidden="true" class="host-spacer">
+                <td colspan="3" :style="{ height: `${windowRows.before}px` }" />
+              </tr>
+              <template v-for="row in windowRows.rows" :key="row.key">
+                <tr v-if="row.kind === 'group'" class="host-group" :aria-rowindex="row.index + 2">
+                  <th colspan="3" scope="row">
+                    <div class="flex items-center gap-2">
+                      <Folder :size="14" aria-hidden="true" />
+                      <strong class="truncate" :title="row.label">{{ row.label }}</strong>
+                      <span class="subtle">{{ row.count }}</span>
+                    </div>
+                  </th>
+                </tr>
+                <tr v-else class="host-row" :aria-rowindex="row.index + 2">
+                  <td>
+                    <div class="host-name">
+                      <span
+                        class="host-marker"
+                        :data-host-color="row.host.color"
+                        aria-hidden="true"
+                      >
+                        <component :is="hostIcon(row.host.icon)" :size="16" />
+                      </span>
+                      <div class="min-w-0">
+                        <strong class="block truncate" :title="row.host.name">{{
+                          row.host.name
+                        }}</strong>
+                        <span class="host-address subtle truncate" :title="hostAddress(row.host)">
+                          {{ hostAddress(row.host) }}
+                        </span>
+                      </div>
+                    </div>
+                    <div
+                      v-if="row.host.tags?.length"
+                      class="host-tags"
+                      :title="row.host.tags.join(', ')"
+                    >
+                      <span v-for="tag in row.host.tags" :key="tag" class="host-tag">{{
+                        tag
+                      }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span
+                      class="status"
+                      :data-tone="sessionStatusTone(sessionsByHost.get(row.host.id)?.status)"
+                    >
+                      {{
+                        $t(`sessions.status.${sessionsByHost.get(row.host.id)?.status ?? 'idle'}`)
+                      }}
+                    </span>
+                  </td>
+                  <td>
+                    <div class="row-actions">
                       <Button
-                        :id="`host-actions-${host.id}`"
                         type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        :aria-label="$t('home.hostActions', { name: host.name })"
+                        variant="outline"
+                        :aria-label="
+                          $t(
+                            sessionsByHost.has(row.host.id)
+                              ? 'home.openNamed'
+                              : 'home.connectNamed',
+                            {
+                              name: row.host.name,
+                            },
+                          )
+                        "
+                        @click="openHost(row.host)"
                       >
-                        <Ellipsis :size="17" aria-hidden="true" />
+                        {{
+                          $t(
+                            sessionsByHost.has(row.host.id)
+                              ? 'common.open'
+                              : 'ssh.operations.connect',
+                          )
+                        }}
                       </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem @select="openHostDialog(`host-actions-${host.id}`, host)">
-                        {{ $t('ssh.operations.edit') }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem @select="forwarding?.open(host, `host-actions-${host.id}`)">
-                        {{ $t('forwarding.title') }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="text-destructive-text"
-                        @select="requestRemoval(`host-actions-${host.id}`, { host })"
-                      >
-                        {{ $t('common.remove') }}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger as-child>
+                          <Button
+                            :id="`host-actions-${row.host.id}`"
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            :aria-label="$t('home.hostActions', { name: row.host.name })"
+                          >
+                            <Ellipsis :size="17" aria-hidden="true" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            @select="openHostDialog(`host-actions-${row.host.id}`, row.host)"
+                          >
+                            {{ $t('ssh.operations.edit') }}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            @select="forwarding?.open(row.host, `host-actions-${row.host.id}`)"
+                          >
+                            {{ $t('forwarding.title') }}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            class="text-destructive-text"
+                            @select="
+                              requestRemoval(`host-actions-${row.host.id}`, { host: row.host })
+                            "
+                          >
+                            {{ $t('common.remove') }}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+              <tr v-if="windowRows.after" aria-hidden="true" class="host-spacer">
+                <td colspan="3" :style="{ height: `${windowRows.after}px` }" />
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p v-if="loading" class="empty-row subtle" role="status">{{ $t('common.loading') }}</p>
-        <p v-else-if="!hostRows.length" class="empty-row subtle">
+        <p v-else-if="!filteredHosts.length" class="empty-row subtle">
           {{ $t(query.trim() ? 'home.noMatches' : 'home.noHosts') }}
         </p>
       </section>
@@ -241,6 +340,11 @@
       @close-auto-focus="restoreDialogFocus($event, 'host')"
     />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
+    <HostImportDialog
+      ref="importDialog"
+      @close-auto-focus="restoreDialogFocus($event, 'transfer')"
+      @imported="count => reportTransfer('hostLibrary.imported', count)"
+    />
     <ForwardingDialog ref="forwarding" />
     <DestructiveConfirmDialog
       :open="!!pending"
@@ -273,6 +377,9 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  FileDown,
+  FileUp,
+  Folder,
   KeyRound,
   LockKeyhole,
   Plus,
@@ -281,6 +388,7 @@ import {
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
+import { useElementSize } from '@vueuse/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
@@ -288,6 +396,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -304,6 +413,9 @@ import ForwardingDialog from '@/views/ssh/components/forwarding-dialog.vue';
 import HostDialog from '@/views/ssh/components/ssh-dialog.vue';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
 import { useLang } from '@/lang';
+import { exportHosts } from '@/common/hostTransfer';
+import { hostIcon } from '@/common/hostMarkers';
+import HostImportDialog from './host-import-dialog.vue';
 
 const app = useAppStore();
 const hostStore = useConnectionStore();
@@ -323,26 +435,136 @@ const loadError = ref(false);
 const removing = ref(false);
 const removeError = ref('');
 type Removal = { host: Connection } | { key: Secret };
-type HomeDialog = 'host' | 'keychain' | 'remove';
+type HomeDialog = 'host' | 'keychain' | 'remove' | 'transfer';
 const pending = ref<Removal>();
 const dialogOpeners: Partial<Record<HomeDialog, string>> = {};
 
-const hostRows = computed(() => {
-  const term = query.value.trim().toLowerCase();
-  return connections.value
-    .filter(host =>
-      [host.name, host.host, host.username, String(host.port)].some(part =>
-        part?.toLowerCase().includes(term),
-      ),
-    )
-    .map(host => {
-      const sessions = sessionStore.sessions.filter(session => session.connection.id === host.id);
-      return {
-        host,
-        session: sessions.find(session => session.status === 'connected') ?? sessions[0],
-      };
-    });
+const importDialog = useTemplateRef<InstanceType<typeof HostImportDialog>>('importDialog');
+const exporting = ref(false);
+const transferStatus = ref('');
+const transferError = ref('');
+const reportTransfer = (key: string, count: number) => {
+  transferError.value = '';
+  transferStatus.value = t(key, { count }, count);
+};
+
+const exportConnections = async () => {
+  if (exporting.value) return;
+  exporting.value = true;
+  transferStatus.value = '';
+  transferError.value = '';
+  try {
+    const count = await exportHosts();
+    if (count !== null) reportTransfer('hostLibrary.exported', count);
+  } catch {
+    transferError.value = t('hostLibrary.exportFailed');
+  } finally {
+    exporting.value = false;
+    document.getElementById('home-add-item')?.focus();
+  }
+};
+
+const sessionsByHost = computed(() => {
+  const sessions = new Map<string | undefined, (typeof sessionStore.sessions)[number]>();
+  for (const session of sessionStore.sessions) {
+    const id = session.connection.id;
+    if (!sessions.has(id) || session.status === 'connected') sessions.set(id, session);
+  }
+  return sessions;
 });
+
+const searchIndex = computed(() => {
+  const usernames = new Map(secrets.value.map(secret => [secret.id, secret.username]));
+  return connections.value.map(host => ({
+    host,
+    fields: [
+      host.name,
+      host.host,
+      host.username,
+      host.group,
+      host.secretId && usernames.get(host.secretId),
+      String(host.port),
+      ...(host.tags ?? []),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLocaleLowerCase(),
+  }));
+});
+
+const filteredHosts = computed(() => {
+  const terms = query.value.trim().toLocaleLowerCase().split(/\s+/);
+  return searchIndex.value
+    .filter(({ fields }) => terms.every(term => fields.includes(term)))
+    .map(({ host }) => host);
+});
+
+type InventoryRow =
+  | { kind: 'group'; key: string; label: string; count: number }
+  | { kind: 'host'; key: string; host: Connection };
+
+const groupHeight = 36;
+const hostHeight = 66;
+const inventory = computed(() => {
+  const groups = new Map<string, Connection[]>();
+  for (const host of filteredHosts.value) {
+    const group = host.group ?? '';
+    const entries = groups.get(group);
+    if (entries) entries.push(host);
+    else groups.set(group, [host]);
+  }
+  const names = [...groups.keys()].sort((a, b) => {
+    if (!a || !b) return a ? -1 : 1;
+    return a.localeCompare(b);
+  });
+  const rows: InventoryRow[] = [];
+  for (const name of names) {
+    const hosts = groups.get(name)!;
+    if (name || names.length > 1) {
+      rows.push({
+        kind: 'group',
+        key: `group-${name}`,
+        label: name || t('hostLibrary.ungrouped'),
+        count: hosts.length,
+      });
+    }
+    rows.push(...hosts.map(host => ({ kind: 'host' as const, key: `host-${host.id}`, host })));
+  }
+  let offset = 0;
+  return rows.map((row, index) => {
+    const top = offset;
+    offset += row.kind === 'group' ? groupHeight : hostHeight;
+    return { ...row, index, top, end: offset };
+  });
+});
+
+const hostViewport = useTemplateRef<HTMLDivElement>('hostViewport');
+const { height: viewportHeight } = useElementSize(hostViewport);
+const scrollTop = ref(0);
+const onHostScroll = () => {
+  scrollTop.value = hostViewport.value?.scrollTop ?? 0;
+};
+const virtualized = computed(() => inventory.value.length >= 50);
+const windowRows = computed(() => {
+  const rows = inventory.value;
+  if (!virtualized.value) return { rows, before: 0, after: 0 };
+  const overscan = 5 * hostHeight;
+  const first = rows.findIndex(row => row.end > scrollTop.value - overscan);
+  if (first < 0) return { rows: rows.slice(0, 15), before: 0, after: 0 };
+  const next = rows.findIndex(row => row.top >= scrollTop.value + viewportHeight.value + overscan);
+  const end = next < 0 ? rows.length : next;
+  return {
+    rows: rows.slice(first, end),
+    before: rows[first].top,
+    after: rows[rows.length - 1].end - rows[end - 1].end,
+  };
+});
+
+const resetHostScroll = () => {
+  if (hostViewport.value) hostViewport.value.scrollTop = 0;
+  scrollTop.value = 0;
+};
+watch([query, virtualized], resetHostScroll);
 
 const toggleKeychains = async () => {
   app.keychainsCollapsed = !app.keychainsCollapsed;
@@ -536,8 +758,37 @@ onMounted(load);
 
 .host-table {
   width: 100%;
-  border-collapse: collapse;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
   text-align: start;
+}
+
+.host-viewport {
+  isolation: isolate;
+}
+
+.host-viewport.is-virtual {
+  max-block-size: min(65dvh, 720px);
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  scroll-padding-block-start: 38px;
+}
+
+.is-virtual .host-table thead {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  background: hsl(var(--background));
+}
+
+.host-session-col {
+  width: 7rem;
+}
+
+.host-actions-col {
+  width: 7.5rem;
 }
 
 .host-table :is(th, td) {
@@ -565,20 +816,90 @@ onMounted(load);
   white-space: nowrap;
 }
 
-.host-table td {
-  height: 63px;
+.host-table .host-row td {
+  height: 66px;
+  padding-block: 3px;
+}
+
+.host-table .host-group th {
+  height: 36px;
+  padding: 0 8px;
+  background: hsl(var(--surface));
+}
+
+.host-table .host-spacer td {
+  padding: 0;
+  border: 0;
+}
+
+.host-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-marker {
+  display: grid;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  place-items: center;
+  border-radius: 6px;
+  background: hsl(var(--host-marker-color, var(--muted-foreground)) / 0.12);
+  color: hsl(var(--host-marker-color, var(--muted-foreground)));
 }
 
 .host-table strong,
 .keychain-name strong {
-  overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+.keychain-name strong {
+  overflow-wrap: anywhere;
 }
 
 .host-address {
   display: block;
-  margin-block-start: 3px;
-  overflow-wrap: anywhere;
+}
+
+.host-tags {
+  display: flex;
+  overflow: hidden;
+  gap: 4px;
+  margin-block-start: 2px;
+  margin-inline-start: 37px;
+}
+
+.host-tag {
+  overflow: hidden;
+  padding-inline: 5px;
+  border-radius: 4px;
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 515px) {
+  .host-session-col {
+    width: 5.5rem;
+  }
+
+  .host-actions-col {
+    width: 6.5rem;
+  }
+
+  .host-marker {
+    width: 23px;
+    height: 23px;
+    flex-basis: 23px;
+  }
+
+  .host-tags {
+    margin-inline-start: 31px;
+  }
 }
 
 .row-actions {

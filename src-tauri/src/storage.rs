@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 5;
+const DB_VERSION: u32 = 6;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -39,7 +39,8 @@ CREATE TABLE hosts (
     port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535), username TEXT NOT NULL,
     secret_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
     auth_method TEXT NOT NULL, identity_file TEXT, agent_socket TEXT, agent_identity TEXT,
-    group_id TEXT REFERENCES host_groups(id) ON DELETE SET NULL
+    group_id TEXT REFERENCES host_groups(id) ON DELETE SET NULL,
+    color TEXT, icon TEXT, keepalive_seconds INTEGER, ssh_options TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX hosts_keychain ON hosts(secret_id);
 CREATE TABLE route_hops (
@@ -135,6 +136,13 @@ CREATE TABLE assistant_provider (
     CHECK ((secret_id IS NULL) = (secret_created_at IS NULL))
 );
 UPDATE schema_version SET version = 5 WHERE id = 1;";
+const MIGRATE_V5: &str = "
+ALTER TABLE hosts ADD COLUMN color TEXT;
+ALTER TABLE hosts ADD COLUMN icon TEXT;
+ALTER TABLE hosts ADD COLUMN keepalive_seconds INTEGER;
+ALTER TABLE hosts ADD COLUMN ssh_options TEXT NOT NULL DEFAULT '[]';
+UPDATE schema_version SET version = 6 WHERE id = 1;";
+
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -176,6 +184,7 @@ pub(crate) struct HostTarget {
     pub route_hops: Vec<String>,
     #[serde(default)]
     pub use_system_proxy: bool,
+    pub keepalive_seconds: Option<u32>,
 }
 
 impl HostTarget {
@@ -211,6 +220,31 @@ pub(crate) struct Host {
     pub name: String,
     #[serde(flatten)]
     pub target: HostTarget,
+    #[serde(flatten)]
+    pub details: HostDetails,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostDetails {
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub ssh_options: Vec<String>,
+}
+
+const HOST_COLUMNS: &str =
+    "id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity,
+     (SELECT name FROM host_groups WHERE id = hosts.group_id),
+     (SELECT json_group_array(tags.name ORDER BY tags.name)
+        FROM host_tags JOIN tags ON tags.id = host_tags.tag_id WHERE host_id = hosts.id),
+     color, icon, keepalive_seconds, ssh_options";
+
+fn read_json_array(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
+    serde_json::from_str(row.get_ref(column)?.as_str()?).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
 #[derive(Deserialize)]
@@ -284,6 +318,14 @@ fn read_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
             agent_identity: row.get(9)?,
             route_hops: Vec::new(),
             use_system_proxy: false,
+            keepalive_seconds: row.get(14)?,
+        },
+        details: HostDetails {
+            group: row.get(10)?,
+            tags: read_json_array(row, 11)?,
+            color: row.get(12)?,
+            icon: row.get(13)?,
+            ssh_options: read_json_array(row, 15)?,
         },
     })
 }
@@ -363,6 +405,9 @@ fn open_db(path: &Path) -> Result<Connection> {
     if version <= 4 {
         tx.execute_batch(MIGRATE_V4).map_err(|_| DB_ERROR)?;
     }
+    if version <= 5 {
+        tx.execute_batch(MIGRATE_V5).map_err(|_| DB_ERROR)?;
+    }
     tx.commit().map_err(|_| DB_ERROR)?;
     db.pragma_update(None, "foreign_keys", "ON")
         .map_err(|_| DB_ERROR)?;
@@ -432,9 +477,9 @@ impl Storage {
     pub(crate) fn hosts(&self) -> Result<Vec<Host>> {
         let mut statement = self
             .db
-            .prepare(
-                "SELECT id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity FROM hosts ORDER BY name, id",
-            )
+            .prepare(&format!(
+                "SELECT {HOST_COLUMNS} FROM hosts ORDER BY name, id"
+            ))
             .map_err(|_| DB_ERROR)?;
         let rows = statement.query_map([], read_host).map_err(|_| DB_ERROR)?;
         rows.map(|row| self.read_route(row.map_err(|_| DB_ERROR)?))
@@ -442,9 +487,10 @@ impl Storage {
     }
 
     pub(crate) fn host(&self, id: &str) -> Result<Host> {
-        let host = self.db
+        let host = self
+            .db
             .query_row(
-                "SELECT id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity FROM hosts WHERE id = ?1",
+                &format!("SELECT {HOST_COLUMNS} FROM hosts WHERE id = ?1"),
                 [id],
                 read_host,
             )
@@ -479,40 +525,85 @@ impl Storage {
         Ok(host)
     }
 
-    fn save_host(&mut self, host: Host) -> Result<()> {
-        let target = host.target.normalized();
+    fn save_host(&mut self, mut host: Host) -> Result<()> {
+        host.target = host.target.normalized();
+        // Imported connections can be edited before a keychain or a local key file is available.
+        if host.target.secret_id.is_some() {
+            self.ssh_credentials(&host.target)?;
+        }
+        self.jump_targets(Some(&host.id), &host.target.route_hops)?;
+        self.write_hosts(vec![host])
+    }
+
+    pub(crate) fn write_hosts(&mut self, hosts: Vec<Host>) -> Result<()> {
+        let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
+        for host in hosts {
+            Self::write_host(&tx, host)?;
+        }
+        tx.commit().map_err(|_| DB_ERROR)
+    }
+
+    fn write_host(tx: &rusqlite::Transaction<'_>, host: Host) -> Result<()> {
+        let target = host.target;
+        let details = host.details;
         if host.id.is_empty()
             || host.name.trim().is_empty()
             || target.host.trim().is_empty()
             || target.port == 0
+            || target.keepalive_seconds.is_some_and(|seconds| seconds < 5)
         {
             return Err("SSH_HOST_INVALID");
         }
-        self.ssh_credentials(&target)?;
-        self.jump_targets(Some(&host.id), &target.route_hops)?;
-        let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
-        tx
-            .execute(
-                "INSERT INTO hosts (id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        let group = details
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = group {
+            tx.execute(
+                "INSERT OR IGNORE INTO host_groups (id, name) VALUES (?1, ?1)",
+                [name],
+            )
+            .map_err(|_| DB_ERROR)?;
+        }
+        let ssh_options = serde_json::to_string(&details.ssh_options).map_err(|_| DB_ERROR)?;
+        tx.execute(
+            "INSERT INTO hosts (id, name, host, port, username, secret_id, auth_method, identity_file,
+                agent_socket, agent_identity, group_id, color, icon, keepalive_seconds, ssh_options)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             ON CONFLICT (id) DO UPDATE SET name = excluded.name, host = excluded.host,
             port = excluded.port, username = excluded.username, secret_id = excluded.secret_id,
             auth_method = excluded.auth_method, identity_file = excluded.identity_file,
-            agent_socket = excluded.agent_socket, agent_identity = excluded.agent_identity",
-                params![
-                    host.id,
-                    host.name,
-                    target.host,
-                    target.port,
-                    target.username,
-                    target.secret_id,
-                    target.auth_method.name(),
-                    target.identity_file,
-                    target.agent_socket,
-                    target.agent_identity
-                ],
+            agent_socket = excluded.agent_socket, agent_identity = excluded.agent_identity,
+            group_id = excluded.group_id, color = excluded.color, icon = excluded.icon,
+            keepalive_seconds = excluded.keepalive_seconds, ssh_options = excluded.ssh_options",
+            params![
+                host.id, host.name, target.host, target.port, target.username, target.secret_id,
+                target.auth_method.name(), target.identity_file, target.agent_socket,
+                target.agent_identity, group, details.color, details.icon, target.keepalive_seconds,
+                ssh_options
+            ],
+        )
+        .map_err(|_| DB_ERROR)?;
+        tx.execute("DELETE FROM host_tags WHERE host_id = ?1", [&host.id])
+            .map_err(|_| DB_ERROR)?;
+        for name in details
+            .tags
+            .iter()
+            .map(|tag| tag.trim())
+            .filter(|name| !name.is_empty())
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO tags (id, name) VALUES (?1, ?1)",
+                [name],
             )
             .map_err(|_| DB_ERROR)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO host_tags SELECT ?1, id FROM tags WHERE name = ?2",
+                params![host.id, name],
+            )
+            .map_err(|_| DB_ERROR)?;
+        }
         tx.execute("DELETE FROM route_hops WHERE owner_id = ?1", [&host.id])
             .map_err(|_| DB_ERROR)?;
         if target.use_system_proxy {
@@ -533,7 +624,31 @@ impl Storage {
             )
             .map_err(|_| DB_ERROR)?;
         }
-        tx.commit().map_err(|_| DB_ERROR)
+        Ok(())
+    }
+
+    pub(crate) fn export_username(&self, target: &HostTarget) -> Result<String> {
+        let username: Option<String> = self
+            .db
+            .query_row(
+                "SELECT username FROM keychains WHERE id = ?1",
+                [&target.secret_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DB_ERROR)?;
+        Ok(Self::effective_username(target, username.as_deref()).to_owned())
+    }
+
+    fn effective_username<'a>(target: &'a HostTarget, keychain: Option<&'a str>) -> &'a str {
+        // Existing password hosts use their keychain's username.
+        keychain
+            .filter(|user| {
+                !user.trim().is_empty()
+                    && (target.auth_method == AuthMethod::Password
+                        || target.username.trim().is_empty())
+            })
+            .unwrap_or_else(|| target.username.trim())
     }
 
     pub(crate) fn jump_targets(
@@ -1094,14 +1209,12 @@ impl Storage {
             .transpose()?;
         let kind = credential.as_ref().map(|key| key.kind);
         let valid = match target.auth_method {
-            AuthMethod::Password => kind == Some(SecretKind::Password),
+            AuthMethod::Password => kind.is_none() || kind == Some(SecretKind::Password),
             AuthMethod::SavedKey => kind == Some(SecretKind::SshKey),
             AuthMethod::KeyFile => {
-                if target
-                    .identity_file
-                    .as_ref()
-                    .is_none_or(|path| !Path::new(path).is_absolute())
-                {
+                if target.identity_file.as_ref().is_none_or(|path| {
+                    !data_studio_agent::net::ssh_config::expand_home(path).is_absolute()
+                }) {
                     return Err("SSH_KEY_FILE_INVALID");
                 }
                 kind.is_none() || kind == Some(SecretKind::KeyPassphrase)
@@ -1114,18 +1227,9 @@ impl Storage {
         if !valid {
             return Err("SSH_CREDENTIAL_MISSING");
         }
-        let username = credential
-            .as_ref()
-            .filter(|key| {
-                // Existing password hosts use their keychain's username.
-                !key.username.trim().is_empty()
-                    && (target.auth_method == AuthMethod::Password
-                        || target.username.trim().is_empty())
-            })
-            .map_or_else(
-                || target.username.trim().to_owned(),
-                |key| key.username.clone(),
-            );
+        let username =
+            Self::effective_username(target, credential.as_ref().map(|key| key.username.as_str()))
+                .to_owned();
         if username.is_empty() {
             return Err("SSH_USERNAME_REQUIRED");
         }
@@ -1553,7 +1657,9 @@ mod tests {
                 agent_identity: None,
                 route_hops: Vec::new(),
                 use_system_proxy: false,
+                keepalive_seconds: None,
             },
+            details: HostDetails::default(),
         };
         let credentials = storage.ssh_credentials(&host.target).unwrap();
         let reference = credentials.primary.unwrap();
@@ -1687,14 +1793,23 @@ mod tests {
                 agent_identity: None,
                 route_hops: jumps.iter().map(|&id| id.to_owned()).collect(),
                 use_system_proxy: id == "target",
+                keepalive_seconds: None,
             },
+            details: HostDetails::default(),
         };
         let mut storage = open();
         storage.save_host(host("first", &[])).unwrap();
         storage.save_host(host("second", &["first"])).unwrap();
-        storage
-            .save_host(host("target", &["first", "second"]))
-            .unwrap();
+        let mut target = host("target", &["first", "second"]);
+        target.target.keepalive_seconds = Some(45);
+        target.details = HostDetails {
+            group: Some("Staging".to_owned()),
+            tags: vec!["app".to_owned(), "linux".to_owned(), "app".to_owned()],
+            color: Some("teal".to_owned()),
+            icon: Some("cloud".to_owned()),
+            ssh_options: vec!["FutureDirective preserved".to_owned()],
+        };
+        storage.save_host(target).unwrap();
         assert_eq!(
             storage.save_host(host("first", &["first"])),
             Err("SSH_JUMP_CYCLE")
@@ -1721,6 +1836,13 @@ mod tests {
         drop(storage);
 
         let storage = open();
+        let target = storage.host("target").unwrap();
+        assert_eq!(target.target.keepalive_seconds, Some(45));
+        assert_eq!(target.details.group.as_deref(), Some("Staging"));
+        assert_eq!(target.details.tags, ["app", "linux"]);
+        assert_eq!(target.details.color.as_deref(), Some("teal"));
+        assert_eq!(target.details.icon.as_deref(), Some("cloud"));
+        assert_eq!(target.details.ssh_options, ["FutureDirective preserved"]);
         let target = storage.host("target").unwrap().target;
         let jumps = storage
             .jump_targets(Some("target"), &target.route_hops)

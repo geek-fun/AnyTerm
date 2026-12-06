@@ -59,6 +59,10 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 - **Connect from the list** — pick a saved connection and it opens in a terminal tab
 - **Tabs** — keep up to 10 tabs open and switch between them without leaving the app
 
+Use **Home → + → Import hosts** to preview named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
+
+**Export hosts** writes an AnyTerm JSON file with connection settings, groups, tags, markers, and jump routes. Keychains and private key material stay on the original machine. After importing on another machine, link the appropriate keychains and update any local file paths.
+
 ### Terminal
 
 - **xterm.js terminal** — type a command and AnyTerm runs it on the remote host over SSH, printing the output in the tab

@@ -118,6 +118,7 @@ pub(crate) fn test_identity(port: u16, auth: &super::AuthArgs) -> HostIdentity {
             agent_identity: None,
             route_hops: Vec::new(),
             use_system_proxy: false,
+            keepalive_seconds: None,
         },
         username: auth.username.clone(),
         jump_chain: vec![],
@@ -167,6 +168,7 @@ mod tests {
             agent_identity: None,
             route_hops: Vec::new(),
             use_system_proxy: false,
+            keepalive_seconds: None,
         };
         let identity = |saved, username: &str| HostIdentity {
             saved,
