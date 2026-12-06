@@ -38,6 +38,8 @@ mod secrets;
 mod ssh_auth;
 mod storage;
 mod terminal_context;
+mod terminal_recording;
+mod terminal_schemes;
 mod updates;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
@@ -81,6 +83,7 @@ struct SshSession {
     connection_id: String,
     host_identity: hosts::HostIdentity,
     output: terminal_context::Output,
+    recorder: Arc<terminal_recording::Recorder>,
     handle: Arc<Handle<ForwardingHandler>>,
     write: Arc<ChannelWriteHalf<client::Msg>>,
 }
@@ -89,6 +92,14 @@ struct SshSession {
 struct SshSessions(AsyncMutex<HashMap<String, SshSession>>);
 
 impl SshSessions {
+    async fn recorder(&self, session_id: &str) -> Option<Arc<terminal_recording::Recorder>> {
+        self.0
+            .lock()
+            .await
+            .get(session_id)
+            .map(|session| session.recorder.clone())
+    }
+
     async fn output(
         &self,
         connection_id: &str,
@@ -378,6 +389,7 @@ async fn ssh_connect(
         }
     };
 
+    let recorder = Arc::new(terminal_recording::Recorder::default());
     storage::record_connection(app.clone(), connection_id.clone());
     {
         let state = app.state::<port_forwarding::RuleChanges>();
@@ -393,6 +405,7 @@ async fn ssh_connect(
                 connection_id: connection_id.clone(),
                 host_identity,
                 output: output.clone(),
+                recorder: recorder.clone(),
                 handle: handle.clone(),
                 write: Arc::new(write),
             },
@@ -406,12 +419,14 @@ async fn ssh_connect(
         while let Some(message) = read.wait().await {
             match message {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    recorder.output(&app, &session_id, &data).await;
                     emit_terminal_data(&on_event, &output, &data);
                 }
                 ChannelMsg::Close => break,
                 _ => {}
             }
         }
+        recorder.close(&app, &session_id).await;
         port_forwarding::detach(&app, &session_id, Some(&handle)).await;
         close.notify();
     });
@@ -470,6 +485,9 @@ async fn ssh_disconnect(
 ) -> Result<(), String> {
     runtime.cancel(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
+    if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
+        recorder.close(&app, &session_id).await;
+    }
     port_forwarding::detach(&app, &session_id, None).await;
     Ok(())
 }
@@ -557,6 +575,16 @@ fn main() {
             ssh_write,
             ssh_resize,
             ssh_disconnect,
+            storage::terminal_data::list_terminal_snippets,
+            storage::terminal_data::save_terminal_snippet,
+            storage::terminal_data::remove_terminal_snippet,
+            storage::terminal_data::list_terminal_history,
+            storage::terminal_data::remember_terminal_command,
+            storage::terminal_data::clear_terminal_history,
+            terminal_recording::start_terminal_recording,
+            terminal_recording::stop_terminal_recording,
+            terminal_schemes::list_terminal_schemes,
+            terminal_schemes::import_terminal_scheme,
             updates::check_app_update,
             updates::install_app_update,
             account::get_anyterm_account,

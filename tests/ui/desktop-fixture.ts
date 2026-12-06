@@ -7,6 +7,7 @@ type Fixture = {
   settle: (_command: string, _failure?: string) => void;
   requestCommand: () => void;
   lockVault: () => void;
+  terminalOutput: (_text: string, _pane?: number) => void;
 };
 
 declare global {
@@ -32,6 +33,7 @@ export const installDesktopFixture = ({
   jumpHost = false,
   routeAllowed = true,
   largeHostLibrary = false,
+  echoTerminalInput = false,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -86,6 +88,21 @@ export const installDesktopFixture = ({
   const forwardingRules = new Map<string, { connectionId: string; rule: Rule }>();
   const runningForwards = new Map<string, string>();
   const sshTabs = new Map<string, string>();
+  const terminalChannels = new Map<string, { id: number; index: number }>();
+  const writeTerminal = (sessionId: string, text: string) => {
+    const channel = terminalChannels.get(sessionId);
+    if (!channel) return;
+    const data = new TextEncoder().encode(text);
+    callbacks.get(channel.id)?.({
+      index: channel.index++,
+      message: btoa(String.fromCharCode(...data)),
+    });
+  };
+  type Snippet = { id: string; name: string; command: string };
+  const snippets: Snippet[] = JSON.parse(sessionStorage.getItem('fixture-snippets') ?? '[]');
+  const terminalHistory: { id: number; hostName: string; command: string }[] = JSON.parse(
+    sessionStorage.getItem('fixture-history') ?? '[]',
+  );
   let fingerprint: string | null = 'SHA256:fixture-host-key';
   const keychains = new Map<string, unknown>([
     [
@@ -220,6 +237,10 @@ export const installDesktopFixture = ({
       settlers.get(command)?.(failure);
       settlers.delete(command);
     },
+    terminalOutput: (text, pane = 0) => {
+      const sessionId = Array.from(terminalChannels.keys())[pane];
+      if (sessionId) writeTerminal(sessionId, text);
+    },
     lockVault: () => {
       vault = { ...vault, locked: true };
       announceVault();
@@ -293,6 +314,9 @@ export const installDesktopFixture = ({
           onAuth?: { id: number };
           onRoute?: { id: number };
           answer?: AuthAnswer | null;
+          data?: string;
+          command?: string;
+          snippet?: Snippet;
         },
       ) => {
         calls.push(command);
@@ -464,6 +488,7 @@ export const installDesktopFixture = ({
             const tab = args.sessionId!;
             const host = sshTabs.get(tab);
             sshTabs.delete(tab);
+            terminalChannels.delete(tab);
             const next = Array.from(sshTabs).find(([, id]) => id === host)?.[0];
             for (const [rule, owner] of runningForwards) {
               if (owner !== tab) continue;
@@ -473,7 +498,54 @@ export const installDesktopFixture = ({
             }
             return;
           }
+          case 'list_terminal_schemes':
+            return [];
+          case 'import_terminal_scheme':
+            return {
+              id: 'xresources:Fixture.Xresources',
+              name: 'Fixture scheme',
+              colors: { background: '#0f2538', foreground: '#ffffff' },
+            };
+          case 'list_terminal_snippets':
+            return [...snippets];
+          case 'save_terminal_snippet': {
+            const snippet = args.snippet!;
+            const index = snippets.findIndex(entry => entry.id === snippet.id);
+            if (index < 0) snippets.push(snippet);
+            else snippets[index] = snippet;
+            sessionStorage.setItem('fixture-snippets', JSON.stringify(snippets));
+            return [...snippets];
+          }
+          case 'remove_terminal_snippet': {
+            const index = snippets.findIndex(entry => entry.id === args.id);
+            if (index >= 0) snippets.splice(index, 1);
+            sessionStorage.setItem('fixture-snippets', JSON.stringify(snippets));
+            return [...snippets];
+          }
+          case 'list_terminal_history':
+            return [...terminalHistory];
+          case 'remember_terminal_command':
+            terminalHistory.unshift({
+              id: terminalHistory.length + 1,
+              hostName: 'Example host',
+              command: args.command!,
+            });
+            sessionStorage.setItem('fixture-history', JSON.stringify(terminalHistory));
+            return;
+          case 'clear_terminal_history':
+            terminalHistory.length = 0;
+            sessionStorage.removeItem('fixture-history');
+            return;
+          case 'start_terminal_recording':
+            return '/fixture/session.log';
+          case 'stop_terminal_recording':
+            return;
           case 'ssh_write':
+            if (echoTerminalInput && args.sessionId && args.data) {
+              const data = args.data.startsWith('\x1b[200~') ? args.data.slice(6, -6) : args.data;
+              writeTerminal(args.sessionId, data === '\r' ? '\r\nfixture$ ' : data);
+            }
+            return;
           case 'ssh_resize':
           case 'validate_assistant_suggestion':
           case 'plugin:event|unlisten':
@@ -495,8 +567,11 @@ export const installDesktopFixture = ({
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
-            callbacks.get(args.onEvent!.id)?.({ index: 0, message: btoa('\x1b[?2004hfixture$ ') });
-            if (args.args) sshTabs.set(args.args.sessionId, args.args.connectionId);
+            if (args.args && args.onEvent) {
+              sshTabs.set(args.args.sessionId, args.args.connectionId);
+              terminalChannels.set(args.args.sessionId, { id: args.onEvent.id, index: 0 });
+              writeTerminal(args.args.sessionId, '\x1b[?2004hfixture$ ');
+            }
             for (const { connectionId, rule } of forwardingRules.values()) {
               if (
                 routeAllowed &&

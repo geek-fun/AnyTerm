@@ -1,0 +1,171 @@
+<template>
+  <Dialog :open="open" @update:open="value => (open = value)">
+    <DialogContent class="palette" @open-auto-focus="focusInput" @close-auto-focus="restoreFocus">
+      <DialogTitle>{{ $t('terminalExperience.palette') }}</DialogTitle>
+      <DialogDescription class="sr-only">{{
+        $t('terminalExperience.paletteHelp')
+      }}</DialogDescription>
+      <div class="palette-query">
+        <Search :size="16" aria-hidden="true" />
+        <Input
+          id="command-palette-query"
+          v-model="query"
+          :placeholder="$t('terminalExperience.palettePlaceholder')"
+          :aria-label="$t('terminalExperience.palettePlaceholder')"
+          role="combobox"
+          aria-controls="command-palette-results"
+          :aria-activedescendant="filtered[index] ? optionId(index) : undefined"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          @keydown.down.prevent="move(1)"
+          @keydown.up.prevent="move(-1)"
+          @keydown.enter.prevent="choose(filtered[index])"
+        />
+      </div>
+      <div
+        id="command-palette-results"
+        class="palette-results"
+        role="listbox"
+        :aria-label="$t('terminalExperience.palette')"
+      >
+        <button
+          v-for="(action, position) in filtered"
+          :id="optionId(position)"
+          :key="action.id"
+          type="button"
+          role="option"
+          tabindex="-1"
+          :aria-selected="index === position"
+          class="ui-pressable palette-option"
+          @pointermove="index = position"
+          @mousedown.prevent
+          @click="choose(action)"
+        >
+          <span>{{ action.label }}</span>
+          <span v-if="action.detail" class="palette-detail">{{ action.detail }}</span>
+          <kbd v-if="action.shortcut">{{
+            shortcutLabel(app.terminalShortcuts[action.shortcut])
+          }}</kbd>
+        </button>
+      </div>
+      <p v-if="!filtered.length" class="palette-empty" role="status">
+        {{ $t('terminalExperience.noActions') }}
+      </p>
+    </DialogContent>
+  </Dialog>
+</template>
+
+<script setup lang="ts">
+import { Search } from 'lucide-vue-next';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { fuzzyRank, shortcutLabel } from '@/common/terminalPreferences';
+import { useAppStore } from '@/store';
+import type { PaletteAction } from './paletteActions';
+
+const props = defineProps<{ actions: PaletteAction[] }>();
+const app = useAppStore();
+const open = ref(false);
+const query = ref('');
+const index = ref(0);
+let opener: HTMLElement | null = null;
+let selected: PaletteAction | undefined;
+const filtered = computed(() =>
+  props.actions
+    .map(action => ({
+      action,
+      rank: fuzzyRank(query.value, `${action.label} ${action.detail ?? ''}`),
+    }))
+    .filter(({ rank }) => Number.isFinite(rank))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ action }) => action),
+);
+
+const optionId = (position: number) => `command-palette-option-${position}`;
+const move = (by: number) => {
+  const count = filtered.value.length;
+  if (!count) return;
+  index.value = (index.value + by + count) % count;
+  document.getElementById(optionId(index.value))?.scrollIntoView({ block: 'nearest' });
+};
+watch(filtered, () => {
+  index.value = 0;
+  document.getElementById('command-palette-results')?.scrollTo(0, 0);
+});
+
+const focusInput = (event: Event) => {
+  event.preventDefault();
+  document.getElementById('command-palette-query')?.focus();
+};
+const restoreFocus = (event: Event) => {
+  event.preventDefault();
+  opener?.focus();
+  const action = selected;
+  selected = undefined;
+  action?.run();
+};
+const choose = (action?: PaletteAction) => {
+  if (!action) return;
+  selected = action;
+  open.value = false;
+};
+const toggle = () => {
+  if (open.value) {
+    open.value = false;
+    return;
+  }
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  query.value = '';
+  index.value = 0;
+  open.value = true;
+};
+defineExpose({ toggle, open });
+</script>
+
+<style scoped>
+.palette {
+  max-width: 520px;
+}
+.palette-query {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.palette-query > svg {
+  flex: none;
+  color: hsl(var(--muted-foreground));
+}
+.palette-results {
+  max-height: min(46vh, 350px);
+  overflow: auto;
+}
+.palette-option {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: start;
+}
+.palette-option[aria-selected='true'] {
+  background: hsl(var(--accent));
+}
+.palette-option > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-detail,
+.palette-option kbd,
+.palette-empty {
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+}
+.palette-option kbd {
+  flex: none;
+  margin-inline-start: auto;
+}
+</style>

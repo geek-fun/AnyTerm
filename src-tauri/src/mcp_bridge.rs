@@ -1127,6 +1127,7 @@ mod tests {
                 connection_id: "approved-host".into(),
                 host_identity,
                 output: terminal_context::Output::default(),
+                recorder: Default::default(),
                 handle: Arc::new(handle),
                 write: write.clone(),
             },

@@ -5,6 +5,44 @@ import type { Connection } from './connectionStore';
 export const MAX_TERMINAL_SESSIONS = 10;
 
 type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+export type SplitDirection = 'side' | 'below';
+
+type PaneTree = string | { direction: SplitDirection; first: PaneTree; second: PaneTree };
+
+type TerminalTab = {
+  id: string;
+  tree: PaneTree;
+  focusedId: string;
+  broadcast: boolean;
+};
+
+type PaneBounds = { left: number; top: number; width: number; height: number };
+
+const replacePane = (tree: PaneTree, id: string, replacement?: PaneTree): PaneTree | undefined => {
+  if (typeof tree === 'string') return tree === id ? replacement : tree;
+  const first = replacePane(tree.first, id, replacement);
+  const second = replacePane(tree.second, id, replacement);
+  return first && second ? { ...tree, first, second } : (first ?? second);
+};
+
+export const terminalPanes = (
+  tree: PaneTree,
+  bounds: PaneBounds = { left: 0, top: 0, width: 100, height: 100 },
+): { id: string; bounds: PaneBounds }[] => {
+  if (typeof tree === 'string') return [{ id: tree, bounds }];
+  const side = tree.direction === 'side';
+  const width = side ? bounds.width / 2 : bounds.width;
+  const height = side ? bounds.height : bounds.height / 2;
+  return [
+    ...terminalPanes(tree.first, { ...bounds, width, height }),
+    ...terminalPanes(tree.second, {
+      left: bounds.left + (side ? width : 0),
+      top: bounds.top + (side ? 0 : height),
+      width,
+      height,
+    }),
+  ];
+};
 
 export const sessionStatusTone = (status?: SessionStatus) => {
   if (status === 'connected') return 'success';
@@ -14,6 +52,7 @@ export const sessionStatusTone = (status?: SessionStatus) => {
 
 export type TerminalSession = {
   id: string;
+  tabId: string;
   connection: Connection;
   status: SessionStatus;
   username?: string;
@@ -24,53 +63,103 @@ export type TerminalSession = {
 export const useSessionStore = defineStore('terminalSessions', {
   state: () => ({
     sessions: [] as TerminalSession[],
+    tabs: [] as TerminalTab[],
     activeId: '',
   }),
   getters: {
     activeSession: state => state.sessions.find(session => session.id === state.activeId),
+    activeTab(): TerminalTab | undefined {
+      return this.tabs.find(tab => tab.id === this.activeSession?.tabId);
+    },
   },
   actions: {
+    activate(id: string) {
+      const session = this.sessions.find(entry => entry.id === id);
+      const tab = this.tabs.find(entry => entry.id === session?.tabId);
+      if (!tab) return;
+      tab.focusedId = id;
+      this.activeId = id;
+    },
     open(connection: Connection, newSession = false, requestedSessionId?: string) {
-      const existing =
-        !newSession &&
-        this.sessions.find(
-          session => session.connection.id === connection.id && session.status === 'connected',
-        );
-      const reusable =
-        existing ||
-        (!newSession && this.sessions.find(session => session.connection.id === connection.id));
-      if (reusable) {
-        this.activeId = reusable.id;
-        return true;
+      if (!newSession) {
+        const matches = this.sessions.filter(session => session.connection.id === connection.id);
+        const reusable = matches.find(session => session.status === 'connected') ?? matches[0];
+        if (reusable) {
+          this.activate(reusable.id);
+          return true;
+        }
       }
       if (this.sessions.length >= MAX_TERMINAL_SESSIONS) return false;
-      const session: TerminalSession = {
-        id: requestedSessionId ?? ulid(),
-        connection: { ...connection },
-        status: 'connecting',
-      };
-      this.sessions.push(session);
-      this.activeId = session.id;
+      const id = requestedSessionId ?? ulid();
+      this.sessions.push({ id, tabId: id, connection: { ...connection }, status: 'connecting' });
+      this.tabs.push({ id, tree: id, focusedId: id, broadcast: false });
+      this.activeId = id;
       return true;
     },
-    close(id: string) {
-      const index = this.sessions.findIndex(session => session.id === id);
+    split(direction: SplitDirection) {
+      const session = this.activeSession;
+      const tab = this.activeTab;
+      if (!session || !tab || this.sessions.length >= MAX_TERMINAL_SESSIONS) return;
+      const id = ulid();
+      const tree = replacePane(tab.tree, session.id, { direction, first: session.id, second: id });
+      if (!tree) return;
+      tab.tree = tree;
+      tab.broadcast = false;
+      this.sessions.push({
+        id,
+        tabId: tab.id,
+        connection: { ...session.connection },
+        status: 'connecting',
+      });
+      this.activate(id);
+    },
+    closeTab(id: string) {
+      const index = this.tabs.findIndex(tab => tab.id === id);
       if (index < 0) return;
-      this.sessions.splice(index, 1);
-      if (this.activeId === id) {
-        this.activeId = this.sessions[Math.min(index, this.sessions.length - 1)]?.id ?? '';
+      const wasActive = this.activeTab?.id === id;
+      this.tabs.splice(index, 1);
+      this.sessions = this.sessions.filter(session => session.tabId !== id);
+      if (wasActive)
+        this.activeId = this.tabs[Math.min(index, this.tabs.length - 1)]?.focusedId ?? '';
+    },
+    close(id: string) {
+      const session = this.sessions.find(entry => entry.id === id);
+      const tab = this.tabs.find(entry => entry.id === session?.tabId);
+      if (!tab) return;
+      const tree = replacePane(tab.tree, id);
+      if (!tree) {
+        this.closeTab(tab.id);
+        return;
       }
+      tab.tree = tree;
+      tab.broadcast = false;
+      this.sessions = this.sessions.filter(entry => entry.id !== id);
+      if (tab.focusedId === id) tab.focusedId = terminalPanes(tree)[0].id;
+      if (this.activeId === id) this.activate(tab.focusedId);
     },
     reconnect(id: string, connection: Connection) {
       const index = this.sessions.findIndex(session => session.id === id);
-      if (index < 0) return;
-      const replacement: TerminalSession = {
-        id: ulid(),
+      const session = this.sessions[index];
+      const tab = this.tabs.find(entry => entry.id === session?.tabId);
+      if (!tab) return;
+      const replacement = ulid();
+      const tree = replacePane(tab.tree, id, replacement);
+      if (!tree) return;
+      this.sessions[index] = {
+        id: replacement,
+        tabId: tab.id,
         connection: { ...connection },
         status: 'connecting',
       };
-      this.sessions[index] = replacement;
-      if (this.activeId === id) this.activeId = replacement.id;
+      tab.tree = tree;
+      tab.broadcast = false;
+      if (tab.focusedId === id) tab.focusedId = replacement;
+      if (this.activeId === id) this.activate(replacement);
+    },
+    toggleBroadcast() {
+      const tab = this.activeTab;
+      if (!tab || typeof tab.tree === 'string') return;
+      tab.broadcast = !tab.broadcast;
     },
     setRouteSkipped(id: string, skipped: boolean) {
       const session = this.sessions.find(entry => entry.id === id);
@@ -82,6 +171,10 @@ export const useSessionStore = defineStore('terminalSessions', {
       session.status = status;
       if (details?.username) session.username = details.username;
       session.error = details?.error;
+      if (status === 'disconnected' || status === 'error') {
+        const tab = this.tabs.find(entry => entry.id === session.tabId);
+        if (tab) tab.broadcast = false;
+      }
     },
   },
 });

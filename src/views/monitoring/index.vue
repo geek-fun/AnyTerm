@@ -312,7 +312,7 @@ function selectHost(id: string) {
 
 function openTerminal() {
   if (!selected.value) return;
-  sessionStore.activeId = selected.value.id;
+  sessionStore.activate(selected.value.id);
   return router.push({ name: 'Terminal' });
 }
 

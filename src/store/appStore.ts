@@ -1,8 +1,19 @@
 import { defineStore } from 'pinia';
+import {
+  DEFAULT_SCROLLBACK,
+  MAX_SCROLLBACK,
+  defaultTerminalShortcuts,
+  type SchemeMode,
+  type TerminalShortcuts,
+} from '@/common/terminalPreferences';
 export const useAppStore = defineStore('app', {
   state() {
     return {
       sidebarCollapsed: false,
+      terminalScrollback: DEFAULT_SCROLLBACK,
+      terminalHistoryEnabled: true,
+      terminalSchemes: { light: 'default', dark: 'default' } as Record<SchemeMode, string>,
+      terminalShortcuts: structuredClone(defaultTerminalShortcuts) as TerminalShortcuts,
       keychainsCollapsed: false,
       updateChecksEnabled: false,
       updateDiagnosticsEnabled: false,
@@ -12,6 +23,11 @@ export const useAppStore = defineStore('app', {
     };
   },
   actions: {
+    setTerminalScrollback(lines: number) {
+      if (Number.isInteger(lines) && lines >= 0 && lines <= MAX_SCROLLBACK) {
+        this.terminalScrollback = lines;
+      }
+    },
     setUpdateChecksEnabled(enabled: boolean) {
       this.updateChecksEnabled = enabled;
     },
@@ -36,6 +52,10 @@ export const useAppStore = defineStore('app', {
     // 设置为 true 表示在页面刷新时，Pinia 状态仍然会被保存。
     pick: [
       'sidebarCollapsed',
+      'terminalScrollback',
+      'terminalHistoryEnabled',
+      'terminalSchemes',
+      'terminalShortcuts',
       'keychainsCollapsed',
       'themeType',
       'languageType',

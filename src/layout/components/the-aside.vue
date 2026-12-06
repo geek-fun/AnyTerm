@@ -54,6 +54,25 @@
     <div class="sidebar-footer">
       <Tooltip>
         <TooltipTrigger as-child>
+          <button
+            type="button"
+            class="sidebar-action ui-pressable"
+            :aria-label="$t('terminalExperience.palette')"
+            @click="$emit('palette')"
+          >
+            <Search :size="16" aria-hidden="true" />
+            <span class="sidebar-label" aria-hidden="true">{{
+              $t('terminalExperience.palette')
+            }}</span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="right">
+          {{ $t('terminalExperience.palette') }} ·
+          {{ shortcutLabel(app.terminalShortcuts.palette) }}
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger as-child>
           <RouterLink
             class="ui-pressable"
             :to="{ name: 'Settings' }"
@@ -78,13 +97,16 @@ import {
   House,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
   Settings,
   Terminal,
 } from 'lucide-vue-next';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { mcpState } from '@/common/mcp';
 import { useAppStore } from '@/store';
+import { shortcutLabel } from '@/common/terminalPreferences';
 
+defineEmits<{ palette: [] }>();
 const app = useAppStore();
 const pendingRequests = computed(() => mcpState.value.requests.length);
 const toggleLabel = computed(() =>
@@ -150,6 +172,7 @@ const navigation = [
 }
 
 .sidebar a,
+.sidebar-action,
 .sidebar-toggle {
   position: relative;
   display: flex;
@@ -164,6 +187,17 @@ const navigation = [
   white-space: nowrap;
 }
 
+.sidebar-action {
+  overflow: hidden;
+}
+.sidebar-action .sidebar-label {
+  text-overflow: ellipsis;
+}
+@media (max-width: 790px) {
+  .sidebar-action .sidebar-label {
+    display: none;
+  }
+}
 .sidebar-toggle {
   width: 36px;
   flex: 0 0 36px;

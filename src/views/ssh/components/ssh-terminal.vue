@@ -1,21 +1,36 @@
 <template>
-  <div ref="container" class="terminal-container"></div>
+  <div
+    ref="container"
+    class="terminal-container"
+    :style="{ backgroundColor: theme.background }"
+    @focusin="emit('focus')"
+    @pointerdown="emit('focus')"
+  ></div>
 </template>
 
 <script setup lang="ts">
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Terminal } from '@xterm/xterm';
+import { SearchAddon } from '@xterm/addon-search';
+import { toast } from 'vue-sonner';
 import { FitAddon } from 'xterm-addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { useLang } from '@/lang';
-import { useSessionStore } from '@/store';
+import { useAppStore, useSessionStore } from '@/store';
+import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
+import { broadcastableInput, captureCommands, insertableCommand } from './command-capture';
 import type { TerminalSession } from '@/store';
 import { createSshAuthentication, sshErrorText } from '@/common';
 
-const props = defineProps<{ session: TerminalSession; active: boolean }>();
+const props = defineProps<{ session: TerminalSession; active: boolean; focused: boolean }>();
+const emit = defineEmits<{
+  focus: [];
+  broadcast: [data: string];
+}>();
 const { t } = useLang();
 const store = useSessionStore();
+const app = useAppStore();
 const container = ref<HTMLElement>();
 const sessionId = props.session.id;
 let disposed = false;
@@ -23,6 +38,7 @@ let opened = false;
 let started = false;
 let disconnected = false;
 let unlisten: UnlistenFn | undefined;
+let unlistenRecording: UnlistenFn | undefined;
 let observer: ResizeObserver | undefined;
 let fitTimeout: ReturnType<typeof setTimeout> | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -31,7 +47,10 @@ let connectRequest: Promise<unknown> | undefined;
 let authentication: ReturnType<typeof createSshAuthentication> | undefined;
 
 const terminalTheme = () => {
-  const style = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const mode = root.classList.contains('dark') ? 'dark' : 'light';
+  const scheme = terminalSchemeOptions(mode).find(entry => entry.id === app.terminalSchemes[mode]);
+  const style = getComputedStyle(root);
   const readToken = (name: string) => `hsl(${style.getPropertyValue(name).trim()})`;
   const foreground = readToken('--terminal-foreground');
   return {
@@ -41,22 +60,101 @@ const terminalTheme = () => {
     selectionBackground: readToken('--terminal-selection'),
     brightBlack: readToken('--terminal-muted'),
     red: readToken('--terminal-error'),
+    ...scheme?.colors,
+    ...(scheme && { cursor: scheme.colors.cursor ?? scheme.colors.foreground }),
   };
 };
+const theme = shallowRef(terminalTheme());
 const cursorMotion = matchMedia('(prefers-reduced-motion: no-preference)');
 const terminal = new Terminal({
   cursorBlink: cursorMotion.matches,
   fontSize: 13,
   fontFamily: 'Menlo, Consolas, "Courier New", monospace',
-  theme: terminalTheme(),
+  theme: theme.value,
+  scrollback: app.terminalScrollback,
+  allowProposedApi: true,
 });
 const updateCursorMotion = () => (terminal.options.cursorBlink = cursorMotion.matches);
 const fitAddon = new FitAddon();
 terminal.loadAddon(fitAddon);
+const searchAddon = new SearchAddon();
+terminal.loadAddon(searchAddon);
+const searchResults = ref({ resultIndex: -1, resultCount: 0 });
+searchAddon.onDidChangeResults(results => {
+  searchResults.value = results;
+});
+const search = (query: string, previous: boolean, incremental: boolean) => {
+  if (!query) {
+    searchAddon.clearDecorations();
+    terminal.clearSelection();
+    searchResults.value = { resultIndex: -1, resultCount: 0 };
+    return;
+  }
+  const options = {
+    incremental,
+    decorations: {
+      matchBackground: '#a9773860',
+      matchOverviewRuler: '#bc8a4b',
+      activeMatchBackground: '#edb74c99',
+      activeMatchBorder: '#d58a19',
+      activeMatchColorOverviewRuler: '#d58a19',
+    },
+  };
+  const found = previous
+    ? searchAddon.findPrevious(query, options)
+    : searchAddon.findNext(query, options);
+  if (!found) searchResults.value = { resultIndex: -1, resultCount: 0 };
+};
+
+let historyError = false;
+const capture = captureCommands(terminal, command => {
+  const connectionId = props.session.connection.id;
+  if (!app.terminalHistoryEnabled || !connectionId) return;
+  void invoke('remember_terminal_command', { connectionId, command }).catch(() => {
+    if (disposed || historyError) return;
+    historyError = true;
+    toast.error(t('terminalExperience.historyFailed'));
+  });
+});
+watch(
+  () => app.terminalHistoryEnabled,
+  () => capture.clear(),
+);
+
+const recordingPath = ref('');
+const recordingPending = ref(false);
+const recordingError = ref('');
+const toggleRecording = async () => {
+  if (recordingPending.value || props.session.status !== 'connected') return;
+  recordingPending.value = true;
+  recordingError.value = '';
+  try {
+    if (recordingPath.value) {
+      await invoke('stop_terminal_recording', { sessionId });
+      recordingPath.value = '';
+    } else {
+      const path = await invoke<string | null>('start_terminal_recording', { sessionId });
+      if (!disposed && !disconnected && path) {
+        recordingPath.value = path;
+        if (props.focused) terminal.focus();
+      }
+    }
+  } catch {
+    if (!disposed && !disconnected) {
+      recordingPath.value = '';
+      recordingError.value = 'terminalExperience.recordingFailed';
+    }
+  } finally {
+    recordingPending.value = false;
+  }
+};
 const channel = new Channel<string>();
 channel.onmessage = output => {
   if (!disposed)
-    terminal.write(Uint8Array.from(atob(output), character => character.charCodeAt(0)));
+    terminal.write(
+      Uint8Array.from(atob(output), character => character.charCodeAt(0)),
+      capture.check,
+    );
 };
 
 const enqueue = (command: string, args: Record<string, string | number>) => {
@@ -68,12 +166,41 @@ const enqueue = (command: string, args: Record<string, string | number>) => {
     .catch(() => {});
 };
 
-terminal.onData(data => enqueue('ssh_write', { data }));
+const send = (data: string) => {
+  if (props.session.status !== 'connected') return;
+  if (app.terminalHistoryEnabled && broadcastableInput(data)) capture.input(data);
+  enqueue('ssh_write', { data });
+};
+
+let targetedPaste = false;
+const pasteIntoPane = (command: string) => {
+  targetedPaste = true;
+  try {
+    terminal.paste(command);
+  } finally {
+    targetedPaste = false;
+  }
+  terminal.focus();
+};
+
+terminal.onData(data => {
+  send(data);
+  if (!targetedPaste && props.focused && broadcastableInput(data)) emit('broadcast', data);
+});
+
+const receiveBroadcast = (data: string) => {
+  // Bracketed paste framing is negotiated independently on each PTY.
+  const command =
+    data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6, -6) : undefined;
+  send(command !== undefined && !terminal.modes.bracketedPasteMode ? command : data);
+};
 terminal.onResize(({ cols, rows }) => enqueue('ssh_resize', { cols, rows }));
 
 const fit = (focus = false) => {
   if (disposed || !opened || !props.active) return;
   if (!container.value?.clientWidth || !container.value.clientHeight) return;
+  const size = fitAddon.proposeDimensions();
+  if (!size || size.cols < 2 || size.rows < 1) return;
   fitAddon.fit();
   if (focus) terminal.focus();
 };
@@ -81,11 +208,23 @@ const fit = (focus = false) => {
 watch(
   () => props.active,
   active => {
-    if (active) fit(true);
+    if (active) fit(props.focused);
   },
   { flush: 'post' },
 );
-onActivated(() => nextTick(() => fit(true)));
+onActivated(() => nextTick(() => fit(props.focused)));
+
+const updateTheme = () => {
+  theme.value = terminalTheme();
+  terminal.options.theme = theme.value;
+};
+watch([() => app.terminalSchemes, importedSchemes], updateTheme, { deep: true });
+watch(
+  () => app.terminalScrollback,
+  lines => {
+    terminal.options.scrollback = lines;
+  },
+);
 
 const disconnect = () => invoke('ssh_disconnect', { sessionId }).catch(() => {});
 const releaseChannel = () => {
@@ -94,17 +233,42 @@ const releaseChannel = () => {
 
 const insertSuggestion = async (command: string) => {
   const connectionId = props.session.connection.id;
-  if (!connectionId || !props.active || props.session.status !== 'connected')
+  if (!connectionId || !props.focused || props.session.status !== 'connected')
     throw new Error('SSH_SESSION_NOT_FOUND');
   if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
   await invoke('validate_assistant_suggestion', { connectionId, sessionId, command });
-  if (disposed || disconnected || !props.active) throw new Error('SSH_SESSION_NOT_FOUND');
+  if (disposed || disconnected || !props.focused) throw new Error('SSH_SESSION_NOT_FOUND');
   if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
-  terminal.paste(command);
-  terminal.focus();
+  pasteIntoPane(command);
 };
 
-defineExpose({ sessionId, insertSuggestion });
+const insertCommand = (command: string) => {
+  if (
+    !props.focused ||
+    disconnected ||
+    props.session.status !== 'connected' ||
+    !insertableCommand(command)
+  )
+    return false;
+  pasteIntoPane(command);
+  return true;
+};
+
+defineExpose({
+  sessionId,
+  insertSuggestion,
+  insertCommand,
+  receiveBroadcast,
+  search,
+  searchResults,
+  focus: () => {
+    if (opened && props.active) terminal.focus();
+  },
+  toggleRecording,
+  recordingPath,
+  recordingPending,
+  recordingError,
+});
 
 onUnmounted(() => {
   disposed = true;
@@ -114,6 +278,8 @@ onUnmounted(() => {
   clearTimeout(fitTimeout);
   themeObserver?.disconnect();
   unlisten?.();
+  unlistenRecording?.();
+  capture.clear();
   // xterm queues a viewport measurement on open and needs the renderer until it runs.
   setTimeout(() => terminal.dispose());
   if (started) {
@@ -131,16 +297,14 @@ onMounted(async () => {
   terminal.open(container.value);
   cursorMotion.addEventListener('change', updateCursorMotion);
   opened = true;
-  fit(true);
+  fit(props.focused);
   observer = new ResizeObserver(() => {
     // Fit after the viewport settles to keep terminal cells steady during sidebar motion.
     clearTimeout(fitTimeout);
     fitTimeout = setTimeout(fit, 64);
   });
   observer.observe(container.value);
-  themeObserver = new MutationObserver(() => {
-    terminal.options.theme = terminalTheme();
-  });
+  themeObserver = new MutationObserver(updateTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   terminal.writeln(`\x1b[90m${t('ssh.connecting')}\x1b[0m`);
 
@@ -152,6 +316,8 @@ onMounted(async () => {
       if (event.payload !== sessionId || disposed) return;
       disconnected = true;
       store.update(sessionId, 'disconnected');
+      recordingPath.value = '';
+      capture.clear();
       terminal.writeln(`\r\n\x1b[90m${t('ssh.connectionClosed')}\x1b[0m`);
       void Promise.resolve(connectRequest)
         .catch(() => {})
@@ -162,6 +328,15 @@ onMounted(async () => {
       return;
     }
 
+    unlistenRecording = await listen<string>('terminal-recording-error', event => {
+      if (event.payload !== sessionId || disposed) return;
+      recordingPath.value = '';
+      recordingError.value = 'terminalExperience.recordingFailed';
+    });
+    if (disposed) {
+      unlistenRecording();
+      return;
+    }
     started = true;
     authentication = createSshAuthentication();
     const onRoute = new Channel<boolean>();
@@ -198,6 +373,8 @@ onMounted(async () => {
 .terminal-container {
   width: 100%;
   height: 100%;
-  padding: 10px 12px;
+  padding: 8px 10px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 </style>

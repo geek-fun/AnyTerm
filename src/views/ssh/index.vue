@@ -41,25 +41,25 @@
         <div class="session-bar">
           <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
             <div
-              v-for="session in sessions"
-              :key="session.id"
+              v-for="tab in tabViews"
+              :key="tab.id"
               class="session-tab"
-              :data-active="activeId === session.id"
+              :data-active="activeTab?.id === tab.id"
             >
               <button
-                :id="`session-tab-${session.id}`"
+                :id="`session-tab-${tab.id}`"
                 type="button"
-                :aria-pressed="activeId === session.id"
+                :aria-pressed="activeTab?.id === tab.id"
                 class="session-tab-select ui-pressable"
-                @click="activeId = session.id"
+                @click="selectPane(tab.focusedId)"
               >
-                {{ session.connection.name }}
+                {{ tab.name }}
               </button>
               <button
                 type="button"
                 class="session-tab-close ui-pressable"
-                :aria-label="$t('sessions.closeTab', { name: session.connection.name })"
-                @click="closeSession(session.id)"
+                :aria-label="$t('sessions.closeTab', { name: tab.name })"
+                @click="closeTab(tab.id)"
               >
                 <X :size="14" aria-hidden="true" />
               </button>
@@ -77,11 +77,15 @@
                 <Plus :size="17" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" class="max-h-72 overflow-auto">
+            <DropdownMenuContent
+              align="end"
+              class="max-h-72 overflow-auto"
+              @close-auto-focus="focusAfterMenu"
+            >
               <DropdownMenuItem
                 v-for="host in hostStore.connections"
                 :key="host.id"
-                @select="sessionStore.open(host, true)"
+                @select="openTabFromMenu(host)"
               >
                 {{ host.name }}
               </DropdownMenuItem>
@@ -122,9 +126,110 @@
                 {{ $t('sessions.reconnect') }}
               </Button>
             </div>
+            <div
+              class="terminal-actions"
+              role="group"
+              :aria-label="$t('terminalExperience.toolbar')"
+            >
+              <Button
+                id="terminal-find"
+                class="terminal-icon"
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                :aria-label="$t('terminalExperience.find')"
+                :title="`${$t('terminalExperience.find')} · ${shortcutLabel(app.terminalShortcuts.find)}`"
+                :aria-expanded="searchOpen"
+                aria-controls="terminal-search-bar"
+                @click="toggleSearch"
+              >
+                <Search :size="16" aria-hidden="true" />
+              </Button>
+              <CommandLibrary
+                ref="library"
+                :can-insert="activeSession.status === 'connected'"
+                :insert-command="insertCommand"
+              />
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                :aria-label="$t(recordingLabel)"
+                :title="$t(recordingLabel)"
+                :aria-pressed="!!activeTerminal?.recordingPath"
+                :disabled="
+                  activeSession.status !== 'connected' || !!activeTerminal?.recordingPending
+                "
+                :pending="!!activeTerminal?.recordingPending"
+                class="terminal-icon"
+                @click="activeTerminal?.toggleRecording()"
+              >
+                <Spinner v-if="activeTerminal?.recordingPending" size="sm" />
+                <component
+                  :is="activeTerminal?.recordingPath ? Square : Circle"
+                  v-else
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </Button>
+              <span v-if="activeTerminal?.recordingPending" class="sr-only" role="status">
+                {{ $t('common.loading') }}
+              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    :aria-label="$t('terminalExperience.splits')"
+                    :title="$t('terminalExperience.splits')"
+                    :disabled="!canSplit"
+                    class="terminal-icon"
+                  >
+                    <PanelsLeftRight :size="16" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" @close-auto-focus="focusAfterMenu">
+                  <DropdownMenuItem @select="splitFromMenu('side')">
+                    <PanelsLeftRight :size="16" aria-hidden="true" />
+                    {{ $t('terminalExperience.splitSide') }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="splitFromMenu('below')">
+                    <PanelsTopBottom :size="16" aria-hidden="true" />
+                    {{ $t('terminalExperience.splitBelow') }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                v-if="hasSplits"
+                type="button"
+                size="sm"
+                :variant="activeTab?.broadcast ? 'outline' : 'ghost'"
+                :aria-pressed="!!activeTab?.broadcast"
+                :disabled="!canBroadcast"
+                class="broadcast-toggle"
+                @click="sessionStore.toggleBroadcast()"
+              >
+                <Radio :size="15" aria-hidden="true" />
+                {{
+                  $t(
+                    activeTab?.broadcast
+                      ? 'terminalExperience.broadcastOn'
+                      : 'terminalExperience.broadcast',
+                  )
+                }}
+              </Button>
+            </div>
           </div>
         </template>
 
+        <p v-if="activeTerminal?.recordingPath" class="page-notice recording-notice" role="status">
+          <span class="recording-dot" aria-hidden="true"></span>
+          {{ $t('terminalExperience.recordingTo', { path: activeTerminal.recordingPath }) }}
+        </p>
+        <p v-if="activeTerminal?.recordingError" class="page-notice" role="alert">
+          {{ $t(activeTerminal.recordingError) }}
+        </p>
         <p v-if="activeSession?.routeSkipped" class="page-notice" role="status">
           {{ $t('sshRoute.skipped') }}
         </p>
@@ -133,14 +238,97 @@
         </p>
 
         <div class="terminal-body">
-          <SshTerminal
-            v-for="session in sessions"
-            v-show="activeId === session.id"
-            :key="session.id"
-            ref="terminals"
-            :session="session"
-            :active="route.name === 'Terminal' && activeId === session.id"
-          />
+          <section
+            v-for="pane in panes"
+            v-show="pane.session.tabId === activeTab?.id"
+            :key="pane.session.id"
+            class="terminal-pane"
+            :data-focused="pane.session.id === activeId"
+            :data-split="pane.split"
+            :data-recording="!!terminalFor(pane.session.id)?.recordingPath"
+            :aria-label="
+              pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
+            "
+            :style="pane.style"
+          >
+            <div v-if="pane.split" class="pane-header">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                :aria-pressed="pane.session.id === activeId"
+                @click="selectPane(pane.session.id)"
+              >
+                {{ $t('terminalExperience.pane', { number: pane.number }) }}
+              </Button>
+              <span class="pane-recording" :aria-label="$t('terminalExperience.recording')"></span>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
+                @click="closePane(pane.session.id)"
+              >
+                <X :size="14" aria-hidden="true" />
+              </Button>
+            </div>
+            <div class="pane-viewport">
+              <SshTerminal
+                :ref="element => registerTerminal(pane.session.id, element)"
+                :session="pane.session"
+                :active="route.name === 'Terminal' && pane.session.tabId === activeTab?.id"
+                :focused="route.name === 'Terminal' && pane.session.id === activeId"
+                @focus="sessionStore.activate(pane.session.id)"
+                @broadcast="data => broadcast(pane.session.id, data)"
+              />
+            </div>
+          </section>
+          <div
+            v-if="searchOpen"
+            id="terminal-search-bar"
+            class="terminal-search"
+            role="search"
+            :aria-label="$t('terminalExperience.find')"
+            @keydown.esc.prevent.stop="closeSearch()"
+          >
+            <Input
+              id="terminal-search-query"
+              v-model="searchQuery"
+              :aria-label="$t('terminalExperience.find')"
+              :placeholder="$t('terminalExperience.findPlaceholder')"
+              @keydown.enter.prevent="navigateSearch($event.shiftKey)"
+            />
+            <span class="search-match" role="status">{{ matchLabel }}</span>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              :disabled="!searchQuery"
+              :aria-label="$t('terminalExperience.previousMatch')"
+              @click="navigateSearch(true)"
+            >
+              <ChevronUp :size="16" aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              :disabled="!searchQuery"
+              :aria-label="$t('terminalExperience.nextMatch')"
+              @click="navigateSearch(false)"
+            >
+              <ChevronDown :size="16" aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              :aria-label="$t('common.close')"
+              @click="closeSearch()"
+            >
+              <X :size="16" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       </section>
 
@@ -200,9 +388,27 @@
 </template>
 
 <script setup lang="ts">
-import { Activity, Plus, Terminal, X } from 'lucide-vue-next';
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  PanelsLeftRight,
+  PanelsTopBottom,
+  Plus,
+  Radio,
+  Search,
+  Square,
+  Terminal,
+  X,
+} from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+import { useLang } from '@/lang';
+import { loadTerminalSchemes, shortcutLabel } from '@/common/terminalPreferences';
+import { terminalPaletteActions, type PaletteAction } from '@/components/terminal/paletteActions';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -212,9 +418,14 @@ import {
 import {
   MAX_TERMINAL_SESSIONS,
   sessionStatusTone,
+  terminalPanes,
+  useAppStore,
+  type Connection,
+  type SplitDirection,
   useConnectionStore,
   useSessionStore,
 } from '@/store';
+import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
 import SshTerminal from './components/ssh-terminal.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
@@ -225,9 +436,13 @@ defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
 const hostStore = useConnectionStore();
-const { sessions, activeId, activeSession } = storeToRefs(sessionStore);
+const { sessions, tabs, activeId, activeSession, activeTab } = storeToRefs(sessionStore);
 const route = useRoute();
 const router = useRouter();
+const { t } = useLang();
+const app = useAppStore();
+const paletteActions = inject(terminalPaletteActions);
+const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
 const tool = ref<'assistant' | 'activity'>('assistant');
 const sessionTools = [
   { id: 'assistant', label: 'agents.assistant' },
@@ -239,26 +454,228 @@ const tools = computed(() =>
 const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
-const terminals = useTemplateRef<InstanceType<typeof SshTerminal>[]>('terminals');
+type TerminalPane = InstanceType<typeof SshTerminal>;
+const terminals = shallowReactive(new Map<string, TerminalPane>());
+const registerTerminal = (id: string, element: unknown) => {
+  if (element) terminals.set(id, element as TerminalPane);
+  else terminals.delete(id);
+};
+const terminalFor = (id: string) => terminals.get(id);
+const activeTerminal = computed(() => terminalFor(activeId.value));
+const hasSplits = computed(() => typeof activeTab.value?.tree === 'object');
+const canSplit = computed(
+  () => !!activeSession.value && sessions.value.length < MAX_TERMINAL_SESSIONS,
+);
+const canBroadcast = computed(
+  () =>
+    hasSplits.value &&
+    sessions.value
+      .filter(session => session.tabId === activeTab.value?.id)
+      .every(session => session.status === 'connected'),
+);
+const recordingLabel = computed(() =>
+  activeTerminal.value?.recordingPath
+    ? 'terminalExperience.stopRecording'
+    : 'terminalExperience.startRecording',
+);
+const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
+const tabViews = computed(() =>
+  tabs.value.map(tab => ({
+    id: tab.id,
+    focusedId: tab.focusedId,
+    name: byId.value.get(tab.focusedId)?.connection.name,
+  })),
+);
+const panes = computed(() =>
+  tabs.value.flatMap(tab =>
+    terminalPanes(tab.tree).flatMap(({ id, bounds }, index) => {
+      const session = byId.value.get(id);
+      if (!session) return [];
+      return [
+        {
+          session,
+          number: index + 1,
+          split: typeof tab.tree !== 'string',
+          style: {
+            left: `${bounds.left}%`,
+            top: `${bounds.top}%`,
+            width: `${bounds.width}%`,
+            height: `${bounds.height}%`,
+          },
+        },
+      ];
+    }),
+  ),
+);
+const insertCommand = (command: string) => activeTerminal.value?.insertCommand(command) ?? false;
+const broadcast = (id: string, data: string) => {
+  if (id !== activeId.value || !activeTab.value?.broadcast || !canBroadcast.value) return;
+  sessions.value
+    .filter(session => session.tabId === activeTab.value?.id && session.id !== id)
+    .forEach(session => terminalFor(session.id)?.receiveBroadcast(data));
+};
+const selectPane = async (id: string) => {
+  sessionStore.activate(id);
+  await nextTick();
+  terminalFor(id)?.focus();
+};
+const split = async (direction: SplitDirection) => {
+  if (!canSplit.value) return;
+  sessionStore.split(direction);
+  await nextTick();
+  activeTerminal.value?.focus();
+};
+let openedWithMenu = false;
+const openTabFromMenu = (host: Connection) => {
+  openedWithMenu = sessionStore.open(host, true);
+};
+const splitFromMenu = (direction: SplitDirection) => {
+  openedWithMenu = true;
+  void split(direction);
+};
+const focusAfterMenu = (event: Event) => {
+  if (!openedWithMenu) return;
+  openedWithMenu = false;
+  event.preventDefault();
+  void nextTick(() => activeTerminal.value?.focus());
+};
+const searchId = ref('');
+const searchQuery = ref('');
+let searchOpener: HTMLElement | null = null;
+const searchOpen = computed(() => !!searchId.value && searchId.value === activeId.value);
+const matchLabel = computed(() => {
+  if (!searchQuery.value) return '';
+  const results = activeTerminal.value?.searchResults;
+  if (!results?.resultCount) return t('terminalExperience.noMatches');
+  return results.resultIndex < 0
+    ? t('terminalExperience.manyMatches', { count: results.resultCount })
+    : t('terminalExperience.matches', {
+        current: results.resultIndex + 1,
+        count: results.resultCount,
+      });
+});
+const closeSearch = (restore = true) => {
+  terminalFor(searchId.value)?.search('', false, false);
+  searchQuery.value = '';
+  searchId.value = '';
+  if (restore) searchOpener?.focus();
+};
+const toggleSearch = async () => {
+  if (!activeTerminal.value) return;
+  if (searchOpen.value) {
+    closeSearch();
+    return;
+  }
+  library.value?.close();
+  searchOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  searchId.value = activeId.value;
+  await nextTick();
+  document.getElementById('terminal-search-query')?.focus();
+};
+const navigateSearch = (previous: boolean) =>
+  activeTerminal.value?.search(searchQuery.value, previous, false);
+watch(searchQuery, query => {
+  if (searchOpen.value) activeTerminal.value?.search(query, false, true);
+});
+watch(activeId, () => {
+  closeSearch(false);
+  library.value?.close(true);
+});
+
 const insertSuggestion = async (sessionId: string, command: string) => {
-  const terminal = terminals.value?.find(item => item.sessionId === sessionId);
+  const terminal = terminalFor(sessionId);
   if (!terminal) throw new Error('SSH_SESSION_NOT_FOUND');
   await terminal.insertSuggestion(command);
 };
 onActivated(() => {
+  void loadTerminalSchemes().catch(() => {});
   void loadAssistantProvider().catch(() => {});
   void refreshAccount().catch(() => {});
 });
 const canReconnect = computed(
   () => activeSession.value?.status === 'disconnected' || activeSession.value?.status === 'error',
 );
-const closeSession = async (id: string) => {
-  const wasActive = id === activeId.value;
-  sessionStore.close(id);
+const restoreAfterClose = async (wasActive: boolean) => {
   await nextTick();
   if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
-  else if (!wasActive) document.getElementById(`session-tab-${activeId.value}`)?.focus();
+  else if (wasActive) activeTerminal.value?.focus();
+  else document.getElementById(`session-tab-${activeTab.value?.id}`)?.focus();
 };
+const closeTab = (id: string) => {
+  const wasActive = activeTab.value?.id === id;
+  sessionStore.closeTab(id);
+  void restoreAfterClose(wasActive);
+};
+const closePane = (id: string) => {
+  const wasActive = activeId.value === id;
+  sessionStore.close(id);
+  void restoreAfterClose(wasActive);
+};
+
+watchEffect(() => {
+  if (!paletteActions) return;
+  const session = activeSession.value;
+  if (route.name !== 'Terminal' || !session) {
+    paletteActions.value = [];
+    return;
+  }
+  const action = (
+    id: string,
+    key: string,
+    run: PaletteAction['run'],
+    shortcut?: PaletteAction['shortcut'],
+  ) => ({ id, label: t(key), run, shortcut });
+  paletteActions.value = [
+    action('find', 'terminalExperience.find', toggleSearch, 'find'),
+    action(
+      'snippets',
+      'terminalExperience.snippets',
+      () => library.value?.toggle('snippets'),
+      'snippets',
+    ),
+    action(
+      'history',
+      'terminalExperience.history',
+      () => library.value?.toggle('history'),
+      'history',
+    ),
+    ...(session.status === 'connected'
+      ? [action('monitor', 'monitoring.monitorHost', monitorHost)]
+      : []),
+    ...(session.status === 'connected' && !activeTerminal.value?.recordingPending
+      ? [action('record', recordingLabel.value, () => activeTerminal.value?.toggleRecording())]
+      : []),
+    ...(canReconnect.value ? [action('reconnect', 'sessions.reconnect', reconnect)] : []),
+    ...(canSplit.value
+      ? [
+          action('split-side', 'terminalExperience.splitSide', () => split('side')),
+          action('split-below', 'terminalExperience.splitBelow', () => split('below')),
+        ]
+      : []),
+    ...(canBroadcast.value
+      ? [
+          action(
+            'broadcast',
+            activeTab.value?.broadcast
+              ? 'terminalExperience.stopBroadcast'
+              : 'terminalExperience.startBroadcast',
+            () => sessionStore.toggleBroadcast(),
+          ),
+        ]
+      : []),
+    ...(hasSplits.value
+      ? [action('close-pane', 'terminalExperience.closeActivePane', () => closePane(session.id))]
+      : []),
+    action('forwarding', 'forwarding.title', () =>
+      forwarding.value?.open(session.connection, 'terminal-forwarding', session.id),
+    ),
+    action('close-tab', 'terminalExperience.closeActiveTab', () => closeTab(session.tabId)),
+  ];
+});
+onDeactivated(() => {
+  closeSearch(false);
+  library.value?.close(true);
+});
 
 function monitorHost() {
   if (!activeSession.value) return;
@@ -354,7 +771,6 @@ function reconnect() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 5px 10px;
   min-height: 43px;
   padding: 6px 13px;
@@ -372,9 +788,100 @@ function reconnect() {
 }
 
 .terminal-body {
+  position: relative;
   min-height: 0;
   flex: 1;
   background: hsl(var(--terminal-background));
+}
+
+.terminal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.terminal-icon,
+.terminal-search button {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+}
+.broadcast-toggle {
+  min-width: 110px;
+  min-height: 28px;
+  gap: 4px;
+}
+.terminal-actions button[aria-pressed='true'] {
+  background: hsl(var(--accent));
+}
+.terminal-pane {
+  position: absolute;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+.terminal-pane[data-split='true'] {
+  border: 1px solid hsl(var(--border));
+}
+.pane-header {
+  display: flex;
+  min-width: 0;
+  min-height: 30px;
+  align-items: center;
+  gap: 2px;
+  border-block-end: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  padding-inline: 3px;
+}
+.terminal-pane[data-focused='true'] .pane-header {
+  border-block-end-color: hsl(var(--ring));
+  background: hsl(var(--accent));
+}
+.pane-header button:last-child {
+  margin-inline-start: auto;
+}
+.pane-recording {
+  display: none;
+}
+[data-recording='true'] .pane-recording,
+.recording-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: hsl(var(--destructive-text));
+}
+.pane-viewport {
+  flex: 1;
+  min-height: 0;
+}
+.recording-notice {
+  overflow-wrap: anywhere;
+}
+.terminal-search {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 6px;
+  inset-inline-end: 8px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: min(340px, calc(100% - 16px));
+  padding: 4px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--background));
+}
+.terminal-search input {
+  min-width: 0;
+}
+.search-match {
+  flex: none;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .terminal-dock {

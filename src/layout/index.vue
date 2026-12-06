@@ -1,6 +1,6 @@
 <template>
   <div class="app-shell" :data-sidebar-collapsed="app.sidebarCollapsed">
-    <AppSidebar />
+    <AppSidebar @palette="palette?.toggle()" />
     <div class="app-content">
       <div
         v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
@@ -21,6 +21,7 @@
         </RouterView>
       </main>
     </div>
+    <CommandPalette ref="palette" :actions="actions" />
   </div>
 </template>
 
@@ -32,10 +33,86 @@ import { Button } from '@/components/ui/button';
 import type { VaultStatus } from '@/common/vault';
 import { useVaultStore } from '@/store/vaultStore';
 import AppSidebar from './components/the-aside.vue';
-import { useAppStore } from '@/store';
+import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
+import { useLang } from '@/lang';
+import { toast } from 'vue-sonner';
+import CommandPalette from '@/components/terminal/command-palette.vue';
+import { terminalPaletteActions, type PaletteAction } from '@/components/terminal/paletteActions';
+import { matchesTerminalShortcut } from '@/common/terminalPreferences';
 
 const app = useAppStore();
 const route = useRoute();
+const router = useRouter();
+const { t } = useLang();
+const hostStore = useConnectionStore();
+const sessions = useSessionStore();
+const palette = useTemplateRef<InstanceType<typeof CommandPalette>>('palette');
+const terminalActions = shallowRef<PaletteAction[]>([]);
+provide(terminalPaletteActions, terminalActions);
+
+const openHost = (host: (typeof hostStore.connections)[number]) => {
+  if (sessions.open(host)) void router.push({ name: 'Terminal' });
+  else toast.error(t('sessions.limit'));
+};
+const actions = computed<PaletteAction[]>(() => [
+  {
+    id: 'new-connection',
+    label: t('terminalExperience.newConnection'),
+    run: () => router.push({ name: 'Home', query: { addHost: '1' } }),
+  },
+  ...(['Home', 'Terminal', 'Monitoring', 'Agents', 'Settings'] as const).map(name => ({
+    id: `view-${name}`,
+    label: t(`navigation.${name.toLowerCase()}`),
+    run: () => router.push({ name }),
+  })),
+  {
+    id: 'theme',
+    label: t('terminalExperience.toggleTheme'),
+    run: () => app.setThemeType(document.documentElement.classList.contains('dark') ? 2 : 1),
+  },
+  {
+    id: 'terminal-settings',
+    label: t('terminalExperience.settings'),
+    run: () => router.push({ name: 'Settings', query: { section: 'terminal' } }),
+  },
+  ...terminalActions.value,
+  ...hostStore.connections.map(host => ({
+    id: `host-${host.id}`,
+    label: t('terminalExperience.openHost', { name: host.name }),
+    detail: host.host,
+    run: () => openHost(host),
+  })),
+]);
+
+const onShortcut = (event: KeyboardEvent) => {
+  if (
+    event.isComposing ||
+    event.defaultPrevented ||
+    (event.target instanceof HTMLElement && event.target.hasAttribute('data-shortcut-input'))
+  )
+    return;
+  if (
+    !palette.value?.open &&
+    document.querySelector(
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+    )
+  )
+    return;
+  const palettePressed = matchesTerminalShortcut(event, app.terminalShortcuts.palette);
+  const action =
+    !palette.value?.open &&
+    terminalActions.value.find(
+      item => item.shortcut && matchesTerminalShortcut(event, app.terminalShortcuts[item.shortcut]),
+    );
+  if (!palettePressed && !action) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat) return;
+  if (palettePressed) palette.value?.toggle();
+  else if (action) action.run();
+};
+
+onMounted(() => window.addEventListener('keydown', onShortcut, true));
 const vault = useVaultStore();
 const viewingVault = computed(() => route.name === 'Settings' && route.query.section === 'vault');
 let unlistenVault: UnlistenFn | undefined;
@@ -85,6 +162,7 @@ onBeforeUnmount(() => {
   disposed = true;
   unlistenVault?.();
   routeFade?.cancel();
+  window.removeEventListener('keydown', onShortcut, true);
 });
 </script>
 
