@@ -1,0 +1,493 @@
+use super::{browser, checked_path, child_path, connect, copy, live_host, missing, Host, Runtime};
+use crate::{host_transfer::file_dialog, storage, SshSessions};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+};
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Direction {
+    Upload,
+    Download,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Status {
+    Queued,
+    Running,
+    Cancelling,
+    Paused,
+    Failed,
+    Complete,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Job {
+    id: Uuid,
+    host_id: String,
+    host: String,
+    direction: Direction,
+    status: Status,
+    local: PathBuf,
+    remote: String,
+    bytes: u64,
+    total: Option<u64>,
+    error: Option<String>,
+}
+
+struct Progress {
+    cancelled: AtomicBool,
+    bytes: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            bytes: AtomicU64::new(0),
+            total: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    fn update(&self, job: &mut Job) {
+        job.bytes = self.bytes.load(Relaxed);
+        let total = self.total.load(Relaxed);
+        job.total = (total != u64::MAX).then_some(total);
+    }
+}
+
+pub(super) struct Queue {
+    jobs: Vec<Job>,
+    loaded: bool,
+    progress: HashMap<Uuid, Arc<Progress>>,
+    leases: HashMap<Uuid, Host>,
+    slots: Arc<Semaphore>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            jobs: Vec::new(),
+            loaded: false,
+            progress: HashMap::new(),
+            leases: HashMap::new(),
+            slots: Arc::new(Semaphore::new(3)),
+        }
+    }
+}
+
+impl Queue {
+    pub(super) fn check_remote(&self, host: &Host, path: &str) -> Result<(), String> {
+        if self.jobs.iter().any(|job| {
+            self.progress.contains_key(&job.id)
+                && job.host == host.label
+                && paths_overlap(path, &job.remote)
+        }) {
+            return Err("SFTP_DESTINATION_BUSY".into());
+        }
+        Ok(())
+    }
+
+    async fn load(&mut self, app: &AppHandle) -> Result<(), String> {
+        if self.loaded {
+            return Ok(());
+        }
+        self.jobs = storage::blocking(app.clone(), |store| {
+            let mut statement = store
+                .db
+                .prepare("SELECT job FROM sftp_transfers ORDER BY rowid DESC")
+                .map_err(|_| storage::DB_ERROR)?;
+            let jobs = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|_| storage::DB_ERROR)?;
+            jobs.map(|row| {
+                let mut job: Job = serde_json::from_str(&row.map_err(|_| storage::DB_ERROR)?)
+                    .map_err(|_| storage::DB_ERROR)?;
+                if matches!(
+                    job.status,
+                    Status::Queued | Status::Running | Status::Cancelling
+                ) {
+                    job.status = Status::Paused;
+                }
+                Ok(job)
+            })
+            .collect()
+        })
+        .await?;
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn index(&self, id: Uuid) -> Result<usize, String> {
+        self.jobs
+            .iter()
+            .position(|job| job.id == id)
+            .ok_or_else(|| "SFTP_TRANSFER_NOT_FOUND".into())
+    }
+
+    async fn resume_host(
+        &self,
+        job: &Job,
+        sessions: &SshSessions,
+        session_id: Option<&str>,
+    ) -> Result<Host, String> {
+        if let Some(host) = self
+            .leases
+            .get(&job.id)
+            .filter(|host| !host.transport.0.session().is_closed())
+        {
+            return Ok(host.clone());
+        }
+        let host = live_host(sessions, session_id.ok_or("SFTP_RECONNECT_REQUIRED")?).await?;
+        if job.host_id != host.id || job.host != host.label {
+            return Err("SFTP_RECONNECT_REQUIRED".into());
+        }
+        Ok(host)
+    }
+
+    fn check_conflicts(&self, job: &Job, host: &Host) -> Result<(), String> {
+        self.check_remote(host, &job.remote)?;
+        if self.jobs.iter().any(|other| {
+            self.progress.contains_key(&other.id)
+                && other.local == job.local
+                && (job.direction == Direction::Download || other.direction == Direction::Download)
+        }) {
+            return Err("SFTP_DESTINATION_BUSY".into());
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Vec<Job> {
+        self.jobs
+            .iter()
+            .cloned()
+            .map(|mut job| {
+                if let Some(progress) = self.progress.get(&job.id) {
+                    progress.update(&mut job);
+                }
+                job
+            })
+            .collect()
+    }
+
+    fn spawn(&mut self, app: AppHandle, job: Job, host: Host) {
+        let progress = Arc::new(Progress::new());
+        self.progress.insert(job.id, progress.clone());
+        self.leases.insert(job.id, host.clone());
+        let slots = self.slots.clone();
+        tauri::async_runtime::spawn(async move {
+            let runtime = app.state::<Runtime>();
+            let _permit = slots
+                .acquire_owned()
+                .await
+                .expect("transfer queue is never closed");
+            {
+                let mut queue = runtime.queue.lock().await;
+                if let Ok(index) = queue.index(job.id) {
+                    if !progress.cancelled.load(Relaxed) {
+                        queue.jobs[index].status = Status::Running;
+                    }
+                }
+            }
+            let cancelled = || progress.cancelled.load(Relaxed);
+            let report = |bytes, total| {
+                progress.total.store(total, Relaxed);
+                progress.bytes.store(bytes, Relaxed);
+            };
+            let result = if cancelled() {
+                Err("SFTP_PAUSED".into())
+            } else {
+                match job.direction {
+                    Direction::Upload => {
+                        copy::upload(&host, &job.local, &job.remote, job.id, cancelled, report)
+                            .await
+                    }
+                    Direction::Download => {
+                        copy::download(&host, &job.remote, &job.local, job.id, cancelled, report)
+                            .await
+                    }
+                }
+            };
+            let mut queue = runtime.queue.lock().await;
+            let Ok(index) = queue.index(job.id) else {
+                return;
+            };
+            let mut job = job;
+            progress.update(&mut job);
+            match result {
+                Ok(()) => {
+                    job.status = Status::Complete;
+                    queue.leases.remove(&job.id);
+                }
+                Err(error) if error == "SFTP_PAUSED" => job.status = Status::Paused,
+                Err(error) => {
+                    job.status = Status::Failed;
+                    job.error = Some(error);
+                    if host.transport.0.session().is_closed() {
+                        queue.leases.remove(&job.id);
+                    }
+                }
+            }
+            if let Err(error) = persist(&app, &[job.clone()]).await {
+                log::error!("Could not persist file transfer outcome: {error}");
+            }
+            queue.progress.remove(&job.id);
+            queue.jobs[index] = job;
+        });
+    }
+}
+
+fn paths_overlap(a: &str, b: &str) -> bool {
+    a == b
+        || (a == "/" || b == "/")
+        || a.strip_prefix(b).is_some_and(|part| part.starts_with('/'))
+        || b.strip_prefix(a).is_some_and(|part| part.starts_with('/'))
+}
+
+async fn persist(app: &AppHandle, jobs: &[Job]) -> Result<(), String> {
+    let jobs = jobs.to_vec();
+    storage::blocking(app.clone(), |store| {
+        let tx = store.db.transaction().map_err(|_| storage::DB_ERROR)?;
+        for job in jobs {
+            let data = serde_json::to_string(&job).map_err(|_| storage::DB_ERROR)?;
+            tx.execute(
+                "INSERT INTO sftp_transfers (id, job) VALUES (?1, ?2)
+                ON CONFLICT(id) DO UPDATE SET job = excluded.job",
+                params![job.id.to_string(), data],
+            )
+            .map_err(|_| storage::DB_ERROR)?;
+        }
+        tx.commit().map_err(|_| storage::DB_ERROR)
+    })
+    .await
+}
+
+async fn start(
+    app: &AppHandle,
+    host: Host,
+    direction: Direction,
+    paths: Vec<(PathBuf, String)>,
+) -> Result<(), String> {
+    let runtime = app.state::<Runtime>();
+    let mut queue = runtime.queue.lock().await;
+    queue.load(app).await?;
+    let mut jobs: Vec<Job> = Vec::new();
+    for (local, remote) in paths {
+        let job = Job {
+            id: Uuid::new_v4(),
+            host_id: host.id.clone(),
+            host: host.label.clone(),
+            direction,
+            status: Status::Queued,
+            local,
+            remote,
+            bytes: 0,
+            total: None,
+            error: None,
+        };
+        copy::remote_stage(&job.remote, job.id)?;
+        queue.check_conflicts(&job, &host)?;
+        if jobs.iter().any(|existing| existing.remote == job.remote) {
+            return Err("SFTP_DESTINATION_BUSY".into());
+        }
+        jobs.push(job);
+    }
+    persist(app, &jobs).await?;
+    for job in jobs {
+        queue.jobs.insert(0, job.clone());
+        queue.spawn(app.clone(), job, host.clone());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn transfer_list(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+) -> Result<Vec<Job>, String> {
+    let mut queue = runtime.queue.lock().await;
+    queue.load(&app).await?;
+    Ok(queue.snapshot())
+}
+
+#[tauri::command]
+pub(crate) async fn transfer_upload(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    tab: String,
+    directory: String,
+    dropped: Option<Vec<PathBuf>>,
+) -> Result<(), String> {
+    checked_path(&directory)?;
+    let host = browser(&runtime, &tab).await?;
+    let paths = match dropped {
+        Some(paths) => paths,
+        None => {
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || file_dialog(&app).blocking_pick_files())
+                .await
+                .map_err(super::detail)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|path| path.into_path().map_err(super::detail))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let paths = paths
+        .into_iter()
+        .map(|path| {
+            if !path.is_absolute() {
+                return Err("SFTP_INVALID_PATH".into());
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("SFTP_INVALID_PATH")?;
+            let target = child_path(&directory, name)?;
+            Ok((path, target))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    start(&app, host, Direction::Upload, paths).await
+}
+
+#[tauri::command]
+pub(crate) async fn transfer_download(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    tab: String,
+    path: String,
+) -> Result<(), String> {
+    let host = browser(&runtime, &tab).await?;
+    let name = checked_path(&path)?
+        .rsplit('/')
+        .next()
+        .ok_or("SFTP_INVALID_PATH")?
+        .to_owned();
+    if name.is_empty() {
+        return Err("SFTP_INVALID_PATH".into());
+    }
+    // A remote name can contain characters interpreted as path separators by Windows dialogs.
+    let suggest = if name.contains(['\\', ':']) {
+        "download".into()
+    } else {
+        name
+    };
+    let dialog_app = app.clone();
+    let file = tauri::async_runtime::spawn_blocking(move || {
+        file_dialog(&dialog_app)
+            .set_file_name(suggest)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(super::detail)?;
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let file = file.into_path().map_err(super::detail)?;
+    start(&app, host, Direction::Download, vec![(file, path)]).await
+}
+
+#[tauri::command]
+pub(crate) async fn transfer_cancel(runtime: State<'_, Runtime>, id: Uuid) -> Result<(), String> {
+    let mut queue = runtime.queue.lock().await;
+    let index = queue.index(id)?;
+    if let Some(progress) = queue.progress.get(&id) {
+        progress.cancelled.store(true, Relaxed);
+        queue.jobs[index].status = Status::Cancelling;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn transfer_retry(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    sessions: State<'_, SshSessions>,
+    id: Uuid,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let mut queue = runtime.queue.lock().await;
+    queue.load(&app).await?;
+    let index = queue.index(id)?;
+    let mut job = queue.jobs[index].clone();
+    if !matches!(job.status, Status::Paused | Status::Failed) {
+        return Ok(());
+    }
+    let host = queue
+        .resume_host(&job, &sessions, session_id.as_deref())
+        .await?;
+    queue.check_conflicts(&job, &host)?;
+    job.error = None;
+    job.status = Status::Queued;
+    persist(&app, &[job.clone()]).await?;
+    queue.jobs[index] = job.clone();
+    queue.spawn(app.clone(), job, host);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn transfer_forget(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    sessions: State<'_, SshSessions>,
+    id: Uuid,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let mut queue = runtime.queue.lock().await;
+    queue.load(&app).await?;
+    let index = queue.index(id)?;
+    if queue.progress.contains_key(&id) {
+        return Err("SFTP_DESTINATION_BUSY".into());
+    }
+    let job = &queue.jobs[index];
+    if job.status != Status::Complete {
+        match job.direction {
+            Direction::Download => {
+                let path = copy::local_stage(Path::new(&job.local), id)?;
+                match tokio::fs::remove_file(path).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(super::detail(error)),
+                }
+            }
+            Direction::Upload => {
+                let host = queue
+                    .resume_host(job, &sessions, session_id.as_deref())
+                    .await?;
+                let sftp = connect(&host).await?;
+                match sftp.remove_file(copy::remote_stage(&job.remote, id)?).await {
+                    Ok(()) => {}
+                    Err(error) if missing(&error) => {}
+                    Err(error) => return Err(super::detail(error)),
+                }
+            }
+        }
+    }
+    storage::blocking(app, move |store| {
+        store
+            .db
+            .execute("DELETE FROM sftp_transfers WHERE id = ?1", [id.to_string()])
+            .map_err(|_| storage::DB_ERROR)?;
+        Ok(())
+    })
+    .await?;
+    queue.jobs.remove(index);
+    queue.leases.remove(&id);
+    Ok(())
+}

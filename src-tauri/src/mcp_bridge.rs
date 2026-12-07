@@ -1130,6 +1130,8 @@ mod tests {
                 recorder: Default::default(),
                 handle: Arc::new(handle),
                 write: write.clone(),
+                files: None,
+                transferring: Default::default(),
             },
         );
         let matches_host = |session: &SshSession| session.connection_id == "approved-host";

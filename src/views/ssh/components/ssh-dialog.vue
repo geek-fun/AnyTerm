@@ -3,6 +3,7 @@
     <DialogContent
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
       :show-close="!saving"
+      :aria-describedby="undefined"
       @open-auto-focus="focusConnectionName"
       @close-auto-focus="$emit('close-auto-focus', $event)"
     >
@@ -11,7 +12,6 @@
           <Server :size="18" aria-hidden="true" />
           {{ $t(form.id ? 'home.editHost' : 'home.addHost') }}
         </DialogTitle>
-        <DialogDescription>{{ $t('home.hostDescription') }}</DialogDescription>
       </DialogHeader>
       <Tabs v-model="activeTab" class="grid gap-3">
         <TabsList class="w-full">
@@ -172,38 +172,47 @@
                   )
                 }}
               </Label>
-              <Select
-                :model-value="form.secretId || (needsKeychain ? undefined : automatic)"
-                :disabled="busy"
-                @update:model-value="value => (form.secretId = value === automatic ? null : value)"
-              >
-                <SelectTrigger id="conn-keychain">
-                  <SelectValue :placeholder="$t('home.chooseKeychain')" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem v-if="!needsKeychain" :value="automatic">{{
-                    $t(method === 'password' ? 'sshAuth.askForPassword' : 'sshAuth.none')
-                  }}</SelectItem>
-                  <SelectItem
-                    v-for="secret in matchingKeychains"
-                    :key="secret.id"
-                    :value="secret.id"
-                  >
-                    {{ secret.name }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <div v-if="!matchingKeychains.length">
-                <Button
-                  id="host-add-keychain"
-                  type="button"
-                  variant="link"
-                  class="px-0"
+              <div class="flex items-center gap-2">
+                <Select
+                  :model-value="form.secretId || (needsKeychain ? undefined : automatic)"
                   :disabled="busy"
-                  @click="$emit('add-keychain', keychainType!)"
+                  @update:model-value="
+                    value => (form.secretId = value === automatic ? null : value)
+                  "
                 >
-                  {{ $t('home.addKeychain') }}
-                </Button>
+                  <SelectTrigger id="conn-keychain" class="min-w-0 flex-1">
+                    <SelectValue :placeholder="$t('home.chooseKeychain')" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-if="!needsKeychain" :value="automatic">{{
+                      $t(method === 'password' ? 'sshAuth.askForPassword' : 'sshAuth.none')
+                    }}</SelectItem>
+                    <SelectItem
+                      v-for="secret in matchingKeychains"
+                      :key="secret.id"
+                      :value="secret.id"
+                    >
+                      {{ secret.name }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <Tooltip v-if="!matchingKeychains.length">
+                  <TooltipTrigger as-child>
+                    <Button
+                      id="host-add-keychain"
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      class="w-8 shrink-0"
+                      :aria-label="$t('home.addKeychain')"
+                      :disabled="busy"
+                      @click="$emit('add-keychain', keychainType!)"
+                    >
+                      <Plus :size="16" aria-hidden="true" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{{ $t('home.addKeychain') }}</TooltipContent>
+                </Tooltip>
               </div>
             </div>
             <p v-if="needsKeychain && !selectedKeychain" class="text-xs text-muted-foreground">
@@ -417,13 +426,12 @@
 
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, ArrowUp, Server, X } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, Plus, Server, X } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -431,6 +439,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import ForwardingDialog from './forwarding-dialog.vue';
 import HostOrganization from './host-organization.vue';
 import { Label } from '@/components/ui/label';

@@ -1,12 +1,15 @@
 <template>
   <Dialog :open="showModal" @update:open="value => (value ? (showModal = true) : closeModal())">
-    <DialogContent :show-close="!saveLoading" @close-auto-focus="$emit('close-auto-focus', $event)">
+    <DialogContent
+      :show-close="!saveLoading"
+      :aria-describedby="undefined"
+      @close-auto-focus="$emit('close-auto-focus', $event)"
+    >
       <DialogHeader>
         <DialogTitle>
           <KeyRound :size="18" aria-hidden="true" />
           {{ modalTitle }}
         </DialogTitle>
-        <DialogDescription>{{ $t('home.keychainDescription') }}</DialogDescription>
       </DialogHeader>
       <form
         ref="form"
@@ -232,7 +235,6 @@ import { KeyRound } from 'lucide-vue-next';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
