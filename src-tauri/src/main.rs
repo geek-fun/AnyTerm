@@ -534,12 +534,6 @@ fn main() {
                 log::error!("Could not load custom AnyTerm command rules");
             }
             mcp_bridge::restore(app.handle().clone());
-            #[cfg(debug_assertions)] // only include this code on debug builds
-            {
-                let window = app.get_webview_window("main").unwrap();
-                window.open_devtools();
-                window.close_devtools();
-            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
