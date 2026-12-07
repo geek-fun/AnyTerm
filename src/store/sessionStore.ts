@@ -65,6 +65,7 @@ export const useSessionStore = defineStore('terminalSessions', {
     sessions: [] as TerminalSession[],
     tabs: [] as TerminalTab[],
     activeId: '',
+    activeFilesId: '',
   }),
   getters: {
     activeSession: state => state.sessions.find(session => session.id === state.activeId),
@@ -78,6 +79,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       const tab = this.tabs.find(entry => entry.id === session?.tabId);
       if (!tab) return;
       tab.focusedId = id;
+      this.activeFilesId = '';
       this.activeId = id;
     },
     open(connection: Connection, newSession = false, requestedSessionId?: string) {
@@ -93,6 +95,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       const id = requestedSessionId ?? ulid();
       this.sessions.push({ id, tabId: id, connection: { ...connection }, status: 'connecting' });
       this.tabs.push({ id, tree: id, focusedId: id, broadcast: false });
+      this.activeFilesId = '';
       this.activeId = id;
       return true;
     },

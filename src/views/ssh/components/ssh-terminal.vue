@@ -17,6 +17,9 @@ import { toast } from 'vue-sonner';
 import { FitAddon } from 'xterm-addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { useLang } from '@/lang';
+import { sftpError } from '@/common/sftp';
+import { terminalTransfers } from '@/common/terminal-transfer';
+import { cancelled, decode, encode } from '@/common/terminal-transfer/io';
 import { useAppStore, useSessionStore } from '@/store';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
 import { broadcastableInput, captureCommands, insertableCommand } from './command-capture';
@@ -28,7 +31,7 @@ const emit = defineEmits<{
   focus: [];
   broadcast: [data: string];
 }>();
-const { t } = useLang();
+const { t, te } = useLang();
 const store = useSessionStore();
 const app = useAppStore();
 const container = ref<HTMLElement>();
@@ -148,28 +151,46 @@ const toggleRecording = async () => {
     recordingPending.value = false;
   }
 };
+const enqueue = (command: string, args: Record<string, string | number | boolean>) => {
+  if (props.session.status !== 'connected') return Promise.resolve();
+  const request = queue.then(async () => {
+    if (!disposed && !disconnected) await invoke(command, { sessionId, ...args });
+  });
+  queue = request.catch(() => {});
+  return request;
+};
+const transferProtocol = ref('');
+const transferNotice = ref('');
+const transfers = terminalTransfers(sessionId, {
+  write: data => enqueue('ssh_write', { data: encode(data), binary: true }),
+  display: data => {
+    if (!disposed) terminal.write(data, capture.check);
+  },
+  maskOutput: active => enqueue('ssh_transfer_mode', { active }),
+  status: (protocol, result) => {
+    transferProtocol.value = result === undefined ? protocol : '';
+    if (result === undefined) {
+      transferNotice.value = '';
+      capture.clear();
+    } else {
+      transferNotice.value =
+        result === true
+          ? t('files.terminalComplete', { protocol })
+          : result instanceof Error && result.message === cancelled
+            ? t('files.terminalCancelled')
+            : sftpError(result instanceof Error ? result.message : result, key =>
+                te(key) ? t(key) : key,
+              );
+    }
+  },
+});
 const channel = new Channel<string>();
-channel.onmessage = output => {
-  if (!disposed)
-    terminal.write(
-      Uint8Array.from(atob(output), character => character.charCodeAt(0)),
-      capture.check,
-    );
-};
-
-const enqueue = (command: string, args: Record<string, string | number>) => {
-  if (props.session.status !== 'connected') return;
-  queue = queue
-    .then(() => {
-      if (!disposed && !disconnected) return invoke(command, { sessionId, ...args });
-    })
-    .catch(() => {});
-};
+channel.onmessage = output => transfers.output(decode(output));
 
 const send = (data: string) => {
-  if (props.session.status !== 'connected') return;
+  if (props.session.status !== 'connected' || transfers.busy()) return;
   if (app.terminalHistoryEnabled && broadcastableInput(data)) capture.input(data);
-  enqueue('ssh_write', { data });
+  void enqueue('ssh_write', { data }).catch(() => {});
 };
 
 let targetedPaste = false;
@@ -184,6 +205,10 @@ const pasteIntoPane = (command: string) => {
 };
 
 terminal.onData(data => {
+  if (transfers.busy()) {
+    if (data === '\x03') transfers.stop();
+    return;
+  }
   send(data);
   if (!targetedPaste && props.focused && broadcastableInput(data)) emit('broadcast', data);
 });
@@ -194,7 +219,13 @@ const receiveBroadcast = (data: string) => {
     data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6, -6) : undefined;
   send(command !== undefined && !terminal.modes.bracketedPasteMode ? command : data);
 };
-terminal.onResize(({ cols, rows }) => enqueue('ssh_resize', { cols, rows }));
+terminal.onBinary(data => {
+  if (!transfers.busy())
+    void enqueue('ssh_write', { data: btoa(data), binary: true }).catch(() => {});
+});
+terminal.onResize(({ cols, rows }) => {
+  void enqueue('ssh_resize', { cols, rows }).catch(() => {});
+});
 
 const fit = (focus = false) => {
   if (disposed || !opened || !props.active) return;
@@ -268,10 +299,15 @@ defineExpose({
   recordingPath,
   recordingPending,
   recordingError,
+  transferProtocol,
+  transferNotice,
+  startTransfer: transfers.start,
+  stopTransfer: () => transfers.stop(),
 });
 
 onUnmounted(() => {
   disposed = true;
+  transfers.dispose();
   authentication?.cancel();
   cursorMotion.removeEventListener('change', updateCursorMotion);
   observer?.disconnect();
@@ -315,6 +351,7 @@ onMounted(async () => {
     unlisten = await listen<string>('ssh-closed', event => {
       if (event.payload !== sessionId || disposed) return;
       disconnected = true;
+      transfers.stop();
       store.update(sessionId, 'disconnected');
       recordingPath.value = '';
       capture.clear();
@@ -357,7 +394,7 @@ onMounted(async () => {
       return;
     }
     store.update(sessionId, 'connected', { username });
-    enqueue('ssh_resize', { cols: terminal.cols, rows: terminal.rows });
+    void enqueue('ssh_resize', { cols: terminal.cols, rows: terminal.rows }).catch(() => {});
   } catch (error) {
     if (disposed) return;
     const detail = sshErrorText(error, (key, values) => t(key, values ?? {}));

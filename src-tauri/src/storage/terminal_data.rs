@@ -191,6 +191,7 @@ mod tests {
         let db = open_db(&path).unwrap();
         db.execute_batch(
             "DROP TABLE terminal_snippets; DROP TABLE terminal_history;
+             DROP TABLE sftp_bookmarks; DROP TABLE sftp_transfers;
              UPDATE schema_version SET version = 6;
              INSERT INTO host_groups VALUES ('g', 'Existing group');",
         )

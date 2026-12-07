@@ -408,7 +408,7 @@ pub(crate) async fn detach(
     let Some(index) = host.tabs.iter().position(|(id, _)| id == tab) else {
         return;
     };
-    let (_, chain) = host.tabs.remove(index);
+    host.tabs.remove(index);
     let owned: Vec<_> = host
         .entries
         .values()
@@ -420,7 +420,8 @@ pub(crate) async fn detach(
             host.entries.remove(&rule.id);
         }
     }
-    chain.disconnect().await;
+    // File tabs and background transfers can continue on other channels of this transport.
+    let _ = session.write.close().await;
     let next = host
         .tabs
         .iter()

@@ -22,9 +22,9 @@ use zeroize::Zeroizing;
 
 pub(crate) mod terminal_data;
 
-const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
+pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 7;
+const DB_VERSION: u32 = 8;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -145,7 +145,7 @@ ALTER TABLE hosts ADD COLUMN keepalive_seconds INTEGER;
 ALTER TABLE hosts ADD COLUMN ssh_options TEXT NOT NULL DEFAULT '[]';
 UPDATE schema_version SET version = 6 WHERE id = 1;";
 
-type Result<T> = std::result::Result<T, &'static str>;
+pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -413,6 +413,10 @@ fn open_db(path: &Path) -> Result<Connection> {
     if tables == 0 || version <= 6 {
         tx.execute_batch(terminal_data::SCHEMA)
             .map_err(|_| DB_ERROR)?;
+    }
+    if tables == 0 || version <= 7 {
+        tx.execute_batch(crate::sftp::SCHEMA)
+            .map_err(|_| DB_ERROR)?;
         tx.execute(
             "UPDATE schema_version SET version = ?1 WHERE id = 1",
             [DB_VERSION],
@@ -460,7 +464,7 @@ fn has_vault_credentials(db: &Connection) -> Result<bool> {
 }
 
 pub(crate) struct Storage {
-    db: Connection,
+    pub(crate) db: Connection,
     broker: SecretBroker,
     legacy_provider_absent: bool,
 }

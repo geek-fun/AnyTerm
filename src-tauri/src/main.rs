@@ -35,9 +35,11 @@ mod otp;
 mod port_forwarding;
 mod screen_lock;
 mod secrets;
+mod sftp;
 mod ssh_auth;
 mod storage;
 mod terminal_context;
+mod terminal_files;
 mod terminal_recording;
 mod terminal_schemes;
 mod updates;
@@ -86,6 +88,8 @@ struct SshSession {
     recorder: Arc<terminal_recording::Recorder>,
     handle: Arc<Handle<ForwardingHandler>>,
     write: Arc<ChannelWriteHalf<client::Msg>>,
+    files: Option<Arc<sftp::Transport>>,
+    transferring: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -390,6 +394,7 @@ async fn ssh_connect(
     };
 
     let recorder = Arc::new(terminal_recording::Recorder::default());
+    let transferring = Arc::new(AtomicBool::new(false));
     storage::record_connection(app.clone(), connection_id.clone());
     {
         let state = app.state::<port_forwarding::RuleChanges>();
@@ -408,6 +413,8 @@ async fn ssh_connect(
                 recorder: recorder.clone(),
                 handle: handle.clone(),
                 write: Arc::new(write),
+                files: Some(Arc::new(sftp::Transport(chain.clone()))),
+                transferring: transferring.clone(),
             },
         );
         port_forwarding::register(&mut forwards, &connection_id, session_id.clone(), chain);
@@ -419,8 +426,11 @@ async fn ssh_connect(
         while let Some(message) = read.wait().await {
             match message {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    recorder.output(&app, &session_id, &data).await;
-                    emit_terminal_data(&on_event, &output, &data);
+                    if !transferring.load(Ordering::Relaxed) {
+                        recorder.output(&app, &session_id, &data).await;
+                        output.append(&data);
+                    }
+                    let _ = on_event.send(base64::engine::general_purpose::STANDARD.encode(&data));
                 }
                 ChannelMsg::Close => break,
                 _ => {}
@@ -438,6 +448,7 @@ async fn ssh_write(
     sessions: State<'_, SshSessions>,
     session_id: String,
     data: String,
+    binary: Option<bool>,
 ) -> Result<(), String> {
     let session = {
         let map = sessions.0.lock().await;
@@ -449,10 +460,29 @@ async fn ssh_write(
     };
     // keep the connection's task-loop reference alive for the duration of the write
     let _keep = handle;
+    let data = if binary.unwrap_or(false) {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "SSH_INVALID_BINARY_DATA")?
+    } else {
+        data.into_bytes()
+    };
     write
-        .data(data.as_bytes())
+        .data(data.as_slice())
         .await
         .map_err(|e| format!("SSH_WRITE_FAILED: {e}"))
+}
+
+#[tauri::command]
+async fn ssh_transfer_mode(
+    sessions: State<'_, SshSessions>,
+    session_id: String,
+    active: bool,
+) -> Result<(), String> {
+    let sessions = sessions.0.lock().await;
+    let session = sessions.get(&session_id).ok_or("SSH_SESSION_NOT_FOUND")?;
+    session.transferring.store(active, Ordering::Relaxed);
+    Ok(())
 }
 
 #[tauri::command]
@@ -489,6 +519,9 @@ async fn ssh_disconnect(
         recorder.close(&app, &session_id).await;
     }
     port_forwarding::detach(&app, &session_id, None).await;
+    app.state::<terminal_files::Runtime>()
+        .clear(&session_id)
+        .await;
     Ok(())
 }
 
@@ -521,6 +554,8 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(storage::Runtime::default())
         .manage(SshSessions::default())
+        .manage(sftp::Runtime::default())
+        .manage(terminal_files::Runtime::default())
         .manage(port_forwarding::RuleChanges::default())
         .manage(ssh_auth::Pending::default())
         .manage(account::Runtime::default())
@@ -568,7 +603,29 @@ fn main() {
             monitoring::ssh_sample_resources,
             ssh_write,
             ssh_resize,
+            ssh_transfer_mode,
             ssh_disconnect,
+            terminal_files::terminal_pick_sources,
+            terminal_files::terminal_pick_destination,
+            terminal_files::terminal_receive_file,
+            terminal_files::terminal_read_file,
+            terminal_files::terminal_write_file,
+            terminal_files::terminal_finish_file,
+            terminal_files::terminal_clear_files,
+            sftp::sftp_attach,
+            sftp::sftp_detach,
+            sftp::sftp_list,
+            sftp::sftp_change,
+            sftp::sftp_read_text,
+            sftp::sftp_save_text,
+            sftp::sftp_bookmarks,
+            sftp::sftp_set_bookmark,
+            sftp::queue::transfer_list,
+            sftp::queue::transfer_upload,
+            sftp::queue::transfer_download,
+            sftp::queue::transfer_cancel,
+            sftp::queue::transfer_retry,
+            sftp::queue::transfer_forget,
             storage::terminal_data::list_terminal_snippets,
             storage::terminal_data::save_terminal_snippet,
             storage::terminal_data::remove_terminal_snippet,

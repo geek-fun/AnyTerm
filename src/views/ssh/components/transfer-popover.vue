@@ -1,0 +1,229 @@
+<script setup lang="ts">
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { ArrowDownUp } from 'lucide-vue-next';
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'radix-vue';
+import { Button } from '@/components/ui/button';
+import { formatBytes, sftpError, transferActive, useTransfers, type Transfer } from '@/common/sftp';
+import { useLang } from '@/lang';
+import { useSessionStore } from '@/store';
+
+const { t, te, locale } = useLang();
+const sessions = useSessionStore();
+const { transfers, transferError, load } = useTransfers();
+const opened = ref(false);
+const pending = reactive(new Set<string>());
+const errors = reactive(new Map<string, string>());
+const loading = ref(true);
+const activeCount = computed(() => transfers.value.filter(transferActive).length);
+const attentionCount = computed(
+  () => transfers.value.filter(job => job.status === 'failed').length,
+);
+let timer: ReturnType<typeof setInterval> | undefined;
+
+const update = async () => {
+  if (!isTauri()) {
+    loading.value = false;
+    return;
+  }
+  await load();
+  loading.value = false;
+};
+const start = () => {
+  if (timer) return;
+  void update();
+  timer = setInterval(() => {
+    if (opened.value || activeCount.value) void update();
+  }, 400);
+};
+const stop = () => {
+  clearInterval(timer);
+  timer = undefined;
+  opened.value = false;
+};
+onMounted(start);
+onActivated(start);
+onDeactivated(stop);
+onUnmounted(stop);
+watch(opened, value => {
+  if (value) void update();
+});
+
+const name = (job: Transfer) => job.remote.slice(job.remote.lastIndexOf('/') + 1);
+const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
+const action = async (job: Transfer, command: string) => {
+  if (pending.has(job.id)) return;
+  pending.add(job.id);
+  errors.delete(job.id);
+  try {
+    const sessionId = sessions.sessions.find(
+      session => session.connection.id === job.hostId && session.status === 'connected',
+    )?.id;
+    await invoke(command, { id: job.id, sessionId });
+    await update();
+  } catch (error) {
+    errors.set(job.id, describe(error));
+  } finally {
+    pending.delete(job.id);
+  }
+};
+</script>
+
+<template>
+  <PopoverRoot v-model:open="opened">
+    <PopoverTrigger as-child>
+      <Button variant="outline" class="gap-1.5">
+        <ArrowDownUp :size="15" aria-hidden="true" />
+        {{ t('files.transfers') }}
+        <span v-if="activeCount || attentionCount" class="transfer-count">
+          {{ activeCount + attentionCount }}
+        </span>
+      </Button>
+    </PopoverTrigger>
+    <PopoverPortal>
+      <PopoverContent
+        align="end"
+        :side-offset="7"
+        class="transfer-popover"
+        :aria-label="t('files.transfers')"
+      >
+        <h2>{{ t('files.transfers') }}</h2>
+        <p v-if="loading" class="transfer-message" role="status">{{ t('common.loading') }}</p>
+        <p v-else-if="transferError" class="transfer-message" role="alert">
+          {{ describe(transferError) }}
+        </p>
+        <p v-else-if="!transfers.length" class="transfer-message">{{ t('files.noTransfers') }}</p>
+        <ul v-else class="transfer-list">
+          <li v-for="job in transfers" :key="job.id" class="transfer-row">
+            <div class="transfer-title">
+              <span class="truncate" :title="job.remote">{{ name(job) }}</span>
+              <span
+                class="status"
+                :data-tone="
+                  job.status === 'failed'
+                    ? 'error'
+                    : job.status === 'complete'
+                      ? 'success'
+                      : undefined
+                "
+              >
+                {{ t(`files.status.${job.status}`) }}
+              </span>
+            </div>
+            <p class="transfer-detail">{{ t(`files.${job.direction}`) }} · {{ job.host }}</p>
+            <template v-if="transferActive(job) || job.total !== null">
+              <progress
+                :value="
+                  job.total === null
+                    ? undefined
+                    : job.status === 'complete'
+                      ? Math.max(1, job.total)
+                      : job.bytes
+                "
+                :max="Math.max(1, job.total ?? 1)"
+                :aria-label="t('files.progress', { name: name(job) })"
+              ></progress>
+              <p v-if="job.total !== null" class="transfer-detail">
+                {{ formatBytes(job.bytes, locale) }} / {{ formatBytes(job.total, locale) }}
+              </p>
+            </template>
+            <p v-if="errors.get(job.id) || job.error" class="transfer-error" role="alert">
+              {{ errors.get(job.id) || describe(job.error) }}
+            </p>
+            <div class="transfer-actions">
+              <Button
+                v-if="transferActive(job)"
+                variant="outline"
+                size="sm"
+                :disabled="pending.has(job.id) || job.status === 'cancelling'"
+                @click="action(job, 'transfer_cancel')"
+                >{{ t('files.cancelTransfer') }}</Button
+              >
+              <template v-else>
+                <Button
+                  v-if="job.status !== 'complete'"
+                  variant="outline"
+                  size="sm"
+                  :disabled="pending.has(job.id)"
+                  @click="action(job, 'transfer_retry')"
+                  >{{ job.status === 'paused' ? t('files.resume') : t('common.retry') }}</Button
+                >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  :disabled="pending.has(job.id)"
+                  @click="action(job, 'transfer_forget')"
+                >
+                  {{ job.status === 'complete' ? t('files.dismiss') : t('files.discardPartial') }}
+                </Button>
+              </template>
+            </div>
+          </li>
+        </ul>
+      </PopoverContent>
+    </PopoverPortal>
+  </PopoverRoot>
+</template>
+
+<style scoped>
+.transfer-count {
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+}
+.transfer-popover {
+  z-index: 35;
+  width: min(350px, calc(100vw - 24px));
+  border: 1px solid hsl(var(--border));
+  border-radius: 7px;
+  background: hsl(var(--background));
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+}
+.transfer-popover h2 {
+  padding: 10px 12px;
+  border-bottom: 1px solid hsl(var(--border));
+  font-size: 14px;
+  font-weight: 600;
+}
+.transfer-message {
+  padding: 12px;
+  color: hsl(var(--muted-foreground));
+}
+.transfer-list {
+  max-height: min(390px, 62vh);
+  overflow: auto;
+}
+.transfer-row {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+}
+.transfer-row + .transfer-row {
+  border-top: 1px solid hsl(var(--border));
+}
+.transfer-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+}
+.transfer-detail {
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-row progress {
+  width: 100%;
+  height: 7px;
+  accent-color: hsl(var(--ring));
+}
+.transfer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.transfer-error {
+  color: hsl(var(--destructive-text));
+  overflow-wrap: anywhere;
+}
+</style>

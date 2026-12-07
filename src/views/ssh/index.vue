@@ -4,7 +4,7 @@
       <h1>{{ $t('navigation.terminal') }}</h1>
       <div class="flex flex-wrap justify-end gap-2">
         <Button
-          v-if="activeSession"
+          v-if="activeSession && !activeFilesId"
           id="terminal-forwarding"
           type="button"
           variant="outline"
@@ -15,6 +15,7 @@
           {{ $t('forwarding.title') }}
         </Button>
         <Button
+          v-if="!activeFilesId"
           variant="outline"
           class="gap-1.5"
           :disabled="activeSession?.status !== 'connected'"
@@ -22,10 +23,22 @@
         >
           <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
         </Button>
+        <Button
+          v-if="!activeFilesId"
+          variant="outline"
+          class="gap-1.5"
+          :disabled="activeSession?.status !== 'connected' || openingFiles"
+          :pending="openingFiles"
+          @click="openFiles"
+        >
+          <Folder :size="15" aria-hidden="true" />{{ $t('files.open') }}
+        </Button>
+        <TransferPopover />
       </div>
     </header>
+    <p v-if="filesError" class="page-notice" role="alert">{{ filesError }}</p>
 
-    <div v-if="!sessions.length" class="empty-page">
+    <div v-if="!sessions.length && !fileTabs.length" class="empty-page">
       <Terminal :size="22" aria-hidden="true" />
       <h2>{{ $t('sessions.empty') }}</h2>
       <p>{{ $t('sessions.emptyDescription') }}</p>
@@ -36,7 +49,7 @@
       </Button>
     </div>
 
-    <div v-else class="terminal-columns">
+    <div v-else class="terminal-columns" :data-files="!!activeFilesId">
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
         <div class="session-bar">
           <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
@@ -44,12 +57,12 @@
               v-for="tab in tabViews"
               :key="tab.id"
               class="session-tab"
-              :data-active="activeTab?.id === tab.id"
+              :data-active="!activeFilesId && activeTab?.id === tab.id"
             >
               <button
                 :id="`session-tab-${tab.id}`"
                 type="button"
-                :aria-pressed="activeTab?.id === tab.id"
+                :aria-pressed="!activeFilesId && activeTab?.id === tab.id"
                 class="session-tab-select ui-pressable"
                 @click="selectPane(tab.focusedId)"
               >
@@ -60,6 +73,32 @@
                 class="session-tab-close ui-pressable"
                 :aria-label="$t('sessions.closeTab', { name: tab.name })"
                 @click="closeTab(tab.id)"
+              >
+                <X :size="14" aria-hidden="true" />
+              </button>
+            </div>
+            <div
+              v-for="tab in fileTabs"
+              :key="tab.id"
+              class="session-tab"
+              :data-active="activeFilesId === tab.id"
+            >
+              <button
+                :id="`files-tab-${tab.id}`"
+                type="button"
+                class="session-tab-select files-tab-select ui-pressable"
+                :aria-pressed="activeFilesId === tab.id"
+                :title="$t('files.forHost', { name: tab.name })"
+                :aria-label="$t('files.forHost', { name: tab.name })"
+                @click="selectFiles(tab.id)"
+              >
+                <Folder :size="14" aria-hidden="true" /> <span>{{ tab.name }}</span>
+              </button>
+              <button
+                type="button"
+                class="session-tab-close ui-pressable"
+                :aria-label="$t('files.closeTab', { name: tab.name })"
+                @click="closeFiles(tab.id)"
               >
                 <X :size="14" aria-hidden="true" />
               </button>
@@ -99,7 +138,7 @@
           </DropdownMenu>
         </div>
 
-        <template v-if="activeSession">
+        <template v-if="activeSession && !activeFilesId">
           <div class="session-header">
             <strong>
               {{
@@ -181,6 +220,39 @@
                     type="button"
                     size="icon-sm"
                     variant="ghost"
+                    class="terminal-icon"
+                    :aria-label="$t('files.terminalTransfer')"
+                    :title="$t('files.terminalTransfer')"
+                    :disabled="
+                      activeSession.status !== 'connected' || !!activeTerminal?.transferProtocol
+                    "
+                    ><ArrowDownUp :size="16" aria-hidden="true"
+                  /></Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <p class="p-2 max-w-58 text-xs text-muted-foreground">
+                    {{ $t('files.terminalHelp') }}
+                  </p>
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer('xmodem', 'send')">
+                    {{ $t('files.sendXmodem') }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer('xmodem', 'receive')">
+                    {{ $t('files.receiveXmodem') }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer('ymodem', 'send')">
+                    {{ $t('files.sendYmodem') }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer('ymodem', 'receive')">
+                    {{ $t('files.receiveYmodem') }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
                     :aria-label="$t('terminalExperience.splits')"
                     :title="$t('terminalExperience.splits')"
                     :disabled="!canSplit"
@@ -223,21 +295,43 @@
           </div>
         </template>
 
-        <p v-if="activeTerminal?.recordingPath" class="page-notice recording-notice" role="status">
+        <div
+          v-if="!activeFilesId && activeTerminal?.transferProtocol"
+          class="page-notice terminal-transfer-notice"
+        >
+          <span role="status">{{
+            $t('files.terminalBusy', { protocol: activeTerminal.transferProtocol })
+          }}</span>
+          <Button variant="outline" size="sm" @click="activeTerminal.stopTransfer()">{{
+            $t('files.terminalCancel')
+          }}</Button>
+        </div>
+        <p
+          v-else-if="!activeFilesId && activeTerminal?.transferNotice"
+          class="page-notice"
+          role="status"
+        >
+          {{ activeTerminal.transferNotice }}
+        </p>
+        <p
+          v-if="!activeFilesId && activeTerminal?.recordingPath"
+          class="page-notice recording-notice"
+          role="status"
+        >
           <span class="recording-dot" aria-hidden="true"></span>
           {{ $t('terminalExperience.recordingTo', { path: activeTerminal.recordingPath }) }}
         </p>
-        <p v-if="activeTerminal?.recordingError" class="page-notice" role="alert">
+        <p v-if="!activeFilesId && activeTerminal?.recordingError" class="page-notice" role="alert">
           {{ $t(activeTerminal.recordingError) }}
         </p>
-        <p v-if="activeSession?.routeSkipped" class="page-notice" role="status">
+        <p v-if="!activeFilesId && activeSession?.routeSkipped" class="page-notice" role="status">
           {{ $t('sshRoute.skipped') }}
         </p>
-        <p v-if="activeSession?.error" class="page-notice" role="alert">
+        <p v-if="!activeFilesId && activeSession?.error" class="page-notice" role="alert">
           {{ activeSession.error }}
         </p>
 
-        <div class="terminal-body">
+        <div v-show="!activeFilesId" class="terminal-body">
           <section
             v-for="pane in panes"
             v-show="pane.session.tabId === activeTab?.id"
@@ -276,8 +370,14 @@
               <SshTerminal
                 :ref="element => registerTerminal(pane.session.id, element)"
                 :session="pane.session"
-                :active="route.name === 'Terminal' && pane.session.tabId === activeTab?.id"
-                :focused="route.name === 'Terminal' && pane.session.id === activeId"
+                :active="
+                  !activeFilesId &&
+                  route.name === 'Terminal' &&
+                  pane.session.tabId === activeTab?.id
+                "
+                :focused="
+                  !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
+                "
                 @focus="sessionStore.activate(pane.session.id)"
                 @broadcast="data => broadcast(pane.session.id, data)"
               />
@@ -330,9 +430,16 @@
             </Button>
           </div>
         </div>
+        <FileBrowser
+          v-for="tab in fileTabs"
+          v-show="activeFilesId === tab.id"
+          :key="tab.id"
+          :tab="tab"
+          :active="activeFilesId === tab.id && route.name === 'Terminal'"
+        />
       </section>
 
-      <aside class="terminal-dock" :aria-label="$t('sessions.tools')">
+      <aside v-show="!activeFilesId" class="terminal-dock" :aria-label="$t('sessions.tools')">
         <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
           <button
             v-for="item in tools"
@@ -392,7 +499,9 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  ArrowDownUp,
   Circle,
+  Folder,
   PanelsLeftRight,
   PanelsTopBottom,
   Plus,
@@ -403,6 +512,9 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
+import { invoke } from '@tauri-apps/api/core';
+import { ulid } from 'ulidx';
+import { sftpError, type FileTab } from '@/common/sftp';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
@@ -427,6 +539,8 @@ import {
 } from '@/store';
 import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
+import FileBrowser from './components/file-browser.vue';
+import TransferPopover from './components/transfer-popover.vue';
 import SshTerminal from './components/ssh-terminal.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
 import { assistantProvider, loadAssistantProvider } from '@/common/assistant';
@@ -436,11 +550,63 @@ defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
 const hostStore = useConnectionStore();
-const { sessions, tabs, activeId, activeSession, activeTab } = storeToRefs(sessionStore);
+const { sessions, tabs, activeId, activeSession, activeTab, activeFilesId } =
+  storeToRefs(sessionStore);
 const route = useRoute();
 const router = useRouter();
-const { t } = useLang();
+const { t, te } = useLang();
 const app = useAppStore();
+const fileTabs = ref<FileTab[]>([]);
+const openingFiles = ref(false);
+const filesError = ref('');
+const selectFiles = async (id: string) => {
+  closeSearch(false);
+  library.value?.close(true);
+  activeFilesId.value = id;
+  await nextTick();
+  document.getElementById(`files-tab-${id}`)?.focus();
+};
+const openFiles = async () => {
+  const session = activeSession.value;
+  if (session?.status !== 'connected' || !session.connection.id || openingFiles.value) return;
+  const existing = fileTabs.value.find(tab => tab.sessionId === session.id);
+  if (existing) {
+    await selectFiles(existing.id);
+    return;
+  }
+  openingFiles.value = true;
+  filesError.value = '';
+  const tab = {
+    id: ulid(),
+    hostId: session.connection.id,
+    name: session.connection.name,
+    sessionId: session.id,
+  };
+  try {
+    await invoke('sftp_attach', { tab: tab.id, sessionId: session.id });
+    fileTabs.value.push(tab);
+    if (activeId.value === session.id && route.name === 'Terminal') await selectFiles(tab.id);
+  } catch (error) {
+    filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
+  } finally {
+    openingFiles.value = false;
+  }
+};
+const closeFiles = async (id: string) => {
+  const index = fileTabs.value.findIndex(tab => tab.id === id);
+  fileTabs.value.splice(index, 1);
+  if (activeFilesId.value === id) {
+    const next = fileTabs.value[Math.min(index, fileTabs.value.length - 1)];
+    if (next) await selectFiles(next.id);
+    else {
+      activeFilesId.value = '';
+      await restoreAfterClose(true);
+    }
+  }
+  await invoke('sftp_detach', { tab: id }).catch(error => {
+    filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
+  });
+};
 const paletteActions = inject(terminalPaletteActions);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
 const tool = ref<'assistant' | 'activity'>('assistant');
@@ -597,7 +763,9 @@ const canReconnect = computed(
 );
 const restoreAfterClose = async (wasActive: boolean) => {
   await nextTick();
-  if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
+  if (activeFilesId.value) document.getElementById(`files-tab-${activeFilesId.value}`)?.focus();
+  else if (!activeId.value && fileTabs.value.length) await selectFiles(fileTabs.value[0].id);
+  else if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
   else if (wasActive) activeTerminal.value?.focus();
   else document.getElementById(`session-tab-${activeTab.value?.id}`)?.focus();
 };
@@ -615,7 +783,7 @@ const closePane = (id: string) => {
 watchEffect(() => {
   if (!paletteActions) return;
   const session = activeSession.value;
-  if (route.name !== 'Terminal' || !session) {
+  if (route.name !== 'Terminal' || !session || activeFilesId.value) {
     paletteActions.value = [];
     return;
   }
@@ -640,7 +808,10 @@ watchEffect(() => {
       'history',
     ),
     ...(session.status === 'connected'
-      ? [action('monitor', 'monitoring.monitorHost', monitorHost)]
+      ? [
+          action('monitor', 'monitoring.monitorHost', monitorHost),
+          action('files', 'files.open', openFiles),
+        ]
       : []),
     ...(session.status === 'connected' && !activeTerminal.value?.recordingPending
       ? [action('record', recordingLabel.value, () => activeTerminal.value?.toggleRecording())]
@@ -678,7 +849,7 @@ onDeactivated(() => {
 });
 
 function monitorHost() {
-  if (!activeSession.value) return;
+  if (!activeSession.value || activeFilesId.value) return;
   return router.push({ name: 'Monitoring', query: { session: activeSession.value.id } });
 }
 
@@ -703,6 +874,24 @@ function reconnect() {
   grid-template-columns: minmax(0, 1fr) minmax(215px, 28%);
   min-height: 0;
   flex: 1;
+}
+
+.terminal-columns[data-files='true'] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.files-tab-select {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.files-tab-select > svg {
+  flex: none;
+}
+.files-tab-select > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .terminal-session {
@@ -856,6 +1045,12 @@ function reconnect() {
 .pane-viewport {
   flex: 1;
   min-height: 0;
+}
+.terminal-transfer-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .recording-notice {
   overflow-wrap: anywhere;

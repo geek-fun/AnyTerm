@@ -192,7 +192,7 @@ pub(crate) fn host_import_sources() -> Sources {
     }
 }
 
-fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+pub(crate) fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
     let dialog = app.dialog().file();
     match app.get_webview_window("main") {
         Some(window) => dialog.set_parent(&window),
