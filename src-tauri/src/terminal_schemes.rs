@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::DialogExt;
 
 const INVALID: &str = "TERMINAL_SCHEME_INVALID";
 const UNAVAILABLE: &str = "TERMINAL_SCHEMES_UNAVAILABLE";
@@ -99,7 +98,17 @@ fn parse(path: &Path, content: &str) -> Result<ImportedScheme, &'static str> {
         if key.starts_with(['!', '#']) {
             continue;
         }
-        let component = key.trim().rsplit(['*', '.']).next().unwrap_or_default();
+        let key = key.trim();
+        let prefix = key.split(['*', '.']).next().unwrap_or_default();
+        let component = key.rsplit(['*', '.']).next().unwrap_or_default();
+        if key != component
+            && !prefix.is_empty()
+            && !["XTerm", "UXTerm", "URxvt", "Rxvt", "Alacritty", "AnyTerm"]
+                .iter()
+                .any(|class| prefix.eq_ignore_ascii_case(class))
+        {
+            continue;
+        }
         let property = match component {
             "foreground" => Some("foreground"),
             "background" => Some("background"),
@@ -154,7 +163,7 @@ pub(crate) async fn import_terminal_scheme(
     app: AppHandle,
 ) -> Result<Option<ImportedScheme>, &'static str> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dialog = app.dialog().file().add_filter(
+        let dialog = crate::host_transfer::file_dialog(&app).add_filter(
             "Xresources",
             &["Xresources", "xresources", "xrdb", "Xdefaults", "xdefaults"],
         );
@@ -192,7 +201,7 @@ mod tests {
     #[test]
     fn parses_supported_xresources_colors_without_interpreting_directives() {
         let scheme = parse(Path::new("Night.Xresources"),
-            "! A comment\n#define BASE red\n*.background: #123\nXTerm*foreground: #123456\n*.color4: #acac21210303\n*.cursorColor: #def",
+            "! A comment\n#define BASE red\n*.background: #123\nXTerm*foreground: #123456\n*.color4: #acac21210303\n*.cursorColor: #def\nrofi.background: #fff\ndmenu.foreground: #000",
         ).unwrap();
         assert_eq!(scheme.id, "xresources:Night.Xresources");
         assert_eq!(scheme.colors["background"], "#112233");

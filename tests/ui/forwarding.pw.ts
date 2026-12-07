@@ -213,7 +213,11 @@ test('a second terminal shows the same listener and takes ownership when the fir
   const dialog = page.getByRole('dialog', { name: 'Port forwarding' });
   await expect(dialog.getByText('Running in tab 1')).toBeVisible();
   await expect(dialog.getByText('127.0.0.1:43123')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await dialog.getByRole('button', { name: 'Switch to owner tab' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.locator('.terminal-pane[data-focused="true"] .xterm-helper-textarea'),
+  ).toBeFocused();
   await page.getByRole('button', { name: 'Close Example host' }).first().click();
   await forwarding.click();
   await expect(dialog.getByText('Running in this tab')).toBeVisible();

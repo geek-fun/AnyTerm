@@ -27,6 +27,7 @@
     <PopoverPortal>
       <PopoverContent
         class="command-library"
+        data-non-modal
         align="end"
         :side-offset="5"
         :collision-padding="10"
@@ -54,16 +55,20 @@
             id="snippet-name"
             v-model="draft.name"
             maxlength="80"
+            :aria-invalid="invalidField === 'name' || undefined"
+            :aria-describedby="invalidField === 'name' ? 'terminal-library-error' : undefined"
             :disabled="pending"
-            required
+            @input="clearValidation"
           />
           <label for="snippet-command">{{ $t('terminalExperience.snippetCommand') }}</label>
           <Input
             id="snippet-command"
             v-model="draft.command"
             maxlength="4096"
+            :aria-invalid="invalidField === 'command' || undefined"
+            :aria-describedby="invalidField === 'command' ? 'terminal-library-error' : undefined"
             :disabled="pending"
-            required
+            @input="clearValidation"
           />
           <div class="library-form-actions">
             <Button
@@ -110,7 +115,7 @@
               )
             }}
           </p>
-          <ul v-else class="library-results">
+          <ul v-else-if="!error" class="library-results">
             <li v-for="entry in entries" :key="entry.id">
               <Button
                 type="button"
@@ -137,7 +142,9 @@
             </li>
           </ul>
         </template>
-        <p v-if="error" class="library-error" role="alert">{{ $t(error) }}</p>
+        <p v-if="error" id="terminal-library-error" class="library-error" role="alert">
+          {{ $t(error) }}
+        </p>
         <Button
           v-if="error === 'terminalExperience.libraryFailed' && !draft"
           type="button"
@@ -181,8 +188,20 @@ const draft = ref<Snippet>();
 const loading = ref(false);
 const pending = ref(false);
 const error = ref('');
+const validName = (name: string) => !!name.trim() && !/\p{Cc}/u.test(name);
+const invalidField = ref<'name' | 'command'>();
+const clearValidation = () => {
+  if (error.value !== 'terminalExperience.invalidSnippet') return;
+  invalidField.value = undefined;
+  error.value = '';
+};
+const showValidation = (field: 'name' | 'command') => {
+  invalidField.value = field;
+  error.value = 'terminalExperience.invalidSnippet';
+  void focusField(`snippet-${field}`);
+};
 let returnFocus: HTMLElement | null = null;
-let inserted = false;
+let restoreOnClose = true;
 let revision = 0;
 const buttons = [
   { id: 'snippets', icon: Braces },
@@ -225,8 +244,9 @@ const load = async () => {
   }
 };
 
-const close = (force = false) => {
-  if (pending.value && !force) return;
+const close = (force = false, restore = true) => {
+  if (!mode.value || (pending.value && !force)) return;
+  restoreOnClose = restore;
   mode.value = undefined;
   revision++;
   draft.value = undefined;
@@ -239,8 +259,11 @@ const focusSearch = (event: Event) => {
 };
 const restoreFocus = (event: Event) => {
   event.preventDefault();
-  if (!inserted) returnFocus?.focus();
-  inserted = false;
+  const focused = document.activeElement;
+  if (restoreOnClose && (focused === document.body || focused?.closest('.command-library'))) {
+    returnFocus?.focus();
+  }
+  restoreOnClose = true;
 };
 
 const keepAnchorInteraction = (event: CustomEvent<{ originalEvent: Event }>) => {
@@ -266,13 +289,11 @@ const toggle = (next: LibraryMode) => {
 
 const insert = (command?: string) => {
   if (!props.canInsert || !command || loading.value || error.value) return;
-  if (props.insertCommand(command)) {
-    inserted = true;
-    close();
-  }
+  if (props.insertCommand(command)) close(false, false);
 };
 
 const edit = (snippet?: Snippet) => {
+  invalidField.value = undefined;
   draft.value = snippet ? { ...snippet } : { id: ulid(), name: '', command: '' };
   error.value = '';
   void focusField('snippet-name');
@@ -285,33 +306,46 @@ const endEdit = () => {
 
 const mutate = async (operation: string, payload: { snippet: Snippet } | { id: string }) => {
   if (pending.value) return;
+  const request = ++revision;
   pending.value = true;
+  loading.value = false;
   error.value = '';
   try {
     snippets.value = await invoke<Snippet[]>(operation, payload);
-    endEdit();
+    if (request === revision) endEdit();
   } catch (failure) {
-    error.value = String(failure).includes('TERMINAL_SNIPPET_LIMIT')
-      ? 'terminalExperience.snippetLimit'
-      : 'terminalExperience.libraryFailed';
+    if (request !== revision) return;
+    const message = String(failure);
+    if (message.includes('TERMINAL_COMMAND_INVALID')) {
+      showValidation(draft.value && !validName(draft.value.name) ? 'name' : 'command');
+    } else {
+      error.value = message.includes('TERMINAL_SNIPPET_LIMIT')
+        ? 'terminalExperience.snippetLimit'
+        : 'terminalExperience.libraryFailed';
+    }
   } finally {
     pending.value = false;
   }
 };
 
 const save = () => {
-  if (!draft.value?.name.trim() || !insertableCommand(draft.value.command)) {
-    error.value = 'terminalExperience.invalidSnippet';
-    void focusField(draft.value?.name.trim() ? 'snippet-command' : 'snippet-name');
-    return;
-  }
+  if (!draft.value) return;
+  if (!validName(draft.value.name)) return showValidation('name');
+  if (!insertableCommand(draft.value.command)) return showValidation('command');
   void mutate('save_terminal_snippet', { snippet: { ...draft.value } });
 };
 const remove = () => {
   if (draft.value) void mutate('remove_terminal_snippet', { id: draft.value.id });
 };
 
-defineExpose({ toggle, close });
+const closeForFocusChange = () => {
+  if (!mode.value) return;
+  const restore = !!document.activeElement?.closest('.command-library');
+  close(true, false);
+  if (restore) returnFocus?.focus();
+};
+
+defineExpose({ toggle, close, closeForFocusChange });
 </script>
 
 <style scoped>
