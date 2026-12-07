@@ -1,7 +1,9 @@
 use crate::{agent, hosts, terminal_context, SshSessions};
 use axum::{
-    extract::State as HttpState,
-    http::{header, HeaderMap, StatusCode},
+    extract::{Request, State as HttpState},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response as HttpResponse},
     routing::{get, post},
     Json, Router,
 };
@@ -169,6 +171,50 @@ fn changed(app: &AppHandle) {
     let _ = app.emit(CHANGE_EVENT, ());
 }
 
+fn constant_time_eq(expected: &str, candidate: &str) -> bool {
+    let expected = expected.as_bytes();
+    let candidate = candidate.as_bytes();
+    let mut diff = expected.len() ^ candidate.len();
+    for (idx, &byte) in expected.iter().enumerate() {
+        let other = candidate.get(idx).copied().unwrap_or(0);
+        diff |= usize::from(byte ^ other);
+    }
+    diff == 0
+}
+
+fn has_valid_loopback_host(headers: &HeaderMap, port: u16) -> bool {
+    let hosts: Option<Vec<&str>> = headers
+        .get_all(header::HOST)
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect();
+    let Some([host]) = hosts.as_deref() else {
+        return false;
+    };
+    let ipv4 = format!("127.0.0.1:{port}");
+    let localhost = format!("localhost:{port}");
+    *host == ipv4 || host.eq_ignore_ascii_case(&localhost)
+}
+
+async fn guard_local_request(
+    HttpState(port): HttpState<u16>,
+    req: Request,
+    next: Next,
+) -> HttpResponse {
+    if req.headers().contains_key(header::ORIGIN) || !has_valid_loopback_host(req.headers(), port) {
+        let mut response = StatusCode::FORBIDDEN.into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 fn is_authenticated(inner: &Inner, headers: &HeaderMap) -> bool {
     let token = headers
         .get(header::AUTHORIZATION)
@@ -176,10 +222,10 @@ fn is_authenticated(inner: &Inner, headers: &HeaderMap) -> bool {
         .and_then(|header| header.strip_prefix("Bearer "));
     inner.access.enabled
         && !headers.contains_key(header::ORIGIN)
-        && inner
-            .server
-            .as_ref()
-            .is_some_and(|server| Some(server.token.as_str()) == token)
+        && inner.server.as_ref().is_some_and(|server| {
+            has_valid_loopback_host(headers, server.port)
+                && token.is_some_and(|candidate| constant_time_eq(&server.token, candidate))
+        })
 }
 
 fn grants_request(inner: &Inner, headers: &HeaderMap, tool: &str, host_id: &str) -> bool {
@@ -547,6 +593,7 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
         .route("/tools", post(tools))
         .route("/invoke", post(invoke))
         .route("/health", get(health))
+        .layer(middleware::from_fn_with_state(port, guard_local_request))
         .with_state(app.clone());
     let task = tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, router).await {
@@ -556,10 +603,9 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
     Ok(Server { port, token, task })
 }
 
-fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
+fn write_private_atomic(dir: &Path, name: &str, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
-    std::fs::create_dir_all(dir).map_err(|_| "MCP_START_FAILED")?;
-    let temp = dir.join(format!(".mcp-token-{}", Uuid::new_v4()));
+    let temp = dir.join(format!(".{name}-{}", Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -568,12 +614,28 @@ fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
         options.mode(0o600);
     }
     let result = (|| {
-        options.open(&temp)?.write_all(token.as_bytes())?;
-        std::fs::rename(&temp, dir.join("mcp-token"))?;
-        std::fs::write(dir.join("mcp-port"), port.to_string())
+        let mut file = options.open(&temp)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, dir.join(name))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|_| "MCP_START_FAILED")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| "MCP_START_FAILED")?;
+    }
+    write_private_atomic(dir, "mcp-token", token).map_err(|_| "MCP_START_FAILED")?;
+    if write_private_atomic(dir, "mcp-port", &port.to_string()).is_err() {
+        let _ = std::fs::remove_file(dir.join("mcp-token"));
         return Err("MCP_START_FAILED".into());
     }
     Ok(())
@@ -582,7 +644,7 @@ fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
 fn clear_discovery(app: &AppHandle, port: u16, token: &str) {
     if let Ok(dir) = app.path().app_data_dir() {
         let file = dir.join("mcp-token");
-        if std::fs::read_to_string(&file).is_ok_and(|saved| saved == token) {
+        if std::fs::read_to_string(&file).is_ok_and(|saved| constant_time_eq(token, saved.trim())) {
             let _ = std::fs::remove_file(file);
             let file = dir.join("mcp-port");
             if std::fs::read_to_string(&file).is_ok_and(|saved| saved.trim().parse() == Ok(port)) {
@@ -1070,6 +1132,7 @@ mod tests {
             ..Inner::default()
         };
         let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:9122".parse().unwrap());
         headers.insert(header::AUTHORIZATION, "Bearer old-fixture".parse().unwrap());
         assert!(grants_request(&inner, &headers, READ, "host-a"));
         assert!(!grants_request(&inner, &headers, READ, "host-b"));
@@ -1080,9 +1143,75 @@ mod tests {
         assert!(!grants_request(&inner, &headers, READ, "host-a"));
         headers.insert(header::AUTHORIZATION, "Bearer new-fixture".parse().unwrap());
         assert!(grants_request(&inner, &headers, READ, "host-a"));
+        headers.insert(header::HOST, "LOCALHOST:9122".parse().unwrap());
+        assert!(grants_request(&inner, &headers, READ, "host-a"));
+        headers.insert(header::HOST, "a1.rebind.test:9122".parse().unwrap());
+        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        headers.insert(header::HOST, "127.0.0.1:9122".parse().unwrap());
         headers.insert(header::ORIGIN, "https://fixture.example".parse().unwrap());
         assert!(!grants_request(&inner, &headers, READ, "host-a"));
         inner.server.unwrap().task.abort();
+    }
+
+    #[tokio::test]
+    async fn health_middleware_rejects_rebound_host_and_origin() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = Router::new()
+            .route("/health", get(health))
+            .layer(middleware::from_fn_with_state(port, guard_local_request));
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/health");
+
+        let ok = client.get(&url).send().await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+        let bad_host = client
+            .get(&url)
+            .header(header::HOST, format!("a1.rebind.test:{port}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+        let with_origin = client
+            .get(&url)
+            .header(header::ORIGIN, "http://evil.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_origin.status(), StatusCode::FORBIDDEN);
+
+        task.abort();
+    }
+
+    #[test]
+    fn write_discovery_sets_private_unix_permissions() {
+        let dir = std::env::temp_dir().join(format!("anyterm-mcp-perms-{}", Uuid::new_v4()));
+        write_discovery(&dir, 9122, &"a".repeat(64)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let token_mode = std::fs::metadata(dir.join("mcp-token"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let port_mode = std::fs::metadata(dir.join("mcp-port"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(token_mode, 0o600);
+            assert_eq!(port_mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
