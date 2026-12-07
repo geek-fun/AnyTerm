@@ -12,6 +12,8 @@ import { computed } from 'vue';
 import { X } from 'lucide-vue-next';
 import { cn } from '@/lib/utils';
 
+defineOptions({ inheritAttrs: false });
+
 type Props = {
   class?: HTMLAttributes['class'];
   showClose?: boolean;
@@ -38,7 +40,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
       class="bg-background/80 inset-0 fixed z-50 motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0"
     />
     <DialogContent
-      v-bind="forwarded"
+      v-bind="{ ...$attrs, ...forwarded }"
       :class="
         cn(
           'app-dialog fixed left-1/2 top-1/2 z-50 grid max-w-lg -translate-x-1/2 -translate-y-1/2 gap-3 border border-border bg-background p-4 shadow-lg motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 rounded-lg',

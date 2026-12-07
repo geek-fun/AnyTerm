@@ -119,8 +119,6 @@ export const zhCN = {
     hostActions: '主机 {name} 的操作',
     keyActions: '钥匙串 {name} 的操作',
     chooseKeychain: '选择钥匙串',
-    hostDescription: '保存 SSH 地址并选择登录方式。',
-    keychainDescription: '保存一台或多台 SSH 主机使用的凭据。',
     testing: '正在测试…',
     loadFailed: '无法加载主机或钥匙串。',
     saveFailed: '无法保存更改，请重试。',

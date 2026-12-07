@@ -112,6 +112,8 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   await add.click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const host = page.getByRole('dialog', { name: 'Add host', exact: true });
+  await expect(host).not.toHaveAttribute('aria-describedby');
+  await expect(host.getByText('Save an SSH address and choose how to sign in.')).toHaveCount(0);
   await expect(
     host
       .getByRole('heading', { name: 'Add host' })
@@ -130,6 +132,8 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   await add.click();
   await page.getByRole('menuitem', { name: 'Add keychain' }).click();
   const keychain = page.getByRole('dialog', { name: 'Add keychain', exact: true });
+  await expect(keychain).not.toHaveAttribute('aria-describedby');
+  await expect(keychain.getByText('Save credentials for one or more SSH hosts.')).toHaveCount(0);
   await expect(
     keychain
       .getByRole('heading', { name: 'Add keychain' })
@@ -143,6 +147,73 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   await page.emulateMedia({ forcedColors: 'active' });
   await expect(privateKey).toHaveCSS('outline-style', 'solid');
 });
+
+for (const { language, compact, addMenu, addHost, authentication, savedKey, addKeychain } of [
+  {
+    language: 'enUS',
+    compact: false,
+    addMenu: 'Add host or keychain',
+    addHost: 'Add host',
+    authentication: 'Authentication',
+    savedKey: 'Saved SSH key',
+    addKeychain: 'Add keychain',
+  },
+  {
+    language: 'zhCN',
+    compact: true,
+    addMenu: '添加主机或钥匙串',
+    addHost: '添加主机',
+    authentication: '认证方式',
+    savedKey: '已保存的 SSH 密钥',
+    addKeychain: '添加钥匙串',
+  },
+]) {
+  test(`the inline keychain icon shows its tooltip and restores focus in ${language}`, async ({
+    page,
+  }) => {
+    if (compact) await page.setViewportSize({ width: 420, height: 650 });
+    await page.emulateMedia({
+      colorScheme: compact ? 'dark' : 'light',
+      reducedMotion: compact ? 'reduce' : 'no-preference',
+    });
+    await page.addInitScript(locale => localStorage.setItem('lang', locale), language);
+    await page.addInitScript(installDesktopFixture, {});
+    await page.goto('/');
+    await page.getByRole('button', { name: addMenu }).click();
+    await page.getByRole('menuitem', { name: addHost, exact: true }).click();
+
+    const host = page.getByRole('dialog', { name: addHost, exact: true });
+    await host.getByRole('combobox', { name: authentication }).click();
+    await page.getByRole('option', { name: savedKey, exact: true }).click();
+    const action = host.getByRole('button', { name: addKeychain, exact: true });
+    await expect(action.locator('svg[aria-hidden="true"]')).toBeVisible();
+    await expect(action).toHaveText('');
+    await expect(action).toHaveCSS('width', '32px');
+    await expect(action).toHaveCSS('height', '32px');
+    await action.hover();
+    const tooltip = page.getByRole('tooltip', { includeHidden: true });
+    await expect(tooltip).toHaveText(addKeychain);
+    await expect(tooltip).toBeVisible();
+    await page.mouse.down();
+    await expect.poll(() => pressLayer(action)).toBe('""');
+    await page.mouse.up();
+
+    const keychain = page.getByRole('dialog', { name: addKeychain, exact: true });
+    await expect(keychain).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(keychain).toBeHidden();
+    await expect(action).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(action).not.toBeFocused();
+    await page.keyboard.press('Tab');
+    await expectSingleFocus(action);
+    await expect(tooltip).toHaveText(addKeychain);
+    await page.keyboard.press('Enter');
+    await expect(keychain).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(action).toBeFocused();
+  });
+}
 
 test('saving keeps action and cancel bounds stable and handles one request at a time', async ({
   page,

@@ -121,8 +121,6 @@ export const enUS = {
     hostActions: 'Actions for host {name}',
     keyActions: 'Actions for keychain {name}',
     chooseKeychain: 'Choose a keychain',
-    hostDescription: 'Save an SSH address and choose how to sign in.',
-    keychainDescription: 'Save credentials for one or more SSH hosts.',
     testing: 'Testing…',
     loadFailed: 'Hosts or keychains could not be loaded.',
     saveFailed: 'Could not save the changes. Try again.',
