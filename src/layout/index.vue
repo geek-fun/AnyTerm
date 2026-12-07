@@ -1,6 +1,6 @@
 <template>
   <div class="app-shell" :data-sidebar-collapsed="app.sidebarCollapsed">
-    <AppSidebar @palette="palette?.toggle()" />
+    <AppSidebar @palette="togglePalette" />
     <div class="app-content">
       <div
         v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
@@ -37,7 +37,11 @@ import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
 import CommandPalette from '@/components/terminal/command-palette.vue';
-import { terminalPaletteActions, type PaletteAction } from '@/components/terminal/paletteActions';
+import {
+  beforeTerminalPaletteOpen,
+  terminalPaletteActions,
+  type PaletteAction,
+} from '@/components/terminal/paletteActions';
 import { matchesTerminalShortcut } from '@/common/terminalPreferences';
 
 const app = useAppStore();
@@ -49,6 +53,12 @@ const sessions = useSessionStore();
 const palette = useTemplateRef<InstanceType<typeof CommandPalette>>('palette');
 const terminalActions = shallowRef<PaletteAction[]>([]);
 provide(terminalPaletteActions, terminalActions);
+const beforePaletteOpen = shallowRef<() => void>();
+provide(beforeTerminalPaletteOpen, beforePaletteOpen);
+const togglePalette = () => {
+  if (!palette.value?.open) beforePaletteOpen.value?.();
+  palette.value?.toggle();
+};
 
 const openHost = (host: (typeof hostStore.connections)[number]) => {
   if (sessions.open(host)) void router.push({ name: 'Terminal' });
@@ -94,7 +104,7 @@ const onShortcut = (event: KeyboardEvent) => {
   if (
     !palette.value?.open &&
     document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+      '[role="dialog"][data-state="open"]:not([data-non-modal]), [role="alertdialog"][data-state="open"]',
     )
   )
     return;
@@ -108,7 +118,7 @@ const onShortcut = (event: KeyboardEvent) => {
   event.preventDefault();
   event.stopPropagation();
   if (event.repeat) return;
-  if (palettePressed) palette.value?.toggle();
+  if (palettePressed) togglePalette();
   else if (action) action.run();
 };
 

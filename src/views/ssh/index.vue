@@ -255,18 +255,18 @@
                     variant="ghost"
                     :aria-label="$t('terminalExperience.splits')"
                     :title="$t('terminalExperience.splits')"
-                    :disabled="!canSplit"
+                    :disabled="!canSplit('side') && !canSplit('below')"
                     class="terminal-icon"
                   >
                     <PanelsLeftRight :size="16" aria-hidden="true" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" @close-auto-focus="focusAfterMenu">
-                  <DropdownMenuItem @select="splitFromMenu('side')">
+                  <DropdownMenuItem :disabled="!canSplit('side')" @select="splitFromMenu('side')">
                     <PanelsLeftRight :size="16" aria-hidden="true" />
                     {{ $t('terminalExperience.splitSide') }}
                   </DropdownMenuItem>
-                  <DropdownMenuItem @select="splitFromMenu('below')">
+                  <DropdownMenuItem :disabled="!canSplit('below')" @select="splitFromMenu('below')">
                     <PanelsTopBottom :size="16" aria-hidden="true" />
                     {{ $t('terminalExperience.splitBelow') }}
                   </DropdownMenuItem>
@@ -331,103 +331,110 @@
           {{ activeSession.error }}
         </p>
 
-        <div v-show="!activeFilesId" class="terminal-body">
-          <section
-            v-for="pane in panes"
-            v-show="pane.session.tabId === activeTab?.id"
-            :key="pane.session.id"
-            class="terminal-pane"
-            :data-focused="pane.session.id === activeId"
-            :data-split="pane.split"
-            :data-recording="!!terminalFor(pane.session.id)?.recordingPath"
-            :aria-label="
-              pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
-            "
-            :style="pane.style"
-          >
-            <div v-if="pane.split" class="pane-header">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                :aria-pressed="pane.session.id === activeId"
-                @click="selectPane(pane.session.id)"
-              >
-                {{ $t('terminalExperience.pane', { number: pane.number }) }}
-              </Button>
-              <span class="pane-recording" :aria-label="$t('terminalExperience.recording')"></span>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
-                @click="closePane(pane.session.id)"
-              >
-                <X :size="14" aria-hidden="true" />
-              </Button>
-            </div>
-            <div class="pane-viewport">
-              <SshTerminal
-                :ref="element => registerTerminal(pane.session.id, element)"
-                :session="pane.session"
-                :active="
-                  !activeFilesId &&
-                  route.name === 'Terminal' &&
-                  pane.session.tabId === activeTab?.id
-                "
-                :focused="
-                  !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
-                "
-                @focus="sessionStore.activate(pane.session.id)"
-                @broadcast="data => broadcast(pane.session.id, data)"
-              />
-            </div>
-          </section>
-          <div
-            v-if="searchOpen"
-            id="terminal-search-bar"
-            class="terminal-search"
-            role="search"
-            :aria-label="$t('terminalExperience.find')"
-            @keydown.esc.prevent.stop="closeSearch()"
-          >
-            <Input
-              id="terminal-search-query"
-              v-model="searchQuery"
-              :aria-label="$t('terminalExperience.find')"
-              :placeholder="$t('terminalExperience.findPlaceholder')"
-              @keydown.enter.prevent="navigateSearch($event.shiftKey)"
-            />
-            <span class="search-match" role="status">{{ matchLabel }}</span>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              :disabled="!searchQuery"
-              :aria-label="$t('terminalExperience.previousMatch')"
-              @click="navigateSearch(true)"
+        <div v-show="!activeFilesId" ref="terminalBody" class="terminal-body">
+          <div class="terminal-grid" :style="gridMinimum">
+            <section
+              v-for="pane in panes"
+              v-show="pane.session.tabId === activeTab?.id"
+              :key="pane.session.id"
+              class="terminal-pane"
+              :data-focused="pane.session.id === activeId"
+              :data-split="pane.split"
+              :aria-label="
+                pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
+              "
+              :style="pane.style"
             >
-              <ChevronUp :size="16" aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              :disabled="!searchQuery"
-              :aria-label="$t('terminalExperience.nextMatch')"
-              @click="navigateSearch(false)"
-            >
-              <ChevronDown :size="16" aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              :aria-label="$t('common.close')"
-              @click="closeSearch()"
-            >
-              <X :size="16" aria-hidden="true" />
-            </Button>
+              <div v-if="pane.split" class="pane-header">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  :aria-pressed="pane.session.id === activeId"
+                  @click="selectPane(pane.session.id)"
+                >
+                  {{ $t('terminalExperience.pane', { number: pane.number }) }}
+                </Button>
+                <span
+                  v-if="terminalFor(pane.session.id)?.recordingPath"
+                  class="recording-dot"
+                  role="img"
+                  :title="$t('terminalExperience.recording')"
+                  :aria-label="$t('terminalExperience.recording')"
+                ></span>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
+                  @click="closePane(pane.session.id)"
+                >
+                  <X :size="14" aria-hidden="true" />
+                </Button>
+              </div>
+              <div class="pane-viewport">
+                <SshTerminal
+                  :ref="element => registerTerminal(pane.session.id, element)"
+                  :session="pane.session"
+                  :active="
+                    !activeFilesId &&
+                    route.name === 'Terminal' &&
+                    pane.session.tabId === activeTab?.id
+                  "
+                  :focused="
+                    !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
+                  "
+                  @focus="sessionStore.activate(pane.session.id)"
+                  @broadcast="data => broadcast(pane.session.id, data)"
+                />
+                <div
+                  v-if="searchOpen && pane.session.id === activeId"
+                  id="terminal-search-bar"
+                  class="terminal-search"
+                  role="search"
+                  :aria-label="$t('terminalExperience.find')"
+                  @keydown.esc.prevent.stop="closeSearch()"
+                >
+                  <Input
+                    id="terminal-search-query"
+                    v-model="searchQuery"
+                    :aria-label="$t('terminalExperience.find')"
+                    :placeholder="$t('terminalExperience.findPlaceholder')"
+                    @keydown.enter.prevent="navigateSearch($event.shiftKey)"
+                  />
+                  <span class="search-match" role="status">{{ matchLabel }}</span>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    :disabled="!searchQuery"
+                    :aria-label="$t('terminalExperience.previousMatch')"
+                    @click="navigateSearch(true)"
+                  >
+                    <ChevronUp :size="16" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    :disabled="!searchQuery"
+                    :aria-label="$t('terminalExperience.nextMatch')"
+                    @click="navigateSearch(false)"
+                  >
+                    <ChevronDown :size="16" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    :aria-label="$t('common.close')"
+                    @click="closeSearch()"
+                  >
+                    <X :size="16" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            </section>
           </div>
         </div>
         <FileBrowser
@@ -512,6 +519,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
+import { useElementSize } from '@vueuse/core';
 import { invoke } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { sftpError, type FileTab } from '@/common/sftp';
@@ -520,7 +528,11 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { useLang } from '@/lang';
 import { loadTerminalSchemes, shortcutLabel } from '@/common/terminalPreferences';
-import { terminalPaletteActions, type PaletteAction } from '@/components/terminal/paletteActions';
+import {
+  beforeTerminalPaletteOpen,
+  terminalPaletteActions,
+  type PaletteAction,
+} from '@/components/terminal/paletteActions';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -561,7 +573,7 @@ const openingFiles = ref(false);
 const filesError = ref('');
 const selectFiles = async (id: string) => {
   closeSearch(false);
-  library.value?.close(true);
+  library.value?.close(true, false);
   activeFilesId.value = id;
   await nextTick();
   document.getElementById(`files-tab-${id}`)?.focus();
@@ -608,6 +620,7 @@ const closeFiles = async (id: string) => {
   });
 };
 const paletteActions = inject(terminalPaletteActions);
+const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
 const tool = ref<'assistant' | 'activity'>('assistant');
 const sessionTools = [
@@ -629,9 +642,6 @@ const registerTerminal = (id: string, element: unknown) => {
 const terminalFor = (id: string) => terminals.get(id);
 const activeTerminal = computed(() => terminalFor(activeId.value));
 const hasSplits = computed(() => typeof activeTab.value?.tree === 'object');
-const canSplit = computed(
-  () => !!activeSession.value && sessions.value.length < MAX_TERMINAL_SESSIONS,
-);
 const canBroadcast = computed(
   () =>
     hasSplits.value &&
@@ -662,6 +672,7 @@ const panes = computed(() =>
           session,
           number: index + 1,
           split: typeof tab.tree !== 'string',
+          bounds,
           style: {
             left: `${bounds.left}%`,
             top: `${bounds.top}%`,
@@ -673,6 +684,29 @@ const panes = computed(() =>
     }),
   ),
 );
+// Preserve the pane controls and a usable viewport even when the window shrinks.
+const minPaneWidth = 160;
+const minPaneHeight = 96;
+const terminalBody = useTemplateRef<HTMLElement>('terminalBody');
+const { width: terminalWidth, height: terminalHeight } = useElementSize(terminalBody);
+const gridMinimum = computed(() => {
+  const bounds = panes.value
+    .filter(pane => pane.split && pane.session.tabId === activeTab.value?.id)
+    .map(pane => pane.bounds);
+  if (!bounds.length) return undefined;
+  return {
+    minWidth: `${Math.ceil(Math.max(...bounds.map(pane => (minPaneWidth * 100) / pane.width)))}px`,
+    minHeight: `${Math.ceil(Math.max(...bounds.map(pane => (minPaneHeight * 100) / pane.height)))}px`,
+  };
+});
+const canSplit = (direction: SplitDirection) => {
+  if (sessions.value.length >= MAX_TERMINAL_SESSIONS) return false;
+  const pane = panes.value.find(entry => entry.session.id === activeId.value);
+  if (!pane) return false;
+  return direction === 'side'
+    ? (terminalWidth.value * pane.bounds.width) / 200 >= minPaneWidth
+    : (terminalHeight.value * pane.bounds.height) / 200 >= minPaneHeight;
+};
 const insertCommand = (command: string) => activeTerminal.value?.insertCommand(command) ?? false;
 const broadcast = (id: string, data: string) => {
   if (id !== activeId.value || !activeTab.value?.broadcast || !canBroadcast.value) return;
@@ -686,7 +720,7 @@ const selectPane = async (id: string) => {
   terminalFor(id)?.focus();
 };
 const split = async (direction: SplitDirection) => {
-  if (!canSplit.value) return;
+  if (!canSplit(direction)) return;
   sessionStore.split(direction);
   await nextTick();
   activeTerminal.value?.focus();
@@ -732,7 +766,7 @@ const toggleSearch = async () => {
     closeSearch();
     return;
   }
-  library.value?.close();
+  library.value?.closeForFocusChange();
   searchOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   searchId.value = activeId.value;
   await nextTick();
@@ -745,7 +779,7 @@ watch(searchQuery, query => {
 });
 watch(activeId, () => {
   closeSearch(false);
-  library.value?.close(true);
+  library.value?.close(true, false);
 });
 
 const insertSuggestion = async (sessionId: string, command: string) => {
@@ -754,6 +788,7 @@ const insertSuggestion = async (sessionId: string, command: string) => {
   await terminal.insertSuggestion(command);
 };
 onActivated(() => {
+  if (beforePaletteOpen) beforePaletteOpen.value = () => library.value?.closeForFocusChange();
   void loadTerminalSchemes().catch(() => {});
   void loadAssistantProvider().catch(() => {});
   void refreshAccount().catch(() => {});
@@ -817,11 +852,11 @@ watchEffect(() => {
       ? [action('record', recordingLabel.value, () => activeTerminal.value?.toggleRecording())]
       : []),
     ...(canReconnect.value ? [action('reconnect', 'sessions.reconnect', reconnect)] : []),
-    ...(canSplit.value
-      ? [
-          action('split-side', 'terminalExperience.splitSide', () => split('side')),
-          action('split-below', 'terminalExperience.splitBelow', () => split('below')),
-        ]
+    ...(canSplit('side')
+      ? [action('split-side', 'terminalExperience.splitSide', () => split('side'))]
+      : []),
+    ...(canSplit('below')
+      ? [action('split-below', 'terminalExperience.splitBelow', () => split('below'))]
       : []),
     ...(canBroadcast.value
       ? [
@@ -844,8 +879,9 @@ watchEffect(() => {
   ];
 });
 onDeactivated(() => {
+  if (beforePaletteOpen) beforePaletteOpen.value = undefined;
   closeSearch(false);
-  library.value?.close(true);
+  library.value?.close(true, false);
 });
 
 function monitorHost() {
@@ -977,10 +1013,16 @@ function reconnect() {
 }
 
 .terminal-body {
-  position: relative;
   min-height: 0;
+  min-width: 0;
   flex: 1;
+  overflow: auto;
   background: hsl(var(--terminal-background));
+}
+.terminal-grid {
+  position: relative;
+  width: 100%;
+  height: 100%;
 }
 
 .terminal-actions {
@@ -1031,10 +1073,6 @@ function reconnect() {
 .pane-header button:last-child {
   margin-inline-start: auto;
 }
-.pane-recording {
-  display: none;
-}
-[data-recording='true'] .pane-recording,
 .recording-dot {
   display: inline-block;
   width: 7px;
@@ -1043,6 +1081,7 @@ function reconnect() {
   background: hsl(var(--destructive-text));
 }
 .pane-viewport {
+  position: relative;
   flex: 1;
   min-height: 0;
 }
@@ -1061,6 +1100,7 @@ function reconnect() {
   inset-block-start: 6px;
   inset-inline-end: 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   width: min(340px, calc(100% - 16px));
@@ -1071,9 +1111,10 @@ function reconnect() {
 }
 .terminal-search input {
   min-width: 0;
+  flex: 1 1 65px;
 }
 .search-match {
-  flex: none;
+  flex: 0 1 auto;
   color: hsl(var(--muted-foreground));
   font-size: 12px;
   font-variant-numeric: tabular-nums;

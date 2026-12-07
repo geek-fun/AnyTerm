@@ -426,11 +426,13 @@ async fn ssh_connect(
         while let Some(message) = read.wait().await {
             match message {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    if !transferring.load(Ordering::Relaxed) {
-                        recorder.output(&app, &session_id, &data).await;
-                        output.append(&data);
+                    if transferring.load(Ordering::Relaxed) {
+                        let _ =
+                            on_event.send(base64::engine::general_purpose::STANDARD.encode(&data));
+                    } else {
+                        emit_terminal_data(&on_event, &output, &data);
+                        recorder.output(&app, &session_id, &data);
                     }
-                    let _ = on_event.send(base64::engine::general_purpose::STANDARD.encode(&data));
                 }
                 ChannelMsg::Close => break,
                 _ => {}

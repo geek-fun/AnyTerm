@@ -8,6 +8,7 @@ type Fixture = {
   requestCommand: () => void;
   lockVault: () => void;
   terminalOutput: (_text: string, _pane?: number) => void;
+  terminalRecordingError: (_pane: number) => void;
 };
 
 declare global {
@@ -240,6 +241,11 @@ export const installDesktopFixture = ({
     terminalOutput: (text, pane = 0) => {
       const sessionId = Array.from(terminalChannels.keys())[pane];
       if (sessionId) writeTerminal(sessionId, text);
+    },
+    terminalRecordingError: pane => {
+      const payload = Array.from(terminalChannels.keys())[pane];
+      if (!payload) return;
+      listeners.get('terminal-recording-error')?.forEach(id => callbacks.get(id)?.({ payload }));
     },
     lockVault: () => {
       vault = { ...vault, locked: true };

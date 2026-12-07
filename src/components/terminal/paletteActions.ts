@@ -10,3 +10,6 @@ export type PaletteAction = {
 };
 
 export const terminalPaletteActions: InjectionKey<ShallowRef<PaletteAction[]>> = Symbol();
+
+export const beforeTerminalPaletteOpen: InjectionKey<ShallowRef<(() => void) | undefined>> =
+  Symbol();

@@ -381,10 +381,18 @@ const ownerLabel = (id: string) => {
   const index = sessions.sessions.findIndex(session => session.id === id);
   return index < 0 ? id : String(index + 1);
 };
-const switchTo = (id: string) => {
-  sessions.activeId = id;
-  setOpen(false);
+let switchTarget: string | null | undefined;
+const activateOwner = (id: string) => {
+  sessions.activate(id);
   void router.push({ name: 'Terminal' });
+};
+const switchTo = (id: string) => {
+  if (inlineConnection) {
+    activateOwner(id);
+  } else {
+    switchTarget = id;
+    setOpen(false);
+  }
 };
 const show = ref(false);
 const host = shallowRef<Connection>();
@@ -476,7 +484,14 @@ const setOpen = (open: boolean) => {
 };
 const restoreFocus = (event: Event) => {
   event.preventDefault();
-  document.getElementById(opener)?.focus();
+  const target = switchTarget;
+  if (target) {
+    // Keep later focus cleanup from returning to the forwarding button.
+    switchTarget = null;
+    activateOwner(target);
+  } else if (target === undefined) {
+    document.getElementById(opener)?.focus();
+  }
 };
 const restoreRemovalFocus = (event: Event) => {
   event.preventDefault();
@@ -505,6 +520,7 @@ const open = (connection: Connection, buttonId: string, tab?: string) => {
   reading = false;
   host.value = connection;
   opener = buttonId;
+  switchTarget = undefined;
   sessionId.value = tab;
   rows.value = [];
   draft.value = undefined;

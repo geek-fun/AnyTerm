@@ -645,7 +645,6 @@ export const zhCN = {
     removeSuccess: '连接删除成功',
   },
   terminalExperience: {
-    paletteNavigation: '命令',
     palette: '命令面板',
     paletteHelp: '搜索操作和已保存的主机。使用方向键移动，按回车选择。',
     palettePlaceholder: '搜索操作或主机',

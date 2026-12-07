@@ -170,6 +170,35 @@ test('SFTP keeps a transfer available after its tab closes and resumes it from t
   await expect(page.getByRole('button', { name: 'Transfers' })).toBeFocused();
 });
 
+test('switching between Files and a split terminal restores the active pane', async ({ page }) => {
+  await connected(page);
+  await page.evaluate(installFileFixture);
+  await page.getByRole('button', { name: 'Split terminal' }).click();
+  await page.getByRole('menuitem', { name: 'Split right' }).click();
+  const pane = page.getByRole('region', { name: 'Pane 2', exact: true });
+  const input = pane.getByRole('textbox', { name: 'Terminal input' });
+  await expect(input).toBeFocused();
+  await page.getByRole('button', { name: 'Find in terminal' }).click();
+  await expect(pane.getByRole('textbox', { name: 'Find in terminal' })).toBeFocused();
+
+  await page.getByRole('button', { name: 'Open SFTP' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Files on Example host', exact: true }),
+  ).toBeFocused();
+  await expect(pane).toBeHidden();
+  await page.evaluate(() =>
+    window.anytermFixture.terminalOutput('\r\nOutput from pane two\r\n', 1),
+  );
+
+  await page.getByRole('button', { name: 'Example host', exact: true }).click();
+  await expect(input).toBeFocused();
+  await expect(pane.getByRole('search')).toBeHidden();
+  await expect(pane.locator('.xterm-rows')).toHaveText(/Output from pane two/);
+  expect(
+    await page.evaluate(() => window.anytermFixture.calls.filter(call => call === 'ssh_connect')),
+  ).toHaveLength(2);
+});
+
 test('SFTP editor retains changes after a failed save and returns focus to the file', async ({
   page,
 }) => {

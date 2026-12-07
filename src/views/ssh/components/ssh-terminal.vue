@@ -22,7 +22,12 @@ import { terminalTransfers } from '@/common/terminal-transfer';
 import { cancelled, decode, encode } from '@/common/terminal-transfer/io';
 import { useAppStore, useSessionStore } from '@/store';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
-import { broadcastableInput, captureCommands, insertableCommand } from './command-capture';
+import {
+  bracketedPaste,
+  broadcastableInput,
+  captureCommands,
+  insertableCommand,
+} from './command-capture';
 import type { TerminalSession } from '@/store';
 import { createSshAuthentication, sshErrorText } from '@/common';
 
@@ -137,7 +142,7 @@ const toggleRecording = async () => {
       recordingPath.value = '';
     } else {
       const path = await invoke<string | null>('start_terminal_recording', { sessionId });
-      if (!disposed && !disconnected && path) {
+      if (!disposed && !disconnected && path && !recordingError.value) {
         recordingPath.value = path;
         if (props.focused) terminal.focus();
       }
@@ -187,9 +192,9 @@ const transfers = terminalTransfers(sessionId, {
 const channel = new Channel<string>();
 channel.onmessage = output => transfers.output(decode(output));
 
-const send = (data: string) => {
+const send = (data: string, recordInput = true) => {
   if (props.session.status !== 'connected' || transfers.busy()) return;
-  if (app.terminalHistoryEnabled && broadcastableInput(data)) capture.input(data);
+  if (app.terminalHistoryEnabled && broadcastableInput(data)) capture.input(data, recordInput);
   void enqueue('ssh_write', { data }).catch(() => {});
 };
 
@@ -215,9 +220,14 @@ terminal.onData(data => {
 
 const receiveBroadcast = (data: string) => {
   // Bracketed paste framing is negotiated independently on each PTY.
-  const command =
-    data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6, -6) : undefined;
-  send(command !== undefined && !terminal.modes.bracketedPasteMode ? command : data);
+  const paste = bracketedPaste(data);
+  if (!terminal.modes.bracketedPasteMode) {
+    send(paste ?? data, false);
+  } else if (paste === undefined && data.length > 1 && /[\r\n]/.test(data)) {
+    send(`\x1b[200~${data}\x1b[201~`, false);
+  } else {
+    send(data, false);
+  }
 };
 terminal.onBinary(data => {
   if (!transfers.busy())
@@ -237,9 +247,13 @@ const fit = (focus = false) => {
 };
 
 watch(
-  () => props.active,
-  active => {
-    if (active) fit(props.focused);
+  [() => props.active, () => props.focused],
+  async ([active], [wasActive]) => {
+    if (!active) return;
+    await nextTick();
+    if (!props.active || !opened) return;
+    if (!wasActive) fit();
+    if (props.focused) terminal.focus();
   },
   { flush: 'post' },
 );
