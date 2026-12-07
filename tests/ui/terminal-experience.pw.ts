@@ -128,6 +128,135 @@ test('snippets recover from a failed save and insert without Enter, and history 
   await expect(snippets.getByText('Save a command for quick insertion.')).toBeVisible();
 });
 
+test('the command library switches by keyboard and ignores superseded reloads', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await openHost(page);
+  await expect(terminal(page)).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('list_terminal_snippets'));
+  await page.keyboard.press(appShortcut('J'));
+  const snippets = page.getByRole('dialog', { name: 'Snippets' });
+  await expect(snippets.getByRole('status')).toBeVisible();
+  await snippets.getByRole('button', { name: 'Add snippet' }).click();
+  const name = snippets.getByLabel('Name', { exact: true });
+  await name.fill('Bad\x1bname');
+  const command = snippets.getByLabel('Command', { exact: true });
+  await command.fill('pwd');
+  const save = snippets.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAttribute('aria-invalid', 'true');
+  await expect(name).toHaveAccessibleDescription(/command|snippet/i);
+  expect(await argsFor(page, 'save_terminal_snippet')).toHaveLength(0);
+
+  await name.fill('Current location');
+  await expect(name).not.toHaveAttribute('aria-invalid');
+  await save.click();
+  const row = snippets.getByRole('button', { name: /Current location.*pwd/ });
+  await expect(row).toBeEnabled();
+  await page.evaluate(() => window.anytermFixture.settle('list_terminal_snippets', 'late failure'));
+  await expect(row).toBeEnabled();
+  await expect(snippets.getByRole('alert')).toBeHidden();
+
+  await page.keyboard.press(appShortcut('H'));
+  const history = page.getByRole('dialog', { name: 'Command history' });
+  await expect(history.getByRole('textbox', { name: 'Filter commands' })).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('list_terminal_snippets'));
+  await page.keyboard.press(appShortcut('J'));
+  await expect(snippets.getByRole('status')).toBeVisible();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('list_terminal_snippets', 'reload failed'),
+  );
+  await expect(snippets.getByRole('alert')).toBeVisible();
+  await expect(row).toBeHidden();
+  await snippets.getByRole('button', { name: 'Retry' }).click();
+  await expect(row).toBeVisible();
+  await page.keyboard.press(appShortcut('J'));
+  await expect(terminal(page)).toBeFocused();
+
+  await page.keyboard.press(appShortcut('J'));
+  await expect(snippets).toBeVisible();
+  await page.keyboard.press(appShortcut('P'));
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(palette.getByRole('combobox')).toBeFocused();
+  await expect(snippets).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(terminal(page)).toBeFocused();
+  await page.keyboard.press(appShortcut('H'));
+  await expect(history).toBeVisible();
+  await page.keyboard.press(appShortcut('F'));
+  await expect(page.getByRole('textbox', { name: 'Find in terminal' })).toBeFocused();
+  await expect(history).toBeHidden();
+});
+
+test('broadcast shares editing and paste, keeps PTY replies local, and records history once', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { echoTerminalInput: true });
+  await page.goto('/');
+  await openHost(page);
+  await page.getByRole('button', { name: 'Split terminal' }).click();
+  await page.getByRole('menuitem', { name: 'Split right' }).click();
+  const left = page.getByRole('region', { name: 'Pane 1', exact: true });
+  const right = page.getByRole('region', { name: 'Pane 2', exact: true });
+  await expect(right).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Broadcast', exact: true })).toBeEnabled();
+  const connects = (await argsFor(page, 'ssh_connect')) as { args: { sessionId: string } }[];
+  const [first, second] = connects.map(({ args }) => args.sessionId);
+  await page.getByRole('button', { name: 'Broadcast', exact: true }).click();
+  await right.getByRole('button', { name: 'Pane 2', exact: true }).click();
+
+  await page.evaluate(() =>
+    window.anytermFixture.terminalOutput('\r\nfixture$ \x1b[28G[right prompt]\x1b[11G', 1),
+  );
+  await expect(right.locator('.xterm-rows')).toHaveText(/right prompt/);
+  await page.keyboard.type('pwd');
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(() => argsFor(page, 'remember_terminal_command'))
+    .toEqual([{ connectionId: 'host-1', command: 'pwd' }]);
+
+  await page.keyboard.press('Control+ArrowLeft');
+  await page.keyboard.press('Control+Delete');
+  await terminal(page).evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'first line\nsecond line');
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }));
+  });
+  const shared = ['\x1b[1;5D', '\x1b[3;5~', '\x1b[200~first line\rsecond line\x1b[201~'];
+  await expect
+    .poll(() => argsFor(page, 'ssh_write'))
+    .toEqual(
+      expect.arrayContaining(
+        shared.flatMap(data => [first, second].map(sessionId => ({ sessionId, data }))),
+      ),
+    );
+  await page.evaluate(() => window.anytermFixture.terminalOutput('\x1b[c', 1));
+  await expect
+    .poll(async () => {
+      const writes = (await argsFor(page, 'ssh_write')) as { sessionId: string; data: string }[];
+      return writes
+        .filter(({ data }) => data.startsWith('\x1b[?') && data.endsWith('c'))
+        .map(({ sessionId }) => sessionId);
+    })
+    .toEqual([second]);
+  expect(await argsFor(page, 'remember_terminal_command')).toHaveLength(1);
+
+  await page.keyboard.press(appShortcut('P'));
+  const query = page.getByRole('dialog', { name: 'Command palette' }).getByRole('combobox');
+  await query.fill('open host example');
+  await query.press('Enter');
+  await expect(left).toHaveAttribute('data-focused', 'true');
+  await expect(terminal(page)).toBeFocused();
+
+  await page.keyboard.press(appShortcut('F'));
+  await expect(left.getByRole('textbox', { name: 'Find in terminal' })).toBeFocused();
+  await right.getByRole('button', { name: 'Close pane 2' }).click();
+  await expect(right).toBeHidden();
+});
+
 test('split panes retain their PTYs, fit, and record and broadcast only in scope', async ({
   page,
 }) => {
@@ -176,8 +305,24 @@ test('split panes retain their PTYs, fit, and record and broadcast only in scope
     .toEqual([{ sessionId: second.args.sessionId }]);
   await page.evaluate(() => window.anytermFixture.settle('start_terminal_recording', 'no space'));
   await expect(page.getByRole('alert')).toContainText('Could not write the recording');
+  await page.evaluate(() => window.anytermFixture.defer('start_terminal_recording'));
+  await record.click();
+  await expect.poll(() => argsFor(page, 'start_terminal_recording')).toHaveLength(2);
+  await page.evaluate(() => {
+    window.anytermFixture.terminalRecordingError(1);
+    window.anytermFixture.settle('start_terminal_recording');
+  });
+  await expect(record).toBeEnabled();
+  await expect(page.getByRole('alert')).toContainText('Could not write the recording');
+  await expect(page.getByText('Recording to /fixture/session.log')).toBeHidden();
+
   await record.click();
   await expect(page.getByText('Recording to /fixture/session.log')).toBeVisible();
+  await expect(
+    page
+      .getByRole('region', { name: 'Pane 2', exact: true })
+      .getByRole('img', { name: /Recording/ }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect
     .poll(() => argsFor(page, 'stop_terminal_recording'))
@@ -193,8 +338,9 @@ test('split panes retain their PTYs, fit, and record and broadcast only in scope
   );
   await expect.poll(() => argsFor(page, 'ssh_connect')).toHaveLength(3);
   const count = (await argsFor(page, 'ssh_resize')).length;
-  await page.setViewportSize({ width: 680, height: 650 });
+  await page.setViewportSize({ width: 520, height: 650 });
   await expect.poll(async () => (await argsFor(page, 'ssh_resize')).length).toBeGreaterThan(count);
+  await expect(split).toBeDisabled();
   await page.getByRole('button', { name: 'Close pane 2', exact: true }).click();
   await expect
     .poll(() => argsFor(page, 'ssh_disconnect'))

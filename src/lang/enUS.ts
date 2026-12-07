@@ -588,7 +588,6 @@ export const enUS = {
     removeSuccess: 'Connection removed successfully',
   },
   terminalExperience: {
-    paletteNavigation: 'Commands',
     palette: 'Command palette',
     paletteHelp: 'Search actions and saved hosts. Use the arrow keys to move and Enter to select.',
     palettePlaceholder: 'Search actions or hosts',

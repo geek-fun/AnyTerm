@@ -419,8 +419,8 @@ async fn ssh_connect(
         while let Some(message) = read.wait().await {
             match message {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    recorder.output(&app, &session_id, &data).await;
                     emit_terminal_data(&on_event, &output, &data);
+                    recorder.output(&app, &session_id, &data);
                 }
                 ChannelMsg::Close => break,
                 _ => {}
