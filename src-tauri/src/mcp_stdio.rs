@@ -17,22 +17,55 @@ struct Stdio {
     tools: Vec<Tool>,
 }
 
+fn is_valid_token(token: &str) -> bool {
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn read_bridge_address(path: &std::path::Path) -> Result<(u16, String), &'static str> {
+    let unavailable = "Open AnyTerm and enable local MCP clients under Agents → Client access.";
+    match std::fs::read_to_string(path.join("mcp-discovery.json")) {
+        Ok(raw) => {
+            let record: Value = serde_json::from_str(&raw).map_err(|_| unavailable)?;
+            let port = record
+                .get("port")
+                .and_then(Value::as_u64)
+                .and_then(|value| u16::try_from(value).ok())
+                .filter(|&port| port > 0)
+                .ok_or(unavailable)?;
+            let token = record
+                .get("token")
+                .and_then(Value::as_str)
+                .filter(|token| is_valid_token(token))
+                .map(str::to_owned)
+                .ok_or(unavailable)?;
+            Ok((port, token))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let port = std::fs::read_to_string(path.join("mcp-port"))
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u16>().ok())
+                .filter(|&port| port > 0)
+                .ok_or(unavailable)?;
+            let token = std::fs::read_to_string(path.join("mcp-token"))
+                .ok()
+                .map(|raw| raw.trim().to_owned())
+                .filter(|token| is_valid_token(token))
+                .ok_or(unavailable)?;
+            Ok((port, token))
+        }
+        Err(_) => Err(unavailable),
+    }
+}
+
 fn bridge_address() -> Result<(u16, String), &'static str> {
     let path = std::env::var_os("ANYTERM_MCP_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| dirs::data_dir().map(|dir| dir.join("club.geekfun.anyterm")))
         .ok_or("Unable to locate AnyTerm's app data directory.")?;
-    let unavailable = "Open AnyTerm and enable local MCP clients under Agents → Client access.";
-    let port = std::fs::read_to_string(path.join("mcp-port"))
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u16>().ok())
-        .filter(|&port| port > 0)
-        .ok_or(unavailable)?;
-    let token = std::fs::read_to_string(path.join("mcp-token"))
-        .ok()
-        .filter(|token| token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or(unavailable)?;
-    Ok((port, token))
+    read_bridge_address(&path)
 }
 
 fn error(message: impl Into<String>) -> CallToolResponse {
@@ -149,4 +182,54 @@ pub(crate) async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     server.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("anyterm-mcp-stdio-{label}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_bridge_address_prefers_atomic_discovery_record() {
+        let dir = temp_dir("atomic");
+        let token = "a".repeat(64);
+        std::fs::write(
+            dir.join("mcp-discovery.json"),
+            format!(r#"{{"port":9140,"token":"{token}"}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join("mcp-port"), "9141").unwrap();
+        std::fs::write(dir.join("mcp-token"), "b".repeat(64)).unwrap();
+
+        assert_eq!(read_bridge_address(&dir), Ok((9140, token)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_bridge_address_fails_closed_on_corrupt_discovery_record() {
+        let dir = temp_dir("corrupt");
+        std::fs::write(dir.join("mcp-discovery.json"), "{not-json").unwrap();
+        std::fs::write(dir.join("mcp-port"), "9141").unwrap();
+        std::fs::write(dir.join("mcp-token"), "b".repeat(64)).unwrap();
+
+        assert!(read_bridge_address(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_bridge_address_falls_back_to_legacy_split_files_when_record_missing() {
+        let dir = temp_dir("legacy");
+        let token = "c".repeat(64);
+        std::fs::write(dir.join("mcp-port"), "9142\n").unwrap();
+        std::fs::write(dir.join("mcp-token"), format!("{token}\n")).unwrap();
+
+        assert_eq!(read_bridge_address(&dir), Ok((9142, token)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

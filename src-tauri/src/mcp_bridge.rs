@@ -603,9 +603,70 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
     Ok(Server { port, token, task })
 }
 
-fn write_private_atomic(dir: &Path, name: &str, contents: &str) -> std::io::Result<()> {
+#[derive(Deserialize, Serialize)]
+struct BridgeDiscovery {
+    port: u16,
+    token: String,
+}
+
+const DISCOVERY_FILE_NAME: &str = "mcp-discovery.json";
+
+fn lock_discovery(dir: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(dir.join(".mcp-discovery.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn read_discovery(dir: &Path) -> std::io::Result<BridgeDiscovery> {
+    let contents = std::fs::read(dir.join(DISCOVERY_FILE_NAME))?;
+    let discovery: BridgeDiscovery = serde_json::from_slice(&contents)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if discovery.port == 0
+        || discovery.token.len() != 64
+        || !discovery
+            .token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid MCP bridge port or token format",
+        ));
+    }
+    Ok(discovery)
+}
+
+fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
     use std::io::Write;
-    let temp = dir.join(format!(".{name}-{}", Uuid::new_v4()));
+    if port == 0
+        || token.len() != 64
+        || !token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("MCP_START_FAILED".into());
+    }
+    let contents = serde_json::to_vec(&BridgeDiscovery {
+        port,
+        token: token.to_owned(),
+    })
+    .map_err(|_| "MCP_START_FAILED")?;
+    std::fs::create_dir_all(dir).map_err(|_| "MCP_START_FAILED")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| "MCP_START_FAILED")?;
+    }
+    let _lock = lock_discovery(dir).map_err(|_| "MCP_START_FAILED")?;
+    let temp = dir.join(format!(".{DISCOVERY_FILE_NAME}-{}", Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -615,42 +676,35 @@ fn write_private_atomic(dir: &Path, name: &str, contents: &str) -> std::io::Resu
     }
     let result = (|| {
         let mut file = options.open(&temp)?;
-        file.write_all(contents.as_bytes())?;
+        file.write_all(&contents)?;
         file.sync_all()?;
-        std::fs::rename(&temp, dir.join(name))
+        drop(file);
+        std::fs::rename(&temp, dir.join(DISCOVERY_FILE_NAME))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
-    }
-    result
-}
-
-fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|_| "MCP_START_FAILED")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| "MCP_START_FAILED")?;
-    }
-    write_private_atomic(dir, "mcp-token", token).map_err(|_| "MCP_START_FAILED")?;
-    if write_private_atomic(dir, "mcp-port", &port.to_string()).is_err() {
-        let _ = std::fs::remove_file(dir.join("mcp-token"));
         return Err("MCP_START_FAILED".into());
     }
+    let _ = std::fs::remove_file(dir.join("mcp-port"));
+    let _ = std::fs::remove_file(dir.join("mcp-token"));
     Ok(())
+}
+
+fn clear_discovery_in_dir(dir: &Path, port: u16, token: &str) {
+    let Ok(_lock) = lock_discovery(dir) else {
+        return;
+    };
+    let Ok(saved) = read_discovery(dir) else {
+        return;
+    };
+    if saved.port == port && constant_time_eq(token, &saved.token) {
+        let _ = std::fs::remove_file(dir.join(DISCOVERY_FILE_NAME));
+    }
 }
 
 fn clear_discovery(app: &AppHandle, port: u16, token: &str) {
     if let Ok(dir) = app.path().app_data_dir() {
-        let file = dir.join("mcp-token");
-        if std::fs::read_to_string(&file).is_ok_and(|saved| constant_time_eq(token, saved.trim())) {
-            let _ = std::fs::remove_file(file);
-            let file = dir.join("mcp-port");
-            if std::fs::read_to_string(&file).is_ok_and(|saved| saved.trim().parse() == Ok(port)) {
-                let _ = std::fs::remove_file(file);
-            }
-        }
+        clear_discovery_in_dir(&dir, port, token);
     }
 }
 
@@ -1190,27 +1244,45 @@ mod tests {
     }
 
     #[test]
-    fn write_discovery_sets_private_unix_permissions() {
+    fn write_discovery_sets_private_unix_permissions_and_clears_safely() {
         let dir = std::env::temp_dir().join(format!("anyterm-mcp-perms-{}", Uuid::new_v4()));
-        write_discovery(&dir, 9122, &"a".repeat(64)).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mcp-port"), "9122").unwrap();
+        std::fs::write(dir.join("mcp-token"), "a".repeat(64)).unwrap();
+
+        let token_one = "a".repeat(64);
+        let token_two = "b".repeat(64);
+        write_discovery(&dir, 9122, &token_one).unwrap();
+        assert!(!dir.join("mcp-port").exists());
+        assert!(!dir.join("mcp-token").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-            let token_mode = std::fs::metadata(dir.join("mcp-token"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            let port_mode = std::fs::metadata(dir.join("mcp-port"))
+            let record_mode = std::fs::metadata(dir.join(DISCOVERY_FILE_NAME))
                 .unwrap()
                 .permissions()
                 .mode()
                 & 0o777;
             assert_eq!(dir_mode, 0o700);
-            assert_eq!(token_mode, 0o600);
-            assert_eq!(port_mode, 0o600);
+            assert_eq!(record_mode, 0o600);
         }
+
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                ready.wait();
+                clear_discovery_in_dir(&dir, 9122, &token_one);
+            });
+            ready.wait();
+            write_discovery(&dir, 9122, &token_two).unwrap();
+        });
+        let saved = read_discovery(&dir).unwrap();
+        assert_eq!(saved.port, 9122);
+        assert_eq!(saved.token, token_two);
+
+        clear_discovery_in_dir(&dir, 9122, &token_two);
+        assert!(!dir.join(DISCOVERY_FILE_NAME).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
