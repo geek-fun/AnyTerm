@@ -33,10 +33,22 @@ impl Drop for CloseSignal {
 
 struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     stop: mpsc::Sender<()>,
     recorder: Arc<Recorder>,
     closed: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Session {
+    fn close_pty(&self) {
+        // Close the input pipe before closing ConPTY so conhost does not stay blocked
+        // waiting for an unanswered startup cursor-position report.
+        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(writer);
+        // ConPTY must be closed before the reader gets EOF.
+        let master = self.master.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(master);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -52,19 +64,25 @@ impl Sessions {
     }
 
     pub(crate) fn shutdown(&self) {
-        let sessions: Vec<_> = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        for session in &sessions {
-            let _ = session.stop.send(());
-        }
+        let pending: Vec<_> = {
+            let sessions: Vec<_> = self
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            sessions
+                .into_iter()
+                .map(|session| {
+                    let _ = session.stop.send(());
+                    Arc::clone(&session.closed)
+                })
+                .collect()
+        };
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        for session in sessions {
-            let (done, notify) = &*session.closed;
+        for closed in pending {
+            let (done, notify) = &*closed;
             let mut finished = done.lock().unwrap_or_else(|e| e.into_inner());
             while !*finished {
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -277,7 +295,7 @@ fn open(
     let close_signal = CloseSignal(Arc::clone(&closed));
     let session = Arc::new(Session {
         master: Mutex::new(Some(pair.master)),
-        writer: Mutex::new(writer),
+        writer: Mutex::new(Some(writer)),
         stop,
         recorder: Arc::new(Recorder::default()),
         closed,
@@ -312,10 +330,12 @@ fn open(
             reap(&mut *child, stop_signal);
             exited.store(true, Ordering::Release);
             drop(wake_tx);
-            // ConPTY must be closed before the reader gets EOF.
-            let master = session.master.lock().unwrap().take();
-            drop(master);
-            sessions.0.lock().unwrap().remove(&reaped_id);
+            session.close_pty();
+            sessions
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&reaped_id);
         })
         .await;
         let _ = read.await;
@@ -345,7 +365,9 @@ pub(crate) async fn local_write(
         session
             .writer
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .ok_or(NOT_FOUND)?
             .write_all(&data)
             .map_err(|e| format!("LOCAL_WRITE_FAILED: {e}"))
     })

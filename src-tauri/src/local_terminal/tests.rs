@@ -151,7 +151,7 @@ async fn shutdown_waits_for_sessions_to_exit() {
     let sessions = Sessions::default();
     let session = Arc::new(Session {
         master: Mutex::new(Some(pair.master)),
-        writer: Mutex::new(writer),
+        writer: Mutex::new(Some(writer)),
         stop,
         recorder: Arc::new(Recorder::default()),
         closed,
@@ -180,8 +180,7 @@ async fn shutdown_waits_for_sessions_to_exit() {
             reap(&mut *child, stop_signal);
             exited.store(true, Ordering::Release);
             drop(wake_tx);
-            let master = session.master.lock().unwrap().take();
-            drop(master);
+            session.close_pty();
             sessions.0.lock().unwrap().remove("shutdown-test");
             let _ = read.join();
         }
