@@ -507,8 +507,9 @@ mod tests {
             };
 
             let mut shell = handle.channel_open_session().await.unwrap();
+            // This fixture sends input directly and has no emulator to answer terminal queries.
             shell
-                .request_pty(true, "xterm", 80, 24, 0, 0, &[])
+                .request_pty(true, "dumb", 80, 24, 0, 0, &[])
                 .await
                 .unwrap();
             assert!(matches!(shell.wait().await, Some(ChannelMsg::Success)));
@@ -532,11 +533,11 @@ mod tests {
             assert!(matches!(cancelled, Err(error) if error == CANCELLED));
 
             shell
-                .data(&b"printf 'ANYTERM_%s\\n' 'PTY_READY'\n"[..])
+                .data(&b"printf 'ANYTERM_%s\\n' 'PTY_READY'\r"[..])
                 .await
                 .unwrap();
-            let transcript = timeout(Duration::from_secs(5), async {
-                let mut transcript = Vec::new();
+            let mut transcript = Vec::new();
+            let output = timeout(Duration::from_secs(5), async {
                 while let Some(message) = shell.wait().await {
                     if let ChannelMsg::Data { data } = message {
                         transcript.extend_from_slice(&data);
@@ -548,10 +549,13 @@ mod tests {
                         }
                     }
                 }
-                String::from_utf8_lossy(&transcript).into_owned()
             })
-            .await
-            .unwrap();
+            .await;
+            let transcript = String::from_utf8_lossy(&transcript);
+            assert!(
+                output.is_ok(),
+                "timed out waiting for the PTY: {transcript}"
+            );
             assert!(transcript.contains("ANYTERM_PTY_READY"), "{transcript}");
             assert!(!transcript.contains("/proc/stat"), "{transcript}");
             shell.close().await.unwrap();
