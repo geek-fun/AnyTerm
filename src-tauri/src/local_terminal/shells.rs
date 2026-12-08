@@ -1,0 +1,275 @@
+use portable_pty::CommandBuilder;
+use std::path::PathBuf;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Shell {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    wsl: bool,
+}
+
+struct Profile {
+    shell: Shell,
+    program: PathBuf,
+    args: Vec<String>,
+}
+
+impl Profile {
+    fn new(id: &str, name: &str, program: PathBuf, args: &[&str]) -> Self {
+        Self {
+            shell: Shell {
+                id: id.into(),
+                name: name.into(),
+                wsl: false,
+            },
+            program,
+            args: args.iter().map(|arg| (*arg).into()).collect(),
+        }
+    }
+
+    fn command(self) -> CommandBuilder {
+        let mut command = CommandBuilder::new(&self.program);
+        command.args(&self.args);
+        if let Some(home) = dirs::home_dir() {
+            command.cwd(home);
+        }
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        #[cfg(unix)]
+        command.env("SHELL", &self.program);
+        command
+    }
+}
+
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter(|path| path.is_absolute())
+        .collect()
+}
+
+pub(super) async fn list() -> Result<Vec<Shell>, String> {
+    let profiles = platform::profiles().into_iter();
+    #[cfg(windows)]
+    let profiles = profiles.chain(platform::wsl().await?);
+    Ok(profiles.map(|profile| profile.shell).collect())
+}
+
+pub(super) async fn command(id: &str) -> Result<CommandBuilder, String> {
+    #[cfg(windows)]
+    if id.starts_with("wsl:") {
+        return platform::wsl()
+            .await
+            .and_then(|profiles| select(profiles, id));
+    }
+    select(platform::profiles(), id)
+}
+
+fn select(profiles: Vec<Profile>, id: &str) -> Result<CommandBuilder, String> {
+    profiles
+        .into_iter()
+        .find(|profile| profile.shell.id == id)
+        .map(Profile::command)
+        .ok_or_else(|| "LOCAL_SHELL_NOT_FOUND".into())
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn executable(path: &Path) -> bool {
+        path.is_absolute()
+            && path.metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+    }
+
+    pub(super) fn profiles() -> Vec<Profile> {
+        // portable-pty checks SHELL, then the user's account record and the system fallback.
+        let default = PathBuf::from(CommandBuilder::new_default_prog().get_shell());
+        let mut profiles = vec![Profile::new("default", "", default, &["-l"])];
+        let configured = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+        let mut dirs = path_dirs();
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+        for name in ["zsh", "bash", "fish"] {
+            let paths = dirs.iter().map(|dir| dir.join(name)).chain(
+                configured
+                    .lines()
+                    .map(str::trim)
+                    .map(PathBuf::from)
+                    .filter(|path| path.file_name().is_some_and(|file| file == name)),
+            );
+            if let Some(path) = paths.into_iter().find(|path| executable(path)) {
+                profiles.push(Profile::new(name, name, path, &["-l"]));
+            }
+        }
+        profiles
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::time::Duration;
+    use tokio::process::Command;
+    use winreg::{enums::*, RegKey};
+
+    fn system_program(name: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(std::env::var_os("SystemRoot")?)
+            .join("System32")
+            .join(name);
+        (path.is_absolute() && path.is_file()).then_some(path)
+    }
+
+    fn program_dirs() -> impl Iterator<Item = PathBuf> {
+        ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
+
+    fn git_bash() -> Option<PathBuf> {
+        let installed = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+            .into_iter()
+            .flat_map(|root| {
+                [KEY_WOW64_64KEY, KEY_WOW64_32KEY]
+                    .into_iter()
+                    .filter_map(move |view| {
+                        RegKey::predef(root)
+                            .open_subkey_with_flags(r"SOFTWARE\GitForWindows", KEY_READ | view)
+                            .ok()?
+                            .get_value::<String, _>("InstallPath")
+                            .ok()
+                            .map(PathBuf::from)
+                    })
+            });
+        installed
+            .chain(program_dirs().map(|dir| dir.join("Git")))
+            .chain(
+                std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Programs/Git")),
+            )
+            .chain(path_dirs().into_iter().filter_map(|dir| {
+                dir.join("git.exe")
+                    .is_file()
+                    .then(|| dir.parent().map(PathBuf::from))
+                    .flatten()
+            }))
+            .filter(|path| path.is_absolute())
+            .map(|root| root.join("bin/bash.exe"))
+            .find(|path| path.is_file())
+    }
+
+    pub(super) fn profiles() -> Vec<Profile> {
+        let mut profiles = Vec::new();
+        let cmd = system_program("cmd.exe");
+        let default = std::env::var_os("COMSPEC")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_file())
+            .or_else(|| cmd.clone());
+        if let Some(path) = default {
+            profiles.push(Profile::new("default", "", path, &[]));
+        }
+        let pwsh = path_dirs()
+            .into_iter()
+            .map(|dir| dir.join("pwsh.exe"))
+            .chain(program_dirs().map(|dir| dir.join("PowerShell/7/pwsh.exe")))
+            .find(|path| path.is_file());
+        if let Some(path) = pwsh {
+            profiles.push(Profile::new("pwsh", "PowerShell", path, &[]));
+        }
+        if let Some(path) = system_program("WindowsPowerShell/v1.0/powershell.exe") {
+            profiles.push(Profile::new("powershell", "Windows PowerShell", path, &[]));
+        }
+        if let Some(path) = cmd {
+            profiles.push(Profile::new("cmd", "Command Prompt (CMD)", path, &[]));
+        }
+        if let Some(path) = git_bash() {
+            profiles.push(Profile::new(
+                "git-bash",
+                "Git Bash",
+                path,
+                &["--login", "-i"],
+            ));
+        }
+        profiles
+    }
+
+    pub(super) async fn wsl() -> Result<Vec<Profile>, String> {
+        let Some(path) = system_program("wsl.exe") else {
+            return Ok(Vec::new());
+        };
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new(&path)
+                .args(["--list", "--quiet"])
+                .kill_on_drop(true)
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .output(),
+        )
+        .await
+        .map_err(|_| "LOCAL_SHELL_DISCOVERY_FAILED")?
+        .map_err(|_| "LOCAL_SHELL_DISCOVERY_FAILED")?;
+        // WSL returns a failing status when it or its distributions have not been installed.
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(wsl_names(&output.stdout)
+            .into_iter()
+            .map(|name| {
+                let mut profile = Profile::new(
+                    &format!("wsl:{name}"),
+                    &name,
+                    path.clone(),
+                    &["--distribution", &name, "--cd", "~"],
+                );
+                profile.shell.wsl = true;
+                profile
+            })
+            .collect())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn wsl_names(bytes: &[u8]) -> Vec<String> {
+    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0) {
+        String::from_utf16_lossy(
+            &bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_wsl_names_without_splitting_on_spaces() {
+        let list = "Ubuntu\r\nWork Debian\r\n开发\r\n";
+        let encoded: Vec<_> = list.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let expected = ["Ubuntu", "Work Debian", "开发"];
+        assert_eq!(wsl_names(&encoded), expected);
+        assert_eq!(wsl_names(list.as_bytes()), expected);
+    }
+
+    #[test]
+    fn only_accepts_discovered_profile_ids() {
+        assert!(select(platform::profiles(), "default").is_ok());
+        assert!(select(platform::profiles(), "unknown").is_err());
+    }
+}

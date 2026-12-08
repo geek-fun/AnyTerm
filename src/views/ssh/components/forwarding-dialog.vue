@@ -538,7 +538,7 @@ watch(
   () => inlineConnection,
   connection => {
     if (connection) {
-      const tab = sessions.sessions.find(
+      const tab = sessions.sshSessions.find(
         session => session.connection.id === connection.id && session.status === 'connected',
       );
       open(connection, '', tab?.id);

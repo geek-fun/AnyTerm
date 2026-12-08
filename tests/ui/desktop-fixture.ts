@@ -7,6 +7,8 @@ type Fixture = {
   settle: (_command: string, _failure?: string) => void;
   requestCommand: () => void;
   lockVault: () => void;
+  setLocalShells: (_shells: { id: string; name: string; wsl?: boolean }[]) => void;
+  localExit: (_pane: number) => void;
   terminalOutput: (_text: string, _pane?: number) => void;
   terminalRecordingError: (_pane: number) => void;
 };
@@ -88,6 +90,7 @@ export const installDesktopFixture = ({
   type Rule = { id: string; bindPort: number; autoStart: boolean };
   const forwardingRules = new Map<string, { connectionId: string; rule: Rule }>();
   const runningForwards = new Map<string, string>();
+  let localShells = [{ id: 'zsh', name: 'zsh' }] as { id: string; name: string; wsl?: boolean }[];
   const sshTabs = new Map<string, string>();
   const terminalChannels = new Map<string, { id: number; index: number }>();
   const writeTerminal = (sessionId: string, text: string) => {
@@ -238,6 +241,16 @@ export const installDesktopFixture = ({
       settlers.get(command)?.(failure);
       settlers.delete(command);
     },
+    setLocalShells: shells => {
+      localShells = shells;
+    },
+    localExit: pane => {
+      const sessionId = Array.from(terminalChannels.keys())[pane];
+      const channel = terminalChannels.get(sessionId);
+      if (!channel) return;
+      callbacks.get(channel.id)?.({ index: channel.index++, message: null });
+      terminalChannels.delete(sessionId);
+    },
     terminalOutput: (text, pane = 0) => {
       const sessionId = Array.from(terminalChannels.keys())[pane];
       if (sessionId) writeTerminal(sessionId, text);
@@ -284,6 +297,7 @@ export const installDesktopFixture = ({
           args?: {
             sessionId: string;
             connectionId: string;
+            shellId?: string;
             routeHops?: string[];
             useSystemProxy?: boolean;
           };
@@ -546,12 +560,29 @@ export const installDesktopFixture = ({
             return '/fixture/session.log';
           case 'stop_terminal_recording':
             return;
+          case 'list_local_shells':
+            return localShells;
+          case 'local_open': {
+            if (args.args && args.onEvent) {
+              const { sessionId, shellId } = args.args;
+              if (shellId !== 'default' && !localShells.some(shell => shell.id === shellId))
+                throw 'LOCAL_SHELL_NOT_FOUND';
+              terminalChannels.set(sessionId, { id: args.onEvent.id, index: 0 });
+              writeTerminal(sessionId, '\x1b[?2004hlocal$ ');
+            }
+            return;
+          }
+          case 'local_disconnect':
+            terminalChannels.delete(args.sessionId!);
+            return;
+          case 'local_write':
           case 'ssh_write':
             if (echoTerminalInput && args.sessionId && args.data) {
               const data = args.data.startsWith('\x1b[200~') ? args.data.slice(6, -6) : args.data;
               writeTerminal(args.sessionId, data === '\r' ? '\r\nfixture$ ' : data);
             }
             return;
+          case 'local_resize':
           case 'ssh_resize':
           case 'validate_assistant_suggestion':
           case 'plugin:event|unlisten':

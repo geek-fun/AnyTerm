@@ -469,7 +469,7 @@ const exportConnections = async () => {
 
 const sessionsByHost = computed(() => {
   const sessions = new Map<string | undefined, (typeof sessionStore.sessions)[number]>();
-  for (const session of sessionStore.sessions) {
+  for (const session of sessionStore.sshSessions) {
     const id = session.connection.id;
     if (!sessions.has(id) || session.status === 'connected') sessions.set(id, session);
   }

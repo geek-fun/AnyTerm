@@ -172,7 +172,7 @@ import { Activity } from 'lucide-vue-next';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import { useSessionStore } from '@/store';
-import type { TerminalSession } from '@/store';
+import type { SshSession } from '@/store';
 import { useLang } from '@/lang';
 
 type ResourceSample = {
@@ -200,8 +200,8 @@ const requestedId = computed(() =>
   typeof route.query.session === 'string' ? route.query.session : '',
 );
 const tracked = computed(() => {
-  const hosts = new Map<string, TerminalSession>();
-  for (const session of sessionStore.sessions) {
+  const hosts = new Map<string, SshSession>();
+  for (const session of sessionStore.sshSessions) {
     if (session.status !== 'connected') continue;
     const id = session.connection.id ?? session.id;
     if (!hosts.has(id) || session.id === requestedId.value) hosts.set(id, session);

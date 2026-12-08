@@ -4,18 +4,22 @@
       <h1>{{ $t('navigation.terminal') }}</h1>
       <div class="flex flex-wrap justify-end gap-2">
         <Button
-          v-if="activeSession && !activeFilesId"
+          v-if="activeSshSession && !activeFilesId"
           id="terminal-forwarding"
           type="button"
           variant="outline"
           @click="
-            forwarding?.open(activeSession.connection, 'terminal-forwarding', activeSession.id)
+            forwarding?.open(
+              activeSshSession.connection,
+              'terminal-forwarding',
+              activeSshSession.id,
+            )
           "
         >
           {{ $t('forwarding.title') }}
         </Button>
         <Button
-          v-if="!activeFilesId"
+          v-if="!activeFilesId && activeSession?.kind !== 'local'"
           variant="outline"
           class="gap-1.5"
           :disabled="activeSession?.status !== 'connected'"
@@ -24,7 +28,7 @@
           <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
         </Button>
         <Button
-          v-if="!activeFilesId"
+          v-if="!activeFilesId && activeSession?.kind !== 'local'"
           variant="outline"
           class="gap-1.5"
           :disabled="activeSession?.status !== 'connected' || openingFiles"
@@ -42,14 +46,23 @@
       <Terminal :size="22" aria-hidden="true" />
       <h2>{{ $t('sessions.empty') }}</h2>
       <p>{{ $t('sessions.emptyDescription') }}</p>
-      <Button as-child>
-        <RouterLink id="terminal-browse-hosts" :to="{ name: 'Home' }">
-          {{ $t('sessions.browseHosts') }}
-        </RouterLink>
-      </Button>
+      <div class="flex flex-wrap justify-center gap-2">
+        <Button as-child>
+          <RouterLink id="terminal-browse-hosts" :to="{ name: 'Home' }">
+            {{ $t('sessions.browseHosts') }}
+          </RouterLink>
+        </Button>
+        <Button variant="outline" @click="sessionStore.openLocal(defaultLocalShell)">
+          {{ $t('localTerminal.title') }}
+        </Button>
+      </div>
     </div>
 
-    <div v-else class="terminal-columns" :data-files="!!activeFilesId">
+    <div
+      v-else
+      class="terminal-columns"
+      :data-single-column="!!activeFilesId || activeSession?.kind === 'local'"
+    >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
         <div class="session-bar">
           <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
@@ -104,7 +117,7 @@
               </button>
             </div>
           </div>
-          <DropdownMenu>
+          <DropdownMenu @update:open="open => open && refreshLocalShells()">
             <DropdownMenuTrigger as-child>
               <Button
                 type="button"
@@ -118,9 +131,11 @@
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
-              class="max-h-72 overflow-auto"
+              class="max-h-72 w-56 overflow-auto"
               @close-auto-focus="focusAfterMenu"
             >
+              <LocalShellItems @launch="openLocalFromMenu" />
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 v-for="host in hostStore.connections"
                 :key="host.id"
@@ -142,9 +157,11 @@
           <div class="session-header">
             <strong>
               {{
-                activeSession.username
-                  ? `${activeSession.username}@${activeSession.connection.host}`
-                  : activeSession.connection.host
+                activeSession.kind === 'local'
+                  ? sessionName(activeSession)
+                  : activeSession.username
+                    ? `${activeSession.username}@${activeSession.connection.host}`
+                    : activeSession.connection.host
               }}
             </strong>
             <div class="session-actions">
@@ -153,7 +170,13 @@
                 :data-tone="sessionStatusTone(activeSession.status)"
                 role="status"
               >
-                {{ $t(`sessions.status.${activeSession.status}`) }}
+                {{
+                  $t(
+                    activeSession.kind === 'local'
+                      ? `localTerminal.status.${activeSession.status}`
+                      : `sessions.status.${activeSession.status}`,
+                  )
+                }}
               </span>
               <Button
                 v-if="canReconnect"
@@ -162,7 +185,7 @@
                 variant="outline"
                 @click="reconnect"
               >
-                {{ $t('sessions.reconnect') }}
+                {{ $t(reconnectLabel) }}
               </Button>
             </div>
             <div
@@ -214,7 +237,7 @@
               <span v-if="activeTerminal?.recordingPending" class="sr-only" role="status">
                 {{ $t('common.loading') }}
               </span>
-              <DropdownMenu>
+              <DropdownMenu v-if="activeSshSession">
                 <DropdownMenuTrigger as-child>
                   <Button
                     type="button"
@@ -233,16 +256,16 @@
                   <p class="p-2 max-w-58 text-xs text-muted-foreground">
                     {{ $t('files.terminalHelp') }}
                   </p>
-                  <DropdownMenuItem @select="activeTerminal?.startTransfer('xmodem', 'send')">
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer?.('xmodem', 'send')">
                     {{ $t('files.sendXmodem') }}
                   </DropdownMenuItem>
-                  <DropdownMenuItem @select="activeTerminal?.startTransfer('xmodem', 'receive')">
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer?.('xmodem', 'receive')">
                     {{ $t('files.receiveXmodem') }}
                   </DropdownMenuItem>
-                  <DropdownMenuItem @select="activeTerminal?.startTransfer('ymodem', 'send')">
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer?.('ymodem', 'send')">
                     {{ $t('files.sendYmodem') }}
                   </DropdownMenuItem>
-                  <DropdownMenuItem @select="activeTerminal?.startTransfer('ymodem', 'receive')">
+                  <DropdownMenuItem @select="activeTerminal?.startTransfer?.('ymodem', 'receive')">
                     {{ $t('files.receiveYmodem') }}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -373,7 +396,7 @@
                 </Button>
               </div>
               <div class="pane-viewport">
-                <SshTerminal
+                <TerminalPaneView
                   :ref="element => registerTerminal(pane.session.id, element)"
                   :session="pane.session"
                   :active="
@@ -446,7 +469,11 @@
         />
       </section>
 
-      <aside v-show="!activeFilesId" class="terminal-dock" :aria-label="$t('sessions.tools')">
+      <aside
+        v-show="!activeFilesId && activeSshSession"
+        class="terminal-dock"
+        :aria-label="$t('sessions.tools')"
+      >
         <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
           <button
             v-for="item in tools"
@@ -460,7 +487,7 @@
         </div>
         <template v-if="assistantProvider">
           <TerminalAssistant
-            v-for="session in sessions"
+            v-for="session in sshSessions"
             v-show="activeTool === 'assistant' && session.id === activeId"
             :key="session.id"
             :session="session"
@@ -471,7 +498,7 @@
           />
         </template>
         <div v-if="activeTool === 'activity'" class="terminal-dock-content">
-          <p class="subtle">{{ activeSession?.connection.name }}</p>
+          <p class="subtle">{{ activeSshSession?.connection.name }}</p>
           <h2>{{ $t('agents.activity') }}</h2>
           <p>{{ $t('agents.sessionActivityEmpty') }}</p>
           <Button as-child variant="outline" size="sm">
@@ -537,6 +564,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -546,14 +574,22 @@ import {
   useAppStore,
   type Connection,
   type SplitDirection,
+  type TerminalSession,
   useConnectionStore,
   useSessionStore,
 } from '@/store';
+import LocalShellItems from '@/components/terminal/local-shell-items.vue';
+import {
+  defaultLocalShell,
+  localShellName,
+  refreshLocalShells,
+  type LocalShell,
+} from '@/common/localShells';
 import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
 import FileBrowser from './components/file-browser.vue';
 import TransferPopover from './components/transfer-popover.vue';
-import SshTerminal from './components/ssh-terminal.vue';
+import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
 import { assistantProvider, loadAssistantProvider } from '@/common/assistant';
 import { accountStatus, refreshAccount } from '@/common/account';
@@ -562,8 +598,11 @@ defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
 const hostStore = useConnectionStore();
-const { sessions, tabs, activeId, activeSession, activeTab, activeFilesId } =
+const { sessions, sshSessions, tabs, activeId, activeSession, activeTab, activeFilesId } =
   storeToRefs(sessionStore);
+const activeSshSession = computed(() =>
+  activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
+);
 const route = useRoute();
 const router = useRouter();
 const { t, te } = useLang();
@@ -579,7 +618,7 @@ const selectFiles = async (id: string) => {
   document.getElementById(`files-tab-${id}`)?.focus();
 };
 const openFiles = async () => {
-  const session = activeSession.value;
+  const session = activeSshSession.value;
   if (session?.status !== 'connected' || !session.connection.id || openingFiles.value) return;
   const existing = fileTabs.value.find(tab => tab.sessionId === session.id);
   if (existing) {
@@ -633,7 +672,7 @@ const tools = computed(() =>
 const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
-type TerminalPane = InstanceType<typeof SshTerminal>;
+type TerminalPane = InstanceType<typeof TerminalPaneView>;
 const terminals = shallowReactive(new Map<string, TerminalPane>());
 const registerTerminal = (id: string, element: unknown) => {
   if (element) terminals.set(id, element as TerminalPane);
@@ -655,11 +694,13 @@ const recordingLabel = computed(() =>
     : 'terminalExperience.startRecording',
 );
 const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
+const sessionName = (session?: TerminalSession) =>
+  session?.kind === 'local' ? localShellName(session.shell, t) : session?.connection.name;
 const tabViews = computed(() =>
   tabs.value.map(tab => ({
     id: tab.id,
     focusedId: tab.focusedId,
-    name: byId.value.get(tab.focusedId)?.connection.name,
+    name: sessionName(byId.value.get(tab.focusedId)),
   })),
 );
 const panes = computed(() =>
@@ -729,6 +770,9 @@ let openedWithMenu = false;
 const openTabFromMenu = (host: Connection) => {
   openedWithMenu = sessionStore.open(host, true);
 };
+const openLocalFromMenu = (shell: LocalShell) => {
+  openedWithMenu = sessionStore.openLocal(shell);
+};
 const splitFromMenu = (direction: SplitDirection) => {
   openedWithMenu = true;
   void split(direction);
@@ -796,6 +840,9 @@ onActivated(() => {
 const canReconnect = computed(
   () => activeSession.value?.status === 'disconnected' || activeSession.value?.status === 'error',
 );
+const reconnectLabel = computed(() =>
+  activeSession.value?.kind === 'local' ? 'localTerminal.restart' : 'sessions.reconnect',
+);
 const restoreAfterClose = async (wasActive: boolean) => {
   await nextTick();
   if (activeFilesId.value) document.getElementById(`files-tab-${activeFilesId.value}`)?.focus();
@@ -842,7 +889,7 @@ watchEffect(() => {
       () => library.value?.toggle('history'),
       'history',
     ),
-    ...(session.status === 'connected'
+    ...(session.kind === 'ssh' && session.status === 'connected'
       ? [
           action('monitor', 'monitoring.monitorHost', monitorHost),
           action('files', 'files.open', openFiles),
@@ -851,7 +898,7 @@ watchEffect(() => {
     ...(session.status === 'connected' && !activeTerminal.value?.recordingPending
       ? [action('record', recordingLabel.value, () => activeTerminal.value?.toggleRecording())]
       : []),
-    ...(canReconnect.value ? [action('reconnect', 'sessions.reconnect', reconnect)] : []),
+    ...(canReconnect.value ? [action('reconnect', reconnectLabel.value, reconnect)] : []),
     ...(canSplit('side')
       ? [action('split-side', 'terminalExperience.splitSide', () => split('side'))]
       : []),
@@ -872,9 +919,13 @@ watchEffect(() => {
     ...(hasSplits.value
       ? [action('close-pane', 'terminalExperience.closeActivePane', () => closePane(session.id))]
       : []),
-    action('forwarding', 'forwarding.title', () =>
-      forwarding.value?.open(session.connection, 'terminal-forwarding', session.id),
-    ),
+    ...(session.kind === 'ssh'
+      ? [
+          action('forwarding', 'forwarding.title', () =>
+            forwarding.value?.open(session.connection, 'terminal-forwarding', session.id),
+          ),
+        ]
+      : []),
     action('close-tab', 'terminalExperience.closeActiveTab', () => closeTab(session.tabId)),
   ];
 });
@@ -885,15 +936,18 @@ onDeactivated(() => {
 });
 
 function monitorHost() {
-  if (!activeSession.value || activeFilesId.value) return;
-  return router.push({ name: 'Monitoring', query: { session: activeSession.value.id } });
+  if (!activeSshSession.value || activeFilesId.value) return;
+  return router.push({ name: 'Monitoring', query: { session: activeSshSession.value.id } });
 }
 
 function reconnect() {
   const session = activeSession.value;
   if (!session) return;
-  const saved = hostStore.connections.find(connection => connection.id === session.connection.id);
-  sessionStore.reconnect(session.id, saved ?? session.connection);
+  const saved =
+    session.kind === 'ssh'
+      ? hostStore.connections.find(connection => connection.id === session.connection.id)
+      : undefined;
+  sessionStore.reconnect(session.id, saved);
 }
 </script>
 
@@ -912,7 +966,7 @@ function reconnect() {
   flex: 1;
 }
 
-.terminal-columns[data-files='true'] {
+.terminal-columns[data-single-column='true'] {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }

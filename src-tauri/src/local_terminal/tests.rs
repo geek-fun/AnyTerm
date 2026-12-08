@@ -1,0 +1,167 @@
+use super::*;
+use std::time::Instant;
+
+struct SmokePty {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    output: mpsc::Receiver<Vec<u8>>,
+    stop: mpsc::Sender<()>,
+    exited: Arc<AtomicBool>,
+    buffer: String,
+}
+
+impl SmokePty {
+    fn open(command: CommandBuilder) -> Self {
+        let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+        let (reader, writer) = pty_io(&*pair.master).unwrap();
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let (stop, cancel) = mpsc::channel();
+        let (send, output) = mpsc::channel();
+        let exited = Arc::new(AtomicBool::new(false));
+        std::thread::spawn({
+            let exited = Arc::clone(&exited);
+            move || {
+                reap(&mut *child, cancel);
+                exited.store(true, Ordering::Release);
+            }
+        });
+        std::thread::spawn({
+            let exited = Arc::clone(&exited);
+            move || {
+                read_output(reader, &exited, |data| {
+                    let _ = send.send(data.to_vec());
+                });
+            }
+        });
+        Self {
+            master: pair.master,
+            writer,
+            output,
+            stop,
+            exited,
+            buffer: String::new(),
+        }
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        self.writer.write_all(bytes).unwrap();
+    }
+
+    fn expect(&mut self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.buffer.contains(text) {
+            let bytes = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!("waiting for {text:?}: {error}, got {:?}", self.buffer)
+                });
+            self.buffer.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        let end = self.buffer.find(text).unwrap() + text.len();
+        self.buffer.drain(..end);
+    }
+
+    fn wait_for_exit(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.exited.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "shell did not exit");
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_pty_delivers_resize_interrupt_and_eof() {
+    let shell = if cfg!(target_os = "macos") {
+        "zsh"
+    } else {
+        "bash"
+    };
+    let mut command = shells::command(shell).await.unwrap();
+    // Keep developer and runner profiles from changing prompts and terminal settings.
+    if shell == "zsh" {
+        command.arg("-f");
+    }
+    let mut pty = SmokePty::open(command);
+    pty.master.resize(size(91, 27)).unwrap();
+    pty.send(b"stty size; printf 'PTY_%s\\n' READY; PS1='RETURN_'\"TO_PTY> \"\r");
+    pty.expect("27 91");
+    pty.expect("PTY_READY");
+    pty.expect("RETURN_TO_PTY> ");
+
+    pty.send(b"sh -c 'printf \"CHILD_%s\\n\" READY; exec sleep 30'\r");
+    pty.expect("CHILD_READY");
+    pty.send(b"\x03");
+    pty.expect("RETURN_TO_PTY> ");
+    pty.send(b"\x04");
+    pty.wait_for_exit();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn conpty_runs_cmd_and_powershell() {
+    let mut cmd = SmokePty::open(shells::command("cmd").await.unwrap());
+    cmd.master.resize(size(91, 27)).unwrap();
+    cmd.send(b"echo PTY_CMD_^OK\r");
+    cmd.expect("PTY_CMD_OK");
+    cmd.send(b"exit\r");
+    cmd.wait_for_exit();
+
+    let mut powershell = SmokePty::open(shells::command("powershell").await.unwrap());
+    powershell.master.resize(size(93, 28)).unwrap();
+    powershell.send(b"Write-Output ('PTY_' + 'POWERSHELL_OK')\r");
+    powershell.expect("PTY_POWERSHELL_OK");
+    powershell.send(b"exit\r");
+    powershell.wait_for_exit();
+}
+
+#[tokio::test]
+async fn closing_the_terminal_reaps_the_shell() {
+    let pty = SmokePty::open(shells::command("default").await.unwrap());
+    pty.stop.send(()).unwrap();
+    pty.wait_for_exit();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn discovers_and_opens_a_newly_imported_wsl_distribution() {
+    let Some(rootfs) = std::env::var_os("ANYTERM_WSL_TEST_ROOTFS") else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let name = format!("AnyTerm-CI-{}", uuid::Uuid::new_v4().simple());
+    let id = format!("wsl:{name}");
+    assert!(shells::command(&id).await.is_err());
+
+    let output = tokio::process::Command::new("wsl.exe")
+        .args(["--import", &name])
+        .arg(directory.path())
+        .arg(rootfs)
+        .args(["--version", "2"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "Could not import WSL fixture: {output:?}"
+    );
+    struct Distribution(String);
+    impl Drop for Distribution {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("wsl.exe")
+                .args(["--unregister", &self.0])
+                .output();
+        }
+    }
+    let _distribution = Distribution(name);
+
+    let mut pty = SmokePty::open(shells::command(&id).await.unwrap());
+    pty.master.resize(size(95, 29)).unwrap();
+    pty.send(b"printf 'PTY_%s\\n' WSL_OK\r");
+    pty.expect("PTY_WSL_OK");
+    pty.send(b"exit\r");
+    pty.wait_for_exit();
+}

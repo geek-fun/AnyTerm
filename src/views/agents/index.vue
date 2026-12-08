@@ -173,7 +173,7 @@ import {
   useConnectionStore,
   useSessionStore,
   type Connection,
-  type TerminalSession,
+  type SshSession,
 } from '@/store';
 
 const route = useRoute();
@@ -194,7 +194,7 @@ const hosts = computed(() =>
   hostStore.connections.filter((host): host is Connection & { id: string } => Boolean(host.id)),
 );
 const shareable = computed(() =>
-  sessionStore.sessions.filter(
+  sessionStore.sshSessions.filter(
     tab =>
       tab.status === 'connected' &&
       mcpState.value.access.hosts[tab.connection.id ?? '']?.readOutput,
@@ -268,7 +268,7 @@ const updateGrant = (id: string, field: keyof Grant, event: Event) => {
     hosts: { ...access.hosts, [id]: { ...previous, [field]: checked(event) } },
   });
 };
-const share = (tab: TerminalSession, event: Event) => {
+const share = (tab: SshSession, event: Event) => {
   const shared = checked(event);
   return perform('mcp.saveFailed', async () => {
     applyMcpState(
@@ -294,7 +294,7 @@ const resolve = (request: McpRequest, allowed: boolean) =>
     }
     await hostStore.fetchConnections();
     const host = hosts.value.find(host => host.id === request.connectionId);
-    const existing = sessionStore.sessions.find(
+    const existing = sessionStore.sshSessions.find(
       tab => tab.connection.id === request.connectionId && tab.status === 'connected',
     );
     if (!host || (!existing && sessionStore.sessions.length >= MAX_TERMINAL_SESSIONS))

@@ -28,6 +28,7 @@ mod device_identity;
 mod entitlement;
 mod host_transfer;
 mod hosts;
+mod local_terminal;
 mod mcp_bridge;
 mod mcp_stdio;
 mod monitoring;
@@ -556,6 +557,7 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(storage::Runtime::default())
         .manage(SshSessions::default())
+        .manage(local_terminal::Sessions::default())
         .manage(sftp::Runtime::default())
         .manage(terminal_files::Runtime::default())
         .manage(port_forwarding::RuleChanges::default())
@@ -598,6 +600,11 @@ fn main() {
             port_forwarding::remove_forwarding_rule,
             port_forwarding::set_forwarding_running,
             ssh_connect,
+            local_terminal::list_local_shells,
+            local_terminal::local_open,
+            local_terminal::local_write,
+            local_terminal::local_resize,
+            local_terminal::local_disconnect,
             ssh_test_connection,
             ssh_auth::ssh_auth_answer,
             ssh_auth::ssh_agent_identities,
@@ -664,6 +671,7 @@ fn main() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<local_terminal::Sessions>().shutdown();
                 mcp_bridge::stop(app);
             }
         });

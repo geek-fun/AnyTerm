@@ -41,6 +41,8 @@ const store = useSessionStore();
 const app = useAppStore();
 const container = ref<HTMLElement>();
 const sessionId = props.session.id;
+const local = props.session.kind === 'local';
+const backend = local ? 'local' : 'ssh';
 let disposed = false;
 let opened = false;
 let started = false;
@@ -116,8 +118,9 @@ const search = (query: string, previous: boolean, incremental: boolean) => {
 
 let historyError = false;
 const capture = captureCommands(terminal, command => {
+  if (!app.terminalHistoryEnabled || props.session.kind !== 'ssh') return;
   const connectionId = props.session.connection.id;
-  if (!app.terminalHistoryEnabled || !connectionId) return;
+  if (!connectionId) return;
   void invoke('remember_terminal_command', { connectionId, command }).catch(() => {
     if (disposed || historyError) return;
     historyError = true;
@@ -166,36 +169,62 @@ const enqueue = (command: string, args: Record<string, string | number | boolean
 };
 const transferProtocol = ref('');
 const transferNotice = ref('');
-const transfers = terminalTransfers(sessionId, {
-  write: data => enqueue('ssh_write', { data: encode(data), binary: true }),
-  display: data => {
-    if (!disposed) terminal.write(data, capture.check);
-  },
-  maskOutput: active => enqueue('ssh_transfer_mode', { active }),
-  status: (protocol, result) => {
-    transferProtocol.value = result === undefined ? protocol : '';
-    if (result === undefined) {
-      transferNotice.value = '';
-      capture.clear();
-    } else {
-      transferNotice.value =
-        result === true
-          ? t('files.terminalComplete', { protocol })
-          : result instanceof Error && result.message === cancelled
-            ? t('files.terminalCancelled')
-            : sftpError(result instanceof Error ? result.message : result, key =>
-                te(key) ? t(key) : key,
-              );
-    }
-  },
-});
-const channel = new Channel<string>();
-channel.onmessage = output => transfers.output(decode(output));
+const transfers = local
+  ? undefined
+  : terminalTransfers(sessionId, {
+      write: data => enqueue('ssh_write', { data: encode(data), binary: true }),
+      display: data => {
+        if (!disposed) terminal.write(data, capture.check);
+      },
+      maskOutput: active => enqueue('ssh_transfer_mode', { active }),
+      status: (protocol, result) => {
+        transferProtocol.value = result === undefined ? protocol : '';
+        if (result === undefined) {
+          transferNotice.value = '';
+          capture.clear();
+        } else {
+          transferNotice.value =
+            result === true
+              ? t('files.terminalComplete', { protocol })
+              : result instanceof Error && result.message === cancelled
+                ? t('files.terminalCancelled')
+                : sftpError(result instanceof Error ? result.message : result, key =>
+                    te(key) ? t(key) : key,
+                  );
+        }
+      },
+    });
+const handleClose = () => {
+  if (disposed || disconnected) return;
+  disconnected = true;
+  transfers?.stop();
+  store.update(sessionId, 'disconnected');
+  recordingPath.value = '';
+  capture.clear();
+  terminal.writeln(
+    `\r\n\x1b[90m${t(local ? 'localTerminal.closed' : 'ssh.connectionClosed')}\x1b[0m`,
+  );
+  if (!local)
+    void Promise.resolve(connectRequest)
+      .catch(() => {})
+      .then(disconnect);
+};
+const channel = new Channel<string | null>();
+channel.onmessage = output => {
+  if (disposed) return;
+  if (output === null) {
+    handleClose();
+  } else if (local) {
+    terminal.write(decode(output), capture.check);
+  } else {
+    transfers?.output(decode(output));
+  }
+};
 
 const send = (data: string, recordInput = true) => {
-  if (props.session.status !== 'connected' || transfers.busy()) return;
+  if (props.session.status !== 'connected' || transfers?.busy()) return;
   if (app.terminalHistoryEnabled && broadcastableInput(data)) capture.input(data, recordInput);
-  void enqueue('ssh_write', { data }).catch(() => {});
+  void enqueue(`${backend}_write`, { data }).catch(() => {});
 };
 
 let targetedPaste = false;
@@ -210,7 +239,7 @@ const pasteIntoPane = (command: string) => {
 };
 
 terminal.onData(data => {
-  if (transfers.busy()) {
+  if (transfers?.busy()) {
     if (data === '\x03') transfers.stop();
     return;
   }
@@ -230,11 +259,11 @@ const receiveBroadcast = (data: string) => {
   }
 };
 terminal.onBinary(data => {
-  if (!transfers.busy())
-    void enqueue('ssh_write', { data: btoa(data), binary: true }).catch(() => {});
+  if (!transfers?.busy())
+    void enqueue(`${backend}_write`, { data: btoa(data), binary: true }).catch(() => {});
 });
 terminal.onResize(({ cols, rows }) => {
-  void enqueue('ssh_resize', { cols, rows }).catch(() => {});
+  void enqueue(`${backend}_resize`, { cols, rows }).catch(() => {});
 });
 
 const fit = (focus = false) => {
@@ -271,13 +300,13 @@ watch(
   },
 );
 
-const disconnect = () => invoke('ssh_disconnect', { sessionId }).catch(() => {});
+const disconnect = () => invoke(`${backend}_disconnect`, { sessionId }).catch(() => {});
 const releaseChannel = () => {
   (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
 };
 
 const insertSuggestion = async (command: string) => {
-  const connectionId = props.session.connection.id;
+  const connectionId = props.session.kind === 'ssh' ? props.session.connection.id : undefined;
   if (!connectionId || !props.focused || props.session.status !== 'connected')
     throw new Error('SSH_SESSION_NOT_FOUND');
   if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
@@ -315,13 +344,13 @@ defineExpose({
   recordingError,
   transferProtocol,
   transferNotice,
-  startTransfer: transfers.start,
-  stopTransfer: () => transfers.stop(),
+  startTransfer: transfers?.start,
+  stopTransfer: () => transfers?.stop(),
 });
 
 onUnmounted(() => {
   disposed = true;
-  transfers.dispose();
+  transfers?.dispose();
   authentication?.cancel();
   cursorMotion.removeEventListener('change', updateCursorMotion);
   observer?.disconnect();
@@ -356,27 +385,18 @@ onMounted(async () => {
   observer.observe(container.value);
   themeObserver = new MutationObserver(updateTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-  terminal.writeln(`\x1b[90m${t('ssh.connecting')}\x1b[0m`);
+  terminal.writeln(`\x1b[90m${t(local ? 'localTerminal.starting' : 'ssh.connecting')}\x1b[0m`);
 
   try {
-    if (!isTauri()) throw new Error(t('sessions.desktopRequired'));
-    const connectionId = props.session.connection.id;
-    if (!connectionId) throw new Error('SSH_HOST_NOT_FOUND');
-    unlisten = await listen<string>('ssh-closed', event => {
-      if (event.payload !== sessionId || disposed) return;
-      disconnected = true;
-      transfers.stop();
-      store.update(sessionId, 'disconnected');
-      recordingPath.value = '';
-      capture.clear();
-      terminal.writeln(`\r\n\x1b[90m${t('ssh.connectionClosed')}\x1b[0m`);
-      void Promise.resolve(connectRequest)
-        .catch(() => {})
-        .then(disconnect);
-    });
-    if (disposed) {
-      unlisten();
-      return;
+    if (!isTauri()) throw new Error('DESKTOP_REQUIRED');
+    if (!local) {
+      unlisten = await listen<string>('ssh-closed', event => {
+        if (event.payload === sessionId) handleClose();
+      });
+      if (disposed) {
+        unlisten();
+        return;
+      }
     }
 
     unlistenRecording = await listen<string>('terminal-recording-error', event => {
@@ -388,18 +408,29 @@ onMounted(async () => {
       unlistenRecording();
       return;
     }
+    const dimensions = { sessionId, cols: terminal.cols, rows: terminal.rows };
+    let connect: Promise<string | undefined>;
+    if (props.session.kind === 'local') {
+      connect = invoke<undefined>('local_open', {
+        args: { ...dimensions, shellId: props.session.shell.id },
+        onEvent: channel,
+      });
+    } else {
+      const connectionId = props.session.connection.id;
+      if (!connectionId) throw new Error('SSH_HOST_NOT_FOUND');
+      authentication = createSshAuthentication();
+      const onRoute = new Channel<boolean>();
+      onRoute.onmessage = skipped => {
+        if (!disposed) store.setRouteSkipped(sessionId, skipped);
+      };
+      connect = invoke<string>('ssh_connect', {
+        args: { ...dimensions, connectionId },
+        onEvent: channel,
+        onAuth: authentication.onAuth,
+        onRoute,
+      });
+    }
     started = true;
-    authentication = createSshAuthentication();
-    const onRoute = new Channel<boolean>();
-    onRoute.onmessage = skipped => {
-      if (!disposed) store.setRouteSkipped(sessionId, skipped);
-    };
-    const connect = invoke<string>('ssh_connect', {
-      args: { connectionId, sessionId, cols: terminal.cols, rows: terminal.rows },
-      onEvent: channel,
-      onAuth: authentication.onAuth,
-      onRoute,
-    });
     connectRequest = connect;
     const username = await connect;
     if (disposed) return;
@@ -408,10 +439,18 @@ onMounted(async () => {
       return;
     }
     store.update(sessionId, 'connected', { username });
-    void enqueue('ssh_resize', { cols: terminal.cols, rows: terminal.rows }).catch(() => {});
+    void enqueue(`${backend}_resize`, { cols: terminal.cols, rows: terminal.rows }).catch(() => {});
   } catch (error) {
     if (disposed) return;
-    const detail = sshErrorText(error, (key, values) => t(key, values ?? {}));
+    const detail = !isTauri()
+      ? t(local ? 'localTerminal.desktopRequired' : 'sessions.desktopRequired')
+      : local
+        ? t(
+            String(error) === 'LOCAL_SHELL_NOT_FOUND'
+              ? 'localTerminal.shellMissing'
+              : 'localTerminal.openFailed',
+          )
+        : sshErrorText(error, (key, values) => t(key, values ?? {}));
     store.update(sessionId, 'error', { error: detail });
     terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
   } finally {

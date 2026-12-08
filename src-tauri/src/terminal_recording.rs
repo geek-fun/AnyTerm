@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, State};
+use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 const ERROR: &str = "TERMINAL_RECORDING_FAILED";
@@ -145,13 +145,19 @@ impl Recorder {
     }
 }
 
+async fn recorder(app: &AppHandle, id: &str) -> Option<std::sync::Arc<Recorder>> {
+    app.state::<crate::SshSessions>()
+        .recorder(id)
+        .await
+        .or_else(|| app.state::<crate::local_terminal::Sessions>().recorder(id))
+}
+
 #[tauri::command]
 pub(crate) async fn start_terminal_recording(
     app: AppHandle,
-    sessions: State<'_, crate::SshSessions>,
     session_id: String,
 ) -> Result<Option<String>, &'static str> {
-    let recorder = sessions.recorder(&session_id).await.ok_or(SESSION_CLOSED)?;
+    let recorder = recorder(&app, &session_id).await.ok_or(SESSION_CLOSED)?;
     let dialog_app = app.clone();
     let path = tauri::async_runtime::spawn_blocking(move || {
         let name = format!(
@@ -180,10 +186,10 @@ pub(crate) async fn start_terminal_recording(
 
 #[tauri::command]
 pub(crate) async fn stop_terminal_recording(
-    sessions: State<'_, crate::SshSessions>,
+    app: AppHandle,
     session_id: String,
 ) -> Result<(), &'static str> {
-    let Some(recorder) = sessions.recorder(&session_id).await else {
+    let Some(recorder) = recorder(&app, &session_id).await else {
         return Ok(());
     };
     recorder.stop(false).await
