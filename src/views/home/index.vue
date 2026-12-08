@@ -236,6 +236,15 @@
                           >
                             {{ $t('forwarding.title') }}
                           </DropdownMenuItem>
+                          <DropdownMenuItem v-if="row.host.id" @select="toggleHostWatch(row.host)">
+                            {{
+                              $t(
+                                monitoring.watched.includes(row.host.id)
+                                  ? 'monitoring.unwatchHost'
+                                  : 'monitoring.watchHost',
+                              )
+                            }}
+                          </DropdownMenuItem>
                           <DropdownMenuItem
                             class="text-destructive-text"
                             @select="
@@ -411,6 +420,7 @@ import {
   useSessionStore,
 } from '@/store';
 import type { Connection, Secret } from '@/store';
+import { useMonitoringStore } from '@/store/monitoringStore';
 import ForwardingDialog from '@/views/ssh/components/forwarding-dialog.vue';
 import HostDialog from '@/views/ssh/components/ssh-dialog.vue';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
@@ -421,6 +431,8 @@ import HostImportDialog from './host-import-dialog.vue';
 
 const app = useAppStore();
 const hostStore = useConnectionStore();
+const monitoring = useMonitoringStore();
+const toggleHostWatch = (host: Connection) => host.id && monitoring.toggleWatch(host.id);
 const keyStore = useSecretStore();
 const sessionStore = useSessionStore();
 const { connections } = storeToRefs(hostStore);

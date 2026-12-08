@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { loadConnectionDataSource } from '../dataSource';
 import type { HostArchive } from '@/common/hostTransfer';
 import { ulid } from 'ulidx';
+import { useMonitoringStore } from './monitoringStore';
 
 export const sshAuthMethods = [
   'password',
@@ -54,6 +55,7 @@ export const useConnectionStore = defineStore('connectionStore', {
     async removeConnection(connection: Connection) {
       if (!connection.id) return;
       await dataSource.removeConnection(connection);
+      useMonitoringStore().unwatch(connection.id);
       this.connections = this.connections.filter(item => item.id !== connection.id);
     },
   },
