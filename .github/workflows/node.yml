@@ -69,7 +69,8 @@ jobs:
           }
           "ANYTERM_WSL_TEST_ROOTFS=$rootfs" >> $env:GITHUB_ENV
       - name: Test native local terminals
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked local_terminal::
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --locked local_terminal::
       - name: Test native host imports on Windows
         if: matrix.os == 'windows-latest'
         run: |
