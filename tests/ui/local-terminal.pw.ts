@@ -17,6 +17,7 @@ test('refreshes shell discovery and launches a newly installed WSL distribution'
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
   const launcher = page.getByRole('button', { name: 'Local terminal', exact: true });
+  await expect(launcher).not.toHaveAttribute('title');
   await launcher.focus();
   await launcher.press('Enter');
   await expect(page.getByRole('menuitem', { name: 'zsh', exact: true })).toBeVisible();
@@ -135,6 +136,24 @@ test('opens local tabs from the palette, shares terminal controls, and restarts 
   expect(await argsFor(page, 'ssh_connect')).toHaveLength(0);
 });
 
+test('keeps command palette selection steady when shell discovery finishes', async ({ page }) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Command palette' })).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.defer('list_local_shells'));
+  await page.keyboard.press(shortcut('P'));
+  const query = page.getByRole('combobox');
+  await query.press('ArrowDown');
+  await query.press('ArrowDown');
+  const selected = page.locator('[role="option"][aria-selected="true"]');
+  const initialLabel = await selected.innerText();
+  await page.evaluate(() => window.anytermFixture.settle('list_local_shells'));
+  await expect(page.getByRole('option', { name: 'Open zsh' })).toBeVisible();
+  await expect(selected).toHaveText(initialLabel);
+  await query.fill('open zsh');
+  await expect(selected).toHaveText('Open zsh');
+});
+
 test('keeps the local shell menu usable in a compact dark window with reduced motion', async ({
   page,
 }) => {
@@ -144,6 +163,7 @@ test('keeps the local shell menu usable in a compact dark window with reduced mo
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
   const launcher = page.getByRole('button', { name: '本地终端', exact: true });
+  await expect(launcher).toHaveAttribute('title', '本地终端');
   await expect(page.locator('html')).toHaveClass(/dark/);
   await launcher.focus();
   await launcher.press('Enter');

@@ -9,22 +9,34 @@ use std::{
     io::{Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{async_runtime::spawn_blocking, ipc::Channel, AppHandle, State};
 
 use crate::terminal_recording::Recorder;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const NOT_FOUND: &str = "LOCAL_SESSION_NOT_FOUND";
+
+struct CloseSignal(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for CloseSignal {
+    fn drop(&mut self) {
+        let (done, notify) = &*self.0;
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        notify.notify_all();
+    }
+}
 
 struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
     stop: mpsc::Sender<()>,
     recorder: Arc<Recorder>,
+    closed: Arc<(Mutex<bool>, Condvar)>,
 }
 
 #[derive(Clone, Default)]
@@ -40,9 +52,33 @@ impl Sessions {
     }
 
     pub(crate) fn shutdown(&self) {
-        let sessions: Vec<_> = self.0.lock().unwrap().values().cloned().collect();
-        for session in sessions {
+        let sessions: Vec<_> = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for session in &sessions {
             let _ = session.stop.send(());
+        }
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        for session in sessions {
+            let (done, notify) = &*session.closed;
+            let mut finished = done.lock().unwrap_or_else(|e| e.into_inner());
+            while !*finished {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return;
+                }
+                let (guard, timeout) = notify
+                    .wait_timeout(finished, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+                finished = guard;
+                if timeout.timed_out() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -88,30 +124,54 @@ fn pty_io(master: &dyn MasterPty) -> Result<(Box<dyn Read + Send>, Box<dyn Write
     Ok((reader, writer))
 }
 
+#[cfg(windows)]
+struct WakeWriter;
+
 #[cfg(unix)]
-fn read_output(mut reader: std::fs::File, exited: &AtomicBool, mut output: impl FnMut(&[u8])) {
-    use std::{os::fd::AsRawFd, time::Instant};
+fn wake_pair() -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    io::pipe()
+}
+
+#[cfg(windows)]
+fn wake_pair() -> Result<((), WakeWriter), String> {
+    Ok(((), WakeWriter))
+}
+
+#[cfg(unix)]
+fn read_output(
+    mut reader: std::fs::File,
+    wake: io::PipeReader,
+    exited: &AtomicBool,
+    mut output: impl FnMut(&[u8]),
+) {
+    use std::os::fd::AsRawFd;
 
     let mut buffer = [0; 8192];
-    let mut fd = libc::pollfd {
-        fd: reader.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
+    let mut fds = [
+        libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
     let mut drain_until = None;
     loop {
         // A background process can keep the slave open after the shell has exited.
-        let timeout = if exited.load(Ordering::Acquire) {
+        let (count, timeout) = if exited.load(Ordering::Acquire) {
             let deadline = drain_until.get_or_insert_with(|| Instant::now() + POLL_INTERVAL);
             if Instant::now() >= *deadline {
                 break;
             }
-            0
+            (1, 0)
         } else {
-            POLL_INTERVAL.as_millis() as i32
+            (2, -1)
         };
-        match unsafe { libc::poll(&mut fd, 1, timeout) } {
-            0 if timeout != 0 => continue,
+        match unsafe { libc::poll(fds.as_mut_ptr(), count, timeout) } {
             result
                 if result < 0
                     && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted =>
@@ -120,6 +180,12 @@ fn read_output(mut reader: std::fs::File, exited: &AtomicBool, mut output: impl 
             }
             result if result <= 0 => break,
             _ => {}
+        }
+        if fds[0].revents == 0 {
+            if !exited.load(Ordering::Acquire) {
+                break;
+            }
+            continue;
         }
         match reader.read(&mut buffer) {
             Ok(count) if count > 0 => output(&buffer[..count]),
@@ -130,7 +196,12 @@ fn read_output(mut reader: std::fs::File, exited: &AtomicBool, mut output: impl 
 }
 
 #[cfg(windows)]
-fn read_output(mut reader: Box<dyn Read + Send>, _: &AtomicBool, mut output: impl FnMut(&[u8])) {
+fn read_output(
+    mut reader: Box<dyn Read + Send>,
+    _wake: (),
+    _: &AtomicBool,
+    mut output: impl FnMut(&[u8]),
+) {
     let mut buffer = [0; 8192];
     while let Ok(count) = reader.read(&mut buffer) {
         if count == 0 {
@@ -190,6 +261,7 @@ fn open(
         .map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
     let (reader, writer) =
         pty_io(&*pair.master).map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
+    let (wake_rx, wake_tx) = wake_pair().map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
     let mut registry = sessions.0.lock().unwrap();
     if registry.contains_key(&id) {
         return Err("LOCAL_SESSION_ALREADY_CONNECTED".into());
@@ -201,11 +273,14 @@ fn open(
     drop(pair.slave);
 
     let (stop, stop_signal) = mpsc::channel();
+    let closed = Arc::new((Mutex::new(false), Condvar::new()));
+    let close_signal = CloseSignal(Arc::clone(&closed));
     let session = Arc::new(Session {
         master: Mutex::new(Some(pair.master)),
         writer: Mutex::new(writer),
         stop,
         recorder: Arc::new(Recorder::default()),
+        closed,
     });
     registry.insert(id.clone(), Arc::clone(&session));
     drop(registry);
@@ -220,7 +295,7 @@ fn open(
         let stop = session.stop.clone();
         move || {
             let mut channel_open = true;
-            read_output(reader, &exited, |data| {
+            read_output(reader, wake_rx, &exited, |data| {
                 recorder.output(&app, &id, data);
                 if channel_open && channel.send(Some(STANDARD.encode(data))).is_err() {
                     channel_open = false;
@@ -230,11 +305,13 @@ fn open(
         }
     });
     tauri::async_runtime::spawn(async move {
+        let close_signal = close_signal;
         let recorder = Arc::clone(&session.recorder);
         let reaped_id = id.clone();
         let _ = spawn_blocking(move || {
             reap(&mut *child, stop_signal);
             exited.store(true, Ordering::Release);
+            drop(wake_tx);
             // ConPTY must be closed before the reader gets EOF.
             let master = session.master.lock().unwrap().take();
             drop(master);
@@ -243,6 +320,7 @@ fn open(
         .await;
         let _ = read.await;
         recorder.close(&app, &id).await;
+        drop(close_signal);
         let _ = channel.send(None);
     });
     Ok(())

@@ -58,7 +58,7 @@
             type="button"
             class="sidebar-action ui-pressable"
             :aria-label="$t('localTerminal.title')"
-            :title="$t('localTerminal.title')"
+            :title="app.sidebarCollapsed || compact ? $t('localTerminal.title') : undefined"
             :disabled="sessions.sessions.length >= MAX_TERMINAL_SESSIONS"
           >
             <SquareTerminal :size="16" aria-hidden="true" />
@@ -123,6 +123,7 @@ import {
   SquareTerminal,
   Terminal,
 } from 'lucide-vue-next';
+import { useMediaQuery } from '@vueuse/core';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { mcpState } from '@/common/mcp';
 import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
@@ -146,6 +147,7 @@ const launch = (event: Event) => {
   emit('localShell', shell);
 };
 const app = useAppStore();
+const compact = useMediaQuery('(max-width: 790px)');
 const pendingRequests = computed(() => mcpState.value.requests.length);
 const toggleLabel = computed(() =>
   app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar',

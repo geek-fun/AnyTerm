@@ -16,14 +16,24 @@ export const localShells = readonly(shells);
 export const localShellsPending = readonly(pending);
 export const localShellsFailed = readonly(failed);
 
+const sameShells = (left: readonly LocalShell[], right: readonly LocalShell[]) =>
+  left.length === right.length &&
+  left.every(
+    (shell, index) =>
+      shell.id === right[index].id &&
+      shell.name === right[index].name &&
+      Boolean(shell.wsl) === Boolean(right[index].wsl),
+  );
+
 export const refreshLocalShells = async () => {
   if (pending.value) return;
   pending.value = true;
   failed.value = false;
   try {
-    shells.value = (await invoke<LocalShell[]>('list_local_shells')).filter(
+    const next = (await invoke<LocalShell[]>('list_local_shells')).filter(
       shell => shell.id !== defaultLocalShell.id,
     );
+    if (!sameShells(shells.value, next)) shells.value = next;
   } catch {
     failed.value = true;
   } finally {

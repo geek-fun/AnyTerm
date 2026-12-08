@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Instant;
 
 struct SmokePty {
     master: Box<dyn MasterPty + Send>,
@@ -14,6 +13,7 @@ impl SmokePty {
     fn open(command: CommandBuilder) -> Self {
         let pair = native_pty_system().openpty(size(80, 24)).unwrap();
         let (reader, writer) = pty_io(&*pair.master).unwrap();
+        let (wake_rx, wake_tx) = wake_pair().unwrap();
         let mut child = pair.slave.spawn_command(command).unwrap();
         drop(pair.slave);
         let (stop, cancel) = mpsc::channel();
@@ -24,12 +24,13 @@ impl SmokePty {
             move || {
                 reap(&mut *child, cancel);
                 exited.store(true, Ordering::Release);
+                drop(wake_tx);
             }
         });
         std::thread::spawn({
             let exited = Arc::clone(&exited);
             move || {
-                read_output(reader, &exited, |data| {
+                read_output(reader, wake_rx, &exited, |data| {
                     let _ = send.send(data.to_vec());
                 });
             }
@@ -131,6 +132,100 @@ async fn closing_the_terminal_reaps_the_shell() {
     let pty = SmokePty::open(shells::command("default").await.unwrap());
     pty.stop.send(()).unwrap();
     pty.wait_for_exit();
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_sessions_to_exit() {
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    let (reader, writer) = pty_io(&*pair.master).unwrap();
+    let (wake_rx, wake_tx) = wake_pair().unwrap();
+    let mut child = pair
+        .slave
+        .spawn_command(shells::command("default").await.unwrap())
+        .unwrap();
+    drop(pair.slave);
+
+    let (stop, stop_signal) = mpsc::channel();
+    let closed = Arc::new((Mutex::new(false), Condvar::new()));
+    let close_signal = CloseSignal(Arc::clone(&closed));
+    let sessions = Sessions::default();
+    let session = Arc::new(Session {
+        master: Mutex::new(Some(pair.master)),
+        writer: Mutex::new(writer),
+        stop,
+        recorder: Arc::new(Recorder::default()),
+        closed,
+    });
+    sessions
+        .0
+        .lock()
+        .unwrap()
+        .insert("shutdown-test".into(), Arc::clone(&session));
+
+    let exited = Arc::new(AtomicBool::new(false));
+    let reader_done = Arc::new(AtomicBool::new(false));
+    let read = std::thread::spawn({
+        let exited = Arc::clone(&exited);
+        let reader_done = Arc::clone(&reader_done);
+        move || {
+            read_output(reader, wake_rx, &exited, |_| {});
+            reader_done.store(true, Ordering::Release);
+        }
+    });
+    std::thread::spawn({
+        let sessions = sessions.clone();
+        let exited = Arc::clone(&exited);
+        move || {
+            let _close_signal = close_signal;
+            reap(&mut *child, stop_signal);
+            exited.store(true, Ordering::Release);
+            drop(wake_tx);
+            let master = session.master.lock().unwrap().take();
+            drop(master);
+            sessions.0.lock().unwrap().remove("shutdown-test");
+            let _ = read.join();
+        }
+    });
+
+    sessions.shutdown();
+    assert!(exited.load(Ordering::Acquire));
+    assert!(reader_done.load(Ordering::Acquire));
+    assert!(sessions.0.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_reader_exits_promptly_when_background_child_keeps_slave_open() {
+    let mut command = shells::command("bash")
+        .await
+        .or(shells::command("zsh").await)
+        .unwrap();
+    command.args(["-c", "sleep 5 &"]);
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    let (reader, _writer) = pty_io(&*pair.master).unwrap();
+    let (wake_rx, wake_tx) = wake_pair().unwrap();
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+
+    let (_stop, stop_signal) = mpsc::channel();
+    let exited = Arc::new(AtomicBool::new(false));
+    let reader_thread = std::thread::spawn({
+        let exited = Arc::clone(&exited);
+        move || {
+            read_output(reader, wake_rx, &exited, |_| {});
+        }
+    });
+
+    let started = Instant::now();
+    reap(&mut *child, stop_signal);
+    exited.store(true, Ordering::Release);
+    drop(wake_tx);
+    reader_thread.join().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "reader waited on background child: {:?}",
+        started.elapsed()
+    );
 }
 
 #[cfg(windows)]

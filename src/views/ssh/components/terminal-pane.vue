@@ -215,7 +215,7 @@ const showOutput = (output: string | null) => {
   if (output === null) {
     handleClose();
   } else if (local) {
-    terminal.write(decode(output), capture.check);
+    terminal.write(decode(output));
   } else {
     transfers?.output(decode(output));
   }
@@ -232,7 +232,8 @@ channel.onmessage = output => {
 
 const send = (data: string, recordInput = true) => {
   if (props.session.status !== 'connected' || transfers?.busy()) return;
-  if (app.terminalHistoryEnabled && broadcastableInput(data)) capture.input(data, recordInput);
+  if (!local && app.terminalHistoryEnabled && broadcastableInput(data))
+    capture.input(data, recordInput);
   void enqueue(`${backend}_write`, { data }).catch(() => {});
 };
 

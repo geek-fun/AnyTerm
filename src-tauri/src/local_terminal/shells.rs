@@ -10,13 +10,33 @@ pub(crate) struct Shell {
     wsl: bool,
 }
 
+enum Launch {
+    #[cfg(unix)]
+    Default,
+    Program {
+        program: PathBuf,
+        args: Vec<String>,
+    },
+}
+
 struct Profile {
     shell: Shell,
-    program: PathBuf,
-    args: Vec<String>,
+    launch: Launch,
 }
 
 impl Profile {
+    #[cfg(unix)]
+    fn default_shell() -> Self {
+        Self {
+            shell: Shell {
+                id: "default".into(),
+                name: String::new(),
+                wsl: false,
+            },
+            launch: Launch::Default,
+        }
+    }
+
     fn new(id: &str, name: &str, program: PathBuf, args: &[&str]) -> Self {
         Self {
             shell: Shell {
@@ -24,21 +44,37 @@ impl Profile {
                 name: name.into(),
                 wsl: false,
             },
-            program,
-            args: args.iter().map(|arg| (*arg).into()).collect(),
+            launch: Launch::Program {
+                program,
+                args: args.iter().map(|arg| (*arg).into()).collect(),
+            },
         }
     }
 
     fn command(self) -> CommandBuilder {
-        let mut command = CommandBuilder::new(&self.program);
-        command.args(&self.args);
+        let mut command = match self.launch {
+            #[cfg(unix)]
+            Launch::Default => {
+                // portable-pty runs the user's shell with argv[0] = "-<name>" so shells that do
+                // not accept "-l" still start as login shells.
+                let mut command = CommandBuilder::new_default_prog();
+                let shell = command.get_shell();
+                command.env("SHELL", shell);
+                command
+            }
+            Launch::Program { program, args } => {
+                let mut command = CommandBuilder::new(&program);
+                command.args(&args);
+                #[cfg(unix)]
+                command.env("SHELL", &program);
+                command
+            }
+        };
         if let Some(home) = dirs::home_dir() {
             command.cwd(home);
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        #[cfg(unix)]
-        command.env("SHELL", &self.program);
         command
     }
 }
@@ -51,11 +87,32 @@ fn path_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(any(windows, test))]
+fn merge_shells(
+    native: Vec<Profile>,
+    wsl: Result<Vec<Profile>, String>,
+) -> Result<Vec<Shell>, String> {
+    let wsl = match wsl {
+        Ok(profiles) => profiles,
+        Err(error) if native.is_empty() => return Err(error),
+        Err(error) => {
+            log::warn!("Skipping WSL shell discovery: {error}");
+            Vec::new()
+        }
+    };
+    Ok(native
+        .into_iter()
+        .chain(wsl)
+        .map(|profile| profile.shell)
+        .collect())
+}
+
 pub(super) async fn list() -> Result<Vec<Shell>, String> {
-    let profiles = platform::profiles().into_iter();
+    let native = platform::profiles();
     #[cfg(windows)]
-    let profiles = profiles.chain(platform::wsl().await?);
-    Ok(profiles.map(|profile| profile.shell).collect())
+    return merge_shells(native, platform::wsl().await);
+    #[cfg(not(windows))]
+    Ok(native.into_iter().map(|profile| profile.shell).collect())
 }
 
 pub(super) async fn command(id: &str) -> Result<CommandBuilder, String> {
@@ -79,20 +136,20 @@ fn select(profiles: Vec<Profile>, id: &str) -> Result<CommandBuilder, String> {
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    fn executable(path: &Path) -> bool {
-        path.is_absolute()
-            && path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
+    pub(super) fn executable(path: &Path) -> bool {
+        if !path.is_absolute() || !path.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return false;
+        }
+        CString::new(path.as_os_str().as_bytes())
+            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 })
     }
 
     pub(super) fn profiles() -> Vec<Profile> {
-        // portable-pty checks SHELL, then the user's account record and the system fallback.
-        let default = PathBuf::from(CommandBuilder::new_default_prog().get_shell());
-        let mut profiles = vec![Profile::new("default", "", default, &["-l"])];
+        let mut profiles = vec![Profile::default_shell()];
         let configured = std::fs::read_to_string("/etc/shells").unwrap_or_default();
         let mut dirs = path_dirs();
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
@@ -271,5 +328,43 @@ mod tests {
     fn only_accepts_discovered_profile_ids() {
         assert!(select(platform::profiles(), "default").is_ok());
         assert!(select(platform::profiles(), "unknown").is_err());
+    }
+
+    #[test]
+    fn keeps_native_shells_when_wsl_discovery_fails() {
+        let native = vec![Profile::new(
+            "pwsh",
+            "PowerShell",
+            PathBuf::from("/pwsh"),
+            &[],
+        )];
+        let shells = merge_shells(native, Err("LOCAL_SHELL_DISCOVERY_FAILED".into())).unwrap();
+        assert_eq!(shells.len(), 1);
+        assert_eq!(shells[0].id, "pwsh");
+        assert!(merge_shells(Vec::new(), Err("LOCAL_SHELL_DISCOVERY_FAILED".into())).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_default_shell_uses_portable_pty_default_prog() {
+        let command = select(platform::profiles(), "default").unwrap();
+        assert!(command.is_default_prog());
+        assert!(command.get_env("SHELL").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_executable_checks_current_user_access() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shell");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!platform::executable(&file));
+        assert!(!platform::executable(dir.path()));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(platform::executable(&file));
     }
 }
