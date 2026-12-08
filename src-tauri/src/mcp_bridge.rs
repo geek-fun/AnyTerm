@@ -1229,6 +1229,7 @@ mod tests {
             SshSession {
                 connection_id: "approved-host".into(),
                 host_identity,
+                proxy_enabled: false,
                 output: terminal_context::Output::default(),
                 recorder: Default::default(),
                 handle: Arc::new(handle),

@@ -84,6 +84,7 @@ impl CloseSignal {
 struct SshSession {
     connection_id: String,
     host_identity: hosts::HostIdentity,
+    proxy_enabled: bool,
     output: terminal_context::Output,
     recorder: Arc<terminal_recording::Recorder>,
     handle: Arc<Handle<ForwardingHandler>>,
@@ -239,6 +240,7 @@ struct ConnectedHost {
     identity: hosts::HostIdentity,
     username: String,
     chain: Arc<SshChain>,
+    proxy_enabled: bool,
 }
 
 async fn connect_host(
@@ -271,6 +273,7 @@ async fn connect_host(
     };
     let plan = plan_route(jump_route, allowed);
     let mut route = plan.active;
+    let proxy_enabled = route.proxy.is_some();
     route
         .hops
         .push(to_endpoint(hops.last().expect("target endpoint")));
@@ -291,6 +294,7 @@ async fn connect_host(
         identity,
         username,
         chain: Arc::new(chain),
+        proxy_enabled,
     })
 }
 
@@ -359,6 +363,7 @@ async fn ssh_connect(
         identity: host_identity,
         username,
         chain,
+        proxy_enabled,
     } = connect_host(app.clone(), hops, allowed, Some(close.clone()), on_auth).await?;
     let handle = chain.session();
     let target = host_identity.label();
@@ -409,6 +414,7 @@ async fn ssh_connect(
             SshSession {
                 connection_id: connection_id.clone(),
                 host_identity,
+                proxy_enabled,
                 output: output.clone(),
                 recorder: recorder.clone(),
                 handle: handle.clone(),
@@ -556,6 +562,7 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(storage::Runtime::default())
         .manage(SshSessions::default())
+        .manage(monitoring::Runtime::default())
         .manage(sftp::Runtime::default())
         .manage(terminal_files::Runtime::default())
         .manage(port_forwarding::RuleChanges::default())
@@ -602,6 +609,8 @@ fn main() {
             ssh_auth::ssh_auth_answer,
             ssh_auth::ssh_agent_identities,
             ssh_auth::ssh_pick_key_file,
+            monitoring::ssh_monitor_start,
+            monitoring::ssh_monitor_stop,
             monitoring::ssh_sample_resources,
             ssh_write,
             ssh_resize,

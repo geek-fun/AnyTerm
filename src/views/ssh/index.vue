@@ -15,11 +15,15 @@
           {{ $t('forwarding.title') }}
         </Button>
         <Button
-          v-if="!activeFilesId"
+          v-if="activeSession && !activeFilesId"
+          id="terminal-monitor-toggle"
+          type="button"
           variant="outline"
           class="gap-1.5"
-          :disabled="activeSession?.status !== 'connected'"
-          @click="monitorHost"
+          :aria-expanded="monitorVisible"
+          :aria-controls="monitorVisible ? 'terminal-monitor' : undefined"
+          :disabled="!monitorVisible && activeSession.status !== 'connected'"
+          @click="toggleMonitor"
         >
           <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
         </Button>
@@ -331,111 +335,119 @@
           {{ activeSession.error }}
         </p>
 
-        <div v-show="!activeFilesId" ref="terminalBody" class="terminal-body">
-          <div class="terminal-grid" :style="gridMinimum">
-            <section
-              v-for="pane in panes"
-              v-show="pane.session.tabId === activeTab?.id"
-              :key="pane.session.id"
-              class="terminal-pane"
-              :data-focused="pane.session.id === activeId"
-              :data-split="pane.split"
-              :aria-label="
-                pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
-              "
-              :style="pane.style"
-            >
-              <div v-if="pane.split" class="pane-header">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  :aria-pressed="pane.session.id === activeId"
-                  @click="selectPane(pane.session.id)"
-                >
-                  {{ $t('terminalExperience.pane', { number: pane.number }) }}
-                </Button>
-                <span
-                  v-if="terminalFor(pane.session.id)?.recordingPath"
-                  class="recording-dot"
-                  role="img"
-                  :title="$t('terminalExperience.recording')"
-                  :aria-label="$t('terminalExperience.recording')"
-                ></span>
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
-                  @click="closePane(pane.session.id)"
-                >
-                  <X :size="14" aria-hidden="true" />
-                </Button>
-              </div>
-              <div class="pane-viewport">
-                <SshTerminal
-                  :ref="element => registerTerminal(pane.session.id, element)"
-                  :session="pane.session"
-                  :active="
-                    !activeFilesId &&
-                    route.name === 'Terminal' &&
-                    pane.session.tabId === activeTab?.id
-                  "
-                  :focused="
-                    !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
-                  "
-                  @focus="sessionStore.activate(pane.session.id)"
-                  @broadcast="data => broadcast(pane.session.id, data)"
-                />
-                <div
-                  v-if="searchOpen && pane.session.id === activeId"
-                  id="terminal-search-bar"
-                  class="terminal-search"
-                  role="search"
-                  :aria-label="$t('terminalExperience.find')"
-                  @keydown.esc.prevent.stop="closeSearch()"
-                >
-                  <Input
-                    id="terminal-search-query"
-                    v-model="searchQuery"
-                    :aria-label="$t('terminalExperience.find')"
-                    :placeholder="$t('terminalExperience.findPlaceholder')"
-                    @keydown.enter.prevent="navigateSearch($event.shiftKey)"
-                  />
-                  <span class="search-match" role="status">{{ matchLabel }}</span>
+        <div v-show="!activeFilesId" class="terminal-workspace" :data-monitor="monitorVisible">
+          <div ref="terminalBody" class="terminal-body">
+            <div class="terminal-grid" :style="gridMinimum">
+              <section
+                v-for="pane in panes"
+                v-show="pane.session.tabId === activeTab?.id"
+                :key="pane.session.id"
+                class="terminal-pane"
+                :data-focused="pane.session.id === activeId"
+                :data-split="pane.split"
+                :aria-label="
+                  pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
+                "
+                :style="pane.style"
+              >
+                <div v-if="pane.split" class="pane-header">
                   <Button
                     type="button"
-                    size="icon-sm"
+                    size="sm"
                     variant="ghost"
-                    :disabled="!searchQuery"
-                    :aria-label="$t('terminalExperience.previousMatch')"
-                    @click="navigateSearch(true)"
+                    :aria-pressed="pane.session.id === activeId"
+                    @click="selectPane(pane.session.id)"
                   >
-                    <ChevronUp :size="16" aria-hidden="true" />
+                    {{ $t('terminalExperience.pane', { number: pane.number }) }}
                   </Button>
+                  <span
+                    v-if="terminalFor(pane.session.id)?.recordingPath"
+                    class="recording-dot"
+                    role="img"
+                    :title="$t('terminalExperience.recording')"
+                    :aria-label="$t('terminalExperience.recording')"
+                  ></span>
                   <Button
                     type="button"
                     size="icon-sm"
                     variant="ghost"
-                    :disabled="!searchQuery"
-                    :aria-label="$t('terminalExperience.nextMatch')"
-                    @click="navigateSearch(false)"
+                    :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
+                    @click="closePane(pane.session.id)"
                   >
-                    <ChevronDown :size="16" aria-hidden="true" />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    :aria-label="$t('common.close')"
-                    @click="closeSearch()"
-                  >
-                    <X :size="16" aria-hidden="true" />
+                    <X :size="14" aria-hidden="true" />
                   </Button>
                 </div>
-              </div>
-            </section>
+                <div class="pane-viewport">
+                  <SshTerminal
+                    :ref="element => registerTerminal(pane.session.id, element)"
+                    :session="pane.session"
+                    :active="
+                      !activeFilesId &&
+                      route.name === 'Terminal' &&
+                      pane.session.tabId === activeTab?.id
+                    "
+                    :focused="
+                      !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
+                    "
+                    @focus="sessionStore.activate(pane.session.id)"
+                    @broadcast="data => broadcast(pane.session.id, data)"
+                  />
+                  <div
+                    v-if="searchOpen && pane.session.id === activeId"
+                    id="terminal-search-bar"
+                    class="terminal-search"
+                    role="search"
+                    :aria-label="$t('terminalExperience.find')"
+                    @keydown.esc.prevent.stop="closeSearch()"
+                  >
+                    <Input
+                      id="terminal-search-query"
+                      v-model="searchQuery"
+                      :aria-label="$t('terminalExperience.find')"
+                      :placeholder="$t('terminalExperience.findPlaceholder')"
+                      @keydown.enter.prevent="navigateSearch($event.shiftKey)"
+                    />
+                    <span class="search-match" role="status">{{ matchLabel }}</span>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      :disabled="!searchQuery"
+                      :aria-label="$t('terminalExperience.previousMatch')"
+                      @click="navigateSearch(true)"
+                    >
+                      <ChevronUp :size="16" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      :disabled="!searchQuery"
+                      :aria-label="$t('terminalExperience.nextMatch')"
+                      @click="navigateSearch(false)"
+                    >
+                      <ChevronDown :size="16" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      :aria-label="$t('common.close')"
+                      @click="closeSearch()"
+                    >
+                      <X :size="16" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              </section>
+            </div>
           </div>
+          <TerminalMonitor
+            v-if="monitorVisible && activeSession?.connection.id"
+            :connection-id="activeSession.connection.id"
+            :connected="activeSession.status === 'connected'"
+            @close="closeMonitor"
+          />
         </div>
         <FileBrowser
           v-for="tab in fileTabs"
@@ -549,6 +561,8 @@ import {
   useConnectionStore,
   useSessionStore,
 } from '@/store';
+import { useMonitoringStore } from '@/store/monitoringStore';
+import TerminalMonitor from '@/views/monitoring/terminal-monitor.vue';
 import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
 import FileBrowser from './components/file-browser.vue';
@@ -568,6 +582,42 @@ const route = useRoute();
 const router = useRouter();
 const { t, te } = useLang();
 const app = useAppStore();
+const monitoring = useMonitoringStore();
+const monitorOpen = ref(false);
+const monitorVisible = computed(
+  () => monitorOpen.value && !!activeSession.value?.connection.id && !activeFilesId.value,
+);
+const monitorTargets = computed(() => {
+  const session = activeSession.value;
+  return monitorVisible.value &&
+    route.name === 'Terminal' &&
+    monitoring.windowVisible &&
+    session?.status === 'connected' &&
+    session.connection.id
+    ? [
+        {
+          connectionId: session.connection.id,
+          sessionId: session.id,
+          interval: monitoring.terminalInterval,
+        },
+      ]
+    : [];
+});
+watch(monitorTargets, targets => monitoring.setTargets('terminal', targets), {
+  immediate: true,
+  flush: 'sync',
+});
+onScopeDispose(() => monitoring.setTargets('terminal', []));
+const closeMonitor = async () => {
+  monitorOpen.value = false;
+  await nextTick();
+  document.getElementById('terminal-monitor-toggle')?.focus();
+};
+const toggleMonitor = () => {
+  if (monitorOpen.value) return closeMonitor();
+  monitorOpen.value = true;
+};
+
 const fileTabs = ref<FileTab[]>([]);
 const openingFiles = ref(false);
 const filesError = ref('');
@@ -844,7 +894,11 @@ watchEffect(() => {
     ),
     ...(session.status === 'connected'
       ? [
-          action('monitor', 'monitoring.monitorHost', monitorHost),
+          action(
+            'monitor',
+            monitorOpen.value ? 'monitoring.hideMonitor' : 'monitoring.monitorHost',
+            toggleMonitor,
+          ),
           action('files', 'files.open', openFiles),
         ]
       : []),
@@ -883,11 +937,6 @@ onDeactivated(() => {
   closeSearch(false);
   library.value?.close(true, false);
 });
-
-function monitorHost() {
-  if (!activeSession.value || activeFilesId.value) return;
-  return router.push({ name: 'Monitoring', query: { session: activeSession.value.id } });
-}
 
 function reconnect() {
   const session = activeSession.value;
@@ -1010,6 +1059,39 @@ function reconnect() {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.terminal-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0px);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.terminal-workspace[data-monitor='true'] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(154px, 35%, 245px));
+}
+
+@media (max-width: 960px) {
+  .terminal-workspace,
+  .terminal-workspace[data-monitor='true'] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 0px);
+  }
+
+  .terminal-workspace[data-monitor='true'] {
+    grid-template-rows: minmax(0, 1fr) minmax(0, min(42%, 180px));
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .terminal-workspace {
+    transition:
+      grid-template-columns 160ms ease,
+      grid-template-rows 160ms ease;
+  }
 }
 
 .terminal-body {
