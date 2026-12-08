@@ -2,9 +2,11 @@ mod shells;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+#[cfg(unix)]
+use std::io;
 use std::{
     collections::HashMap,
-    io::{self, Read, Write},
+    io::{Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,

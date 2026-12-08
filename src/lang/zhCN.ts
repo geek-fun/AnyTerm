@@ -259,7 +259,6 @@ export const zhCN = {
     refresh: '刷新 Shell 列表',
     refreshing: '正在刷新 Shell 列表…',
     discoveryFailed: '无法查找本地 Shell。请重试。',
-    starting: '正在启动本地 Shell…',
     desktopRequired: '请打开 AnyTerm 桌面应用以启动本地 Shell。',
     closed: '本地 Shell 已退出。',
     shellMissing: '此 Shell 已不可用。请打开 Shell 菜单并选择其他 Shell。',

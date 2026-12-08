@@ -37,6 +37,7 @@ export const installDesktopFixture = ({
   routeAllowed = true,
   largeHostLibrary = false,
   echoTerminalInput = false,
+  localCursorReport = false,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -343,7 +344,7 @@ export const installDesktopFixture = ({
         argumentsList.push([command, args]);
         const pending = deferred.get(command);
         deferred.delete(command);
-        if (pending) await pending;
+        if (pending && command !== 'local_open') await pending;
 
         switch (command) {
           case 'list_hosts':
@@ -568,8 +569,10 @@ export const installDesktopFixture = ({
               if (shellId !== 'default' && !localShells.some(shell => shell.id === shellId))
                 throw 'LOCAL_SHELL_NOT_FOUND';
               terminalChannels.set(sessionId, { id: args.onEvent.id, index: 0 });
+              if (localCursorReport) writeTerminal(sessionId, '\x1b[6n');
               writeTerminal(sessionId, '\x1b[?2004hlocal$ ');
             }
+            await pending;
             return;
           }
           case 'local_disconnect':

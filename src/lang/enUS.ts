@@ -263,7 +263,6 @@ export const enUS = {
     refresh: 'Refresh shells',
     refreshing: 'Refreshing shells…',
     discoveryFailed: 'Could not discover local shells. Try refreshing.',
-    starting: 'Starting local shell…',
     desktopRequired: 'Open AnyTerm on your desktop to start a local shell.',
     closed: 'Local shell exited.',
     shellMissing: 'This shell is no longer available. Open the shell menu to choose another.',

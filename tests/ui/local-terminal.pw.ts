@@ -66,6 +66,23 @@ test('refreshes shell discovery and launches a newly installed WSL distribution'
   ]);
 });
 
+test('answers a PTY cursor query that arrives while the local shell is starting', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { localCursorReport: true });
+  await page.goto('/');
+  await page.evaluate(() => window.anytermFixture.defer('local_open'));
+  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Default shell', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Starting');
+  expect(await argsFor(page, 'local_write')).toHaveLength(0);
+  await page.evaluate(() => window.anytermFixture.settle('local_open'));
+  await expect(page.getByRole('status')).toHaveText('Running');
+  await expect
+    .poll(() => argsFor(page, 'local_write'))
+    .toEqual([{ sessionId: expect.any(String), data: '\x1b[1;1R' }]);
+});
+
 test('opens local tabs from the palette, shares terminal controls, and restarts an exited pane', async ({
   page,
 }) => {

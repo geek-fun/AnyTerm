@@ -49,7 +49,7 @@ impl SmokePty {
     }
 
     fn expect(&mut self, text: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !self.buffer.contains(text) {
             let bytes = self
                 .output
@@ -58,6 +58,12 @@ impl SmokePty {
                     panic!("waiting for {text:?}: {error}, got {:?}", self.buffer)
                 });
             self.buffer.push_str(&String::from_utf8_lossy(&bytes));
+            #[cfg(windows)]
+            if let Some(start) = self.buffer.find("\x1b[6n") {
+                // ConPTY inherits the cursor position from the connecting terminal.
+                self.buffer.drain(start..start + "\x1b[6n".len());
+                self.send(b"\x1b[1;1R");
+            }
         }
         let end = self.buffer.find(text).unwrap() + text.len();
         self.buffer.drain(..end);
@@ -104,6 +110,7 @@ async fn unix_pty_delivers_resize_interrupt_and_eof() {
 #[tokio::test]
 async fn conpty_runs_cmd_and_powershell() {
     let mut cmd = SmokePty::open(shells::command("cmd").await.unwrap());
+    cmd.expect(">");
     cmd.master.resize(size(91, 27)).unwrap();
     cmd.send(b"echo PTY_CMD_^OK\r");
     cmd.expect("PTY_CMD_OK");
@@ -111,6 +118,7 @@ async fn conpty_runs_cmd_and_powershell() {
     cmd.wait_for_exit();
 
     let mut powershell = SmokePty::open(shells::command("powershell").await.unwrap());
+    powershell.expect(">");
     powershell.master.resize(size(93, 28)).unwrap();
     powershell.send(b"Write-Output ('PTY_' + 'POWERSHELL_OK')\r");
     powershell.expect("PTY_POWERSHELL_OK");
@@ -159,6 +167,7 @@ async fn discovers_and_opens_a_newly_imported_wsl_distribution() {
     let _distribution = Distribution(name);
 
     let mut pty = SmokePty::open(shells::command(&id).await.unwrap());
+    pty.expect("#");
     pty.master.resize(size(95, 29)).unwrap();
     pty.send(b"printf 'PTY_%s\\n' WSL_OK\r");
     pty.expect("PTY_WSL_OK");

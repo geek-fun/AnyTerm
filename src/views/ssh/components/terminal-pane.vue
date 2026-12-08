@@ -209,8 +209,8 @@ const handleClose = () => {
       .catch(() => {})
       .then(disconnect);
 };
-const channel = new Channel<string | null>();
-channel.onmessage = output => {
+const startupOutput: (string | null)[] = [];
+const showOutput = (output: string | null) => {
   if (disposed) return;
   if (output === null) {
     handleClose();
@@ -219,6 +219,15 @@ channel.onmessage = output => {
   } else {
     transfers?.output(decode(output));
   }
+};
+
+const channel = new Channel<string | null>();
+channel.onmessage = output => {
+  if (disposed) return;
+  // ConPTY can ask for the cursor position before the open result reaches xterm.
+  // Render its output once terminal input and automatic replies can go back to the PTY.
+  if (local && props.session.status === 'connecting') startupOutput.push(output);
+  else showOutput(output);
 };
 
 const send = (data: string, recordInput = true) => {
@@ -385,7 +394,7 @@ onMounted(async () => {
   observer.observe(container.value);
   themeObserver = new MutationObserver(updateTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-  terminal.writeln(`\x1b[90m${t(local ? 'localTerminal.starting' : 'ssh.connecting')}\x1b[0m`);
+  if (!local) terminal.writeln(`\x1b[90m${t('ssh.connecting')}\x1b[0m`);
 
   try {
     if (!isTauri()) throw new Error('DESKTOP_REQUIRED');
@@ -439,9 +448,12 @@ onMounted(async () => {
       return;
     }
     store.update(sessionId, 'connected', { username });
+    startupOutput.forEach(showOutput);
+    startupOutput.length = 0;
     void enqueue(`${backend}_resize`, { cols: terminal.cols, rows: terminal.rows }).catch(() => {});
   } catch (error) {
     if (disposed) return;
+    startupOutput.length = 0;
     const detail = !isTauri()
       ? t(local ? 'localTerminal.desktopRequired' : 'sessions.desktopRequired')
       : local
