@@ -15,7 +15,7 @@ const MAX_SAMPLE_BYTES: usize = 16 * 1024;
 const CANCELLED: &str = "MONITOR_CANCELLED";
 
 // Each command is fixed. The exec channel is independent of the interactive shell.
-const SAMPLE_COMMAND: &str = r#"
+const SAMPLE_SCRIPT: &str = r#"
 export LC_ALL=C
 test -r /proc/stat && test -r /proc/meminfo && test -r /proc/uptime && test -r /proc/net/dev || exit 3
 cpu_ticks() {
@@ -139,10 +139,14 @@ fn parse_sample(
 }
 
 async fn collect(channel: &mut Channel<client::Msg>) -> Result<Vec<u8>, String> {
+    // Use a POSIX interpreter even when the account's login shell is fish or csh.
+    let channel_error = |_| "MONITOR_CHANNEL".to_string();
+    channel.exec(true, "sh -s").await.map_err(channel_error)?;
     channel
-        .exec(true, SAMPLE_COMMAND)
+        .data(SAMPLE_SCRIPT.as_bytes())
         .await
-        .map_err(|_| "MONITOR_CHANNEL".to_string())?;
+        .map_err(channel_error)?;
+    channel.eof().await.map_err(channel_error)?;
     let mut output = Vec::new();
     let mut exit_status = None;
     while let Some(message) = channel.wait().await {
