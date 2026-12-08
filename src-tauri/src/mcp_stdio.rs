@@ -1,3 +1,4 @@
+use data_studio_agent::mcp_bridge_auth::{is_valid_token_format, read_discovery_file};
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
@@ -17,32 +18,10 @@ struct Stdio {
     tools: Vec<Tool>,
 }
 
-fn is_valid_token(token: &str) -> bool {
-    token.len() == 64
-        && token
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 fn read_bridge_address(path: &std::path::Path) -> Result<(u16, String), &'static str> {
     let unavailable = "Open AnyTerm and enable local MCP clients under Agents → Client access.";
-    match std::fs::read_to_string(path.join("mcp-discovery.json")) {
-        Ok(raw) => {
-            let record: Value = serde_json::from_str(&raw).map_err(|_| unavailable)?;
-            let port = record
-                .get("port")
-                .and_then(Value::as_u64)
-                .and_then(|value| u16::try_from(value).ok())
-                .filter(|&port| port > 0)
-                .ok_or(unavailable)?;
-            let token = record
-                .get("token")
-                .and_then(Value::as_str)
-                .filter(|token| is_valid_token(token))
-                .map(str::to_owned)
-                .ok_or(unavailable)?;
-            Ok((port, token))
-        }
+    match read_discovery_file(path) {
+        Ok(record) => Ok((record.port, record.token)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let port = std::fs::read_to_string(path.join("mcp-port"))
                 .ok()
@@ -52,7 +31,7 @@ fn read_bridge_address(path: &std::path::Path) -> Result<(u16, String), &'static
             let token = std::fs::read_to_string(path.join("mcp-token"))
                 .ok()
                 .map(|raw| raw.trim().to_owned())
-                .filter(|token| is_valid_token(token))
+                .filter(|token| is_valid_token_format(token))
                 .ok_or(unavailable)?;
             Ok((port, token))
         }
