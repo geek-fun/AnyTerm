@@ -101,6 +101,8 @@ test('keeps the disabled sidebar launcher inert at the session limit', async ({ 
   await expect(launcher).toHaveCSS('background-color', background);
   await page.mouse.up();
   await expect(page.getByRole('menu')).toBeHidden();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+T' : 'Control+Shift+T');
+  await expect(page.getByText('Close a session before opening another.')).toBeVisible();
   await expect.poll(() => argsFor(page, 'local_open')).toHaveLength(10);
 });
 

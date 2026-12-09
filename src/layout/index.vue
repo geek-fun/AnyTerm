@@ -22,12 +22,17 @@
       </main>
     </div>
     <CommandPalette ref="palette" :actions="actions" />
+    <ShortcutsDialog
+      v-model:open="shortcutsOpen"
+      @restore-focus="restoreShortcutFocus"
+      @edit="editShortcuts"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { useMediaQuery } from '@vueuse/core';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Button } from '@/components/ui/button';
 import type { VaultStatus } from '@/common/vault';
@@ -37,8 +42,10 @@ import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
 import CommandPalette from '@/components/terminal/command-palette.vue';
+import ShortcutsDialog from '@/components/terminal/shortcuts-dialog.vue';
 import {
   beforeTerminalPaletteOpen,
+  openTerminalShortcuts,
   terminalPaletteActions,
   type PaletteAction,
 } from '@/components/terminal/paletteActions';
@@ -49,7 +56,14 @@ import {
   refreshLocalShells,
   type LocalShell,
 } from '@/common/localShells';
-import { matchesTerminalShortcut } from '@/common/terminalPreferences';
+import {
+  ignoreShortcutEvent,
+  assignedShortcut,
+  defaultTerminalShortcuts,
+  isMac,
+  readTerminalShortcut,
+  sameShortcut,
+} from '@/common/terminalShortcuts';
 
 const app = useAppStore();
 const route = useRoute();
@@ -69,6 +83,33 @@ const togglePalette = () => {
   }
   palette.value?.toggle();
 };
+
+const shortcutsOpen = ref(false);
+let shortcutsOpener: HTMLElement | null = null;
+let editOnClose = false;
+const showShortcuts = () => {
+  shortcutsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  shortcutsOpen.value = true;
+};
+const editShortcuts = () => {
+  editOnClose = true;
+};
+const restoreShortcutFocus = async (event: Event) => {
+  event.preventDefault();
+  const opener = shortcutsOpener;
+  shortcutsOpener = null;
+  if (editOnClose) {
+    editOnClose = false;
+    await router.push({
+      name: 'Settings',
+      query: { section: 'terminal' },
+      hash: '#terminal-shortcuts',
+    });
+    await nextTick();
+    document.getElementById('terminal-shortcuts')?.focus();
+  } else opener?.focus();
+};
+provide(openTerminalShortcuts, showShortcuts);
 
 const openHost = (host: (typeof hostStore.connections)[number]) => {
   if (sessions.open(host)) void router.push({ name: 'Terminal' });
@@ -99,6 +140,7 @@ const actions = computed<PaletteAction[]>(() => [
     label: t('terminalExperience.settings'),
     run: () => router.push({ name: 'Settings', query: { section: 'terminal' } }),
   },
+  { id: 'keyboard-shortcuts', label: t('terminalExperience.shortcuts'), run: showShortcuts },
   ...terminalActions.value,
   {
     id: 'new-local-terminal',
@@ -119,25 +161,53 @@ const actions = computed<PaletteAction[]>(() => [
 ]);
 
 const onShortcut = (event: KeyboardEvent) => {
+  if (event.defaultPrevented || ignoreShortcutEvent(event)) return;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (target?.closest('[data-shortcut-input]')) return;
   if (
-    event.isComposing ||
-    event.defaultPrevented ||
-    (event.target instanceof HTMLElement && event.target.hasAttribute('data-shortcut-input'))
+    document.querySelector('[role="menu"][data-state="open"], [role="listbox"][data-state="open"]')
   )
     return;
+
+  const key = readTerminalShortcut(event);
+  if (!key || (!key.ctrl && !key.meta)) return;
+  const insidePalette = palette.value?.open;
   if (
-    !palette.value?.open &&
+    !insidePalette &&
     document.querySelector(
       '[role="dialog"][data-state="open"]:not([data-non-modal]), [role="alertdialog"][data-state="open"]',
     )
   )
     return;
-  const palettePressed = matchesTerminalShortcut(event, app.terminalShortcuts.palette);
+
+  const inTerminal = Boolean(target?.closest('[data-terminal-input]'));
+  const id = assignedShortcut(app.shortcutBindings, key);
+  if (!id) {
+    if (
+      inTerminal &&
+      (sameShortcut(key, defaultTerminalShortcuts['copy-terminal']) ||
+        sameShortcut(key, defaultTerminalShortcuts['paste-terminal']))
+    )
+      event.preventDefault();
+    return;
+  }
+  const palettePressed = id === 'palette';
+  const inEditor =
+    !inTerminal &&
+    Boolean(target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'));
+  const inCommandLibrary = target?.closest('[data-non-modal]');
   const action =
-    !palette.value?.open &&
-    terminalActions.value.find(
-      item => item.shortcut && matchesTerminalShortcut(event, app.terminalShortcuts[item.shortcut]),
-    );
+    !insidePalette &&
+    actions.value.find(item => {
+      if (item.id !== id) return false;
+      if (item.id === 'copy-terminal' || item.id === 'paste-terminal') return inTerminal;
+      if (inCommandLibrary)
+        return item.id === 'history' || item.id === 'snippets' || item.id === 'find';
+      return (
+        !inEditor ||
+        (id === 'new-local-terminal' && sameShortcut(key, defaultTerminalShortcuts[id]))
+      );
+    });
   if (!palettePressed && !action) return;
   event.preventDefault();
   event.stopPropagation();
@@ -146,7 +216,24 @@ const onShortcut = (event: KeyboardEvent) => {
   else if (action) action.run();
 };
 
-onMounted(() => window.addEventListener('keydown', onShortcut, true));
+let webviewClipboard = false;
+const syncClipboardAccelerators = () => {
+  const enabled = Boolean(
+    document.activeElement?.closest('[data-terminal-input], [data-shortcut-recorder]'),
+  );
+  if (enabled === webviewClipboard) return;
+  webviewClipboard = enabled;
+  void invoke('use_webview_clipboard_shortcuts', { enabled }).catch(() => {});
+};
+const syncAfterFocus = () => queueMicrotask(syncClipboardAccelerators);
+
+onMounted(() => {
+  window.addEventListener('keydown', onShortcut, true);
+  if (isMac && isTauri()) {
+    document.addEventListener('focusin', syncAfterFocus);
+    document.addEventListener('focusout', syncAfterFocus);
+  }
+});
 const vault = useVaultStore();
 const viewingVault = computed(() => route.name === 'Settings' && route.query.section === 'vault');
 let unlistenVault: UnlistenFn | undefined;
@@ -197,6 +284,8 @@ onBeforeUnmount(() => {
   unlistenVault?.();
   routeFade?.cancel();
   window.removeEventListener('keydown', onShortcut, true);
+  document.removeEventListener('focusin', syncAfterFocus);
+  document.removeEventListener('focusout', syncAfterFocus);
 });
 </script>
 

@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia';
+import { DEFAULT_SCROLLBACK, MAX_SCROLLBACK, type SchemeMode } from '@/common/terminalPreferences';
 import {
-  DEFAULT_SCROLLBACK,
-  MAX_SCROLLBACK,
   defaultTerminalShortcuts,
-  type SchemeMode,
+  restoreTerminalShortcuts,
+  type Shortcut,
+  type TerminalShortcut,
   type TerminalShortcuts,
-} from '@/common/terminalPreferences';
+} from '@/common/terminalShortcuts';
 export const useAppStore = defineStore('app', {
   state() {
     return {
@@ -13,7 +14,7 @@ export const useAppStore = defineStore('app', {
       terminalScrollback: DEFAULT_SCROLLBACK,
       terminalHistoryEnabled: true,
       terminalSchemes: { light: 'default', dark: 'default' } as Record<SchemeMode, string>,
-      terminalShortcuts: structuredClone(defaultTerminalShortcuts) as TerminalShortcuts,
+      terminalShortcuts: {} as Partial<TerminalShortcuts>,
       keychainsCollapsed: false,
       updateChecksEnabled: false,
       updateDiagnosticsEnabled: false,
@@ -22,7 +23,16 @@ export const useAppStore = defineStore('app', {
       languageName: 'zhCN', // zhCN || enUS
     };
   },
+  getters: {
+    shortcutBindings: state => restoreTerminalShortcuts(state.terminalShortcuts),
+  },
   actions: {
+    setTerminalShortcut(id: TerminalShortcut, key: Shortcut | null) {
+      this.terminalShortcuts = { ...this.shortcutBindings, [id]: key };
+    },
+    resetTerminalShortcuts() {
+      this.terminalShortcuts = { ...defaultTerminalShortcuts };
+    },
     setTerminalScrollback(lines: number) {
       if (Number.isInteger(lines) && lines >= 0 && lines <= MAX_SCROLLBACK) {
         this.terminalScrollback = lines;
@@ -64,5 +74,8 @@ export const useAppStore = defineStore('app', {
       'updateDiagnosticsEnabled',
     ],
     storage: localStorage,
+    afterHydrate: ({ store }) => {
+      store.$state.terminalShortcuts = restoreTerminalShortcuts(store.$state.terminalShortcuts);
+    },
   },
 });

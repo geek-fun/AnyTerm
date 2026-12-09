@@ -42,6 +42,16 @@
           <Folder :size="15" aria-hidden="true" />{{ $t('files.open') }}
         </Button>
         <TransferPopover />
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="outline"
+          :aria-label="$t('terminalExperience.shortcuts')"
+          :title="$t('terminalExperience.shortcuts')"
+          @click="showShortcuts?.()"
+        >
+          <Keyboard :size="16" aria-hidden="true" />
+        </Button>
       </div>
     </header>
     <p v-if="filesError" class="page-notice" role="alert">{{ filesError }}</p>
@@ -56,7 +66,11 @@
             {{ $t('sessions.browseHosts') }}
           </RouterLink>
         </Button>
-        <Button variant="outline" @click="sessionStore.openLocal(defaultLocalShell)">
+        <Button
+          variant="outline"
+          :title="shortcutHint('new-local-terminal')"
+          @click="sessionStore.openLocal(defaultLocalShell)"
+        >
           {{ $t('localTerminal.title') }}
         </Button>
       </div>
@@ -89,6 +103,9 @@
                 type="button"
                 class="session-tab-close ui-pressable"
                 :aria-label="$t('sessions.closeTab', { name: tab.name })"
+                :title="
+                  activeTab?.id === tab.id && !activeFilesId ? shortcutHint('close-tab') : undefined
+                "
                 @click="closeTab(tab.id)"
               >
                 <X :size="14" aria-hidden="true" />
@@ -115,6 +132,7 @@
                 type="button"
                 class="session-tab-close ui-pressable"
                 :aria-label="$t('files.closeTab', { name: tab.name })"
+                :title="activeFilesId === tab.id ? shortcutHint('close-tab') : undefined"
                 @click="closeFiles(tab.id)"
               >
                 <X :size="14" aria-hidden="true" />
@@ -204,7 +222,7 @@
                 size="icon-sm"
                 variant="ghost"
                 :aria-label="$t('terminalExperience.find')"
-                :title="`${$t('terminalExperience.find')} · ${shortcutLabel(app.terminalShortcuts.find)}`"
+                :title="shortcutHint('find')"
                 :aria-expanded="searchOpen"
                 aria-controls="terminal-search-bar"
                 @click="toggleSearch"
@@ -401,6 +419,13 @@
                   </Button>
                 </div>
                 <div class="pane-viewport">
+                  <p
+                    v-if="clipboardError?.id === pane.session.id"
+                    class="clipboard-error"
+                    role="alert"
+                  >
+                    {{ $t(clipboardError.message) }}
+                  </p>
                   <TerminalPaneView
                     :ref="element => registerTerminal(pane.session.id, element)"
                     :session="pane.session"
@@ -413,6 +438,7 @@
                       !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
                     "
                     @focus="sessionStore.activate(pane.session.id)"
+                    @paste="text => pasteTerminal(pane.session.id, text)"
                     @broadcast="data => broadcast(pane.session.id, data)"
                   />
                   <div
@@ -537,6 +563,31 @@
       </aside>
     </div>
     <ForwardingDialog ref="forwarding" />
+    <Dialog
+      :open="pasteRequest?.text !== undefined"
+      @update:open="visible => !visible && cancelPaste()"
+    >
+      <DialogContent
+        class="paste-dialog"
+        :show-close="false"
+        @open-auto-focus="focusPasteCancel"
+        @close-auto-focus="restorePasteFocus"
+      >
+        <DialogHeader>
+          <DialogTitle>{{ $t('terminalShortcuts.pasteTitle') }}</DialogTitle>
+          <DialogDescription>
+            {{ $t('terminalShortcuts.pasteDescription', { target: pasteRequest?.target }) }}
+          </DialogDescription>
+        </DialogHeader>
+        <pre class="paste-preview" tabindex="0">{{ pasteRequest?.text }}</pre>
+        <DialogFooter>
+          <Button id="terminal-paste-cancel" variant="outline" @click="cancelPaste">
+            {{ $t('dialogOps.cancel') }}
+          </Button>
+          <Button @click="confirmPaste">{{ $t('terminalShortcuts.pasteConfirm') }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </section>
 </template>
 
@@ -548,6 +599,7 @@ import {
   ArrowDownUp,
   Circle,
   Folder,
+  Keyboard,
   PanelsLeftRight,
   PanelsTopBottom,
   Plus,
@@ -559,16 +611,30 @@ import {
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { useElementSize } from '@vueuse/core';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { sftpError, type FileTab } from '@/common/sftp';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { useLang } from '@/lang';
-import { loadTerminalSchemes, shortcutLabel } from '@/common/terminalPreferences';
+import { loadTerminalSchemes } from '@/common/terminalPreferences';
+import {
+  shortcutActionKey,
+  shortcutLabel,
+  type TerminalShortcut,
+} from '@/common/terminalShortcuts';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   beforeTerminalPaletteOpen,
+  openTerminalShortcuts,
   terminalPaletteActions,
   type PaletteAction,
 } from '@/components/terminal/paletteActions';
@@ -708,6 +774,7 @@ const closeFiles = async (id: string) => {
     filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
   });
 };
+const showShortcuts = inject(openTerminalShortcuts);
 const paletteActions = inject(terminalPaletteActions);
 const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
@@ -730,6 +797,8 @@ const registerTerminal = (id: string, element: unknown) => {
 };
 const terminalFor = (id: string) => terminals.get(id);
 const activeTerminal = computed(() => terminalFor(activeId.value));
+const shortcutHint = (id: TerminalShortcut) =>
+  [t(shortcutActionKey(id)), shortcutLabel(app.shortcutBindings[id])].filter(Boolean).join(' · ');
 const hasSplits = computed(() => typeof activeTab.value?.tree === 'object');
 const canBroadcast = computed(
   () =>
@@ -912,33 +981,135 @@ const closePane = (id: string) => {
   void restoreAfterClose(wasActive);
 };
 
+type PasteRequest = { id: string; target: string; text?: string };
+const pasteRequest = shallowRef<PasteRequest>();
+const clipboardError = ref<{ id: string; message: string }>();
+const pasteTargetId = computed(() =>
+  route.name === 'Terminal' && !activeFilesId.value && activeSession.value?.status === 'connected'
+    ? activeId.value
+    : '',
+);
+let pasteDialogTarget = '';
+const cancelPaste = () => {
+  pasteRequest.value = undefined;
+};
+watch(
+  pasteTargetId,
+  () => {
+    cancelPaste();
+    pasteDialogTarget = '';
+  },
+  { flush: 'sync' },
+);
+const focusPasteCancel = (event: Event) => {
+  event.preventDefault();
+  document.getElementById('terminal-paste-cancel')?.focus();
+};
+const restorePasteFocus = (event: Event) => {
+  event.preventDefault();
+  if (pasteDialogTarget && pasteDialogTarget === pasteTargetId.value)
+    terminalFor(pasteDialogTarget)?.focus();
+  pasteDialogTarget = '';
+};
+const confirmPaste = () => {
+  const request = pasteRequest.value;
+  cancelPaste();
+  if (request?.text && request.id === pasteTargetId.value)
+    terminalFor(request.id)?.pasteClipboard(request.text);
+};
+const copyTerminal = async () => {
+  const id = activeId.value;
+  const text = terminalFor(id)?.selection();
+  clipboardError.value = undefined;
+  if (!text) return;
+  try {
+    if (isTauri()) await invoke('write_terminal_clipboard', { text });
+    else await navigator.clipboard.writeText(text);
+  } catch {
+    clipboardError.value = { id, message: 'terminalShortcuts.copyFailed' };
+  }
+};
+const pasteTerminal = async (id: string, suppliedText?: string) => {
+  if (pasteRequest.value || id !== pasteTargetId.value || !terminalFor(id)?.canPaste()) return;
+  clipboardError.value = undefined;
+  const pane = panes.value.find(pane => pane.session.id === id);
+  const name = sessionName(activeSession.value) ?? '';
+  const target = pane?.split
+    ? `${name} · ${t('terminalExperience.pane', { number: pane.number })}`
+    : name;
+  const request = { id, target };
+  pasteRequest.value = request;
+  try {
+    const text =
+      suppliedText ??
+      (await (isTauri()
+        ? invoke<string>('read_terminal_clipboard')
+        : navigator.clipboard.readText()));
+    if (pasteRequest.value !== request) return;
+    if (text && /[\r\n]/.test(text)) {
+      pasteDialogTarget = id;
+      pasteRequest.value = { ...request, text };
+    } else {
+      cancelPaste();
+      if (text) terminalFor(id)?.pasteClipboard(text);
+    }
+  } catch {
+    if (pasteRequest.value !== request) return;
+    cancelPaste();
+    clipboardError.value = { id, message: 'terminalShortcuts.pasteFailed' };
+  }
+};
+const cycleTabs = async (direction: 1 | -1) => {
+  const tabsInOrder = [
+    ...tabViews.value.map(tab => ({ id: tab.id, pane: tab.focusedId })),
+    ...fileTabs.value.map(tab => ({ id: tab.id, pane: '' })),
+  ];
+  if (tabsInOrder.length < 2) return;
+  const id = activeFilesId.value || activeTab.value?.id;
+  const index = tabsInOrder.findIndex(tab => tab.id === id);
+  if (index === -1) return;
+  const target = tabsInOrder[(index + direction + tabsInOrder.length) % tabsInOrder.length];
+  if (target.pane) await selectPane(target.pane);
+  else await selectFiles(target.id);
+  document
+    .getElementById(`${target.pane ? 'session' : 'files'}-tab-${target.id}`)
+    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+};
+const closeActiveTab = () => {
+  if (activeFilesId.value) return closeFiles(activeFilesId.value);
+  if (activeTab.value) return closeTab(activeTab.value.id);
+};
+
 watchEffect(() => {
   if (!paletteActions) return;
-  const session = activeSession.value;
-  if (route.name !== 'Terminal' || !session || activeFilesId.value) {
+  if (route.name !== 'Terminal') {
     paletteActions.value = [];
     return;
   }
-  const action = (
-    id: string,
-    key: string,
-    run: PaletteAction['run'],
-    shortcut?: PaletteAction['shortcut'],
-  ) => ({ id, label: t(key), run, shortcut });
+  const action = (id: string, key: string, run: PaletteAction['run']) => ({
+    id,
+    label: t(key),
+    run,
+  });
+  const shortcut = (id: TerminalShortcut, run: PaletteAction['run']) =>
+    action(id, shortcutActionKey(id), run);
+  const tabActions = [
+    shortcut('close-tab', closeActiveTab),
+    shortcut('next-tab', () => cycleTabs(1)),
+    shortcut('previous-tab', () => cycleTabs(-1)),
+  ];
+  const session = activeSession.value;
+  if (!session || activeFilesId.value) {
+    paletteActions.value = tabActions;
+    return;
+  }
   paletteActions.value = [
-    action('find', 'terminalExperience.find', toggleSearch, 'find'),
-    action(
-      'snippets',
-      'terminalExperience.snippets',
-      () => library.value?.toggle('snippets'),
-      'snippets',
-    ),
-    action(
-      'history',
-      'terminalExperience.history',
-      () => library.value?.toggle('history'),
-      'history',
-    ),
+    ...tabActions,
+    shortcut('find', toggleSearch),
+    shortcut('snippets', () => library.value?.toggle('snippets')),
+    shortcut('history', () => library.value?.toggle('history')),
+    shortcut('copy-terminal', copyTerminal),
+    shortcut('paste-terminal', () => pasteTerminal(activeId.value)),
     ...(session.kind === 'ssh' && session.status === 'connected'
       ? [
           action(
@@ -980,7 +1151,6 @@ watchEffect(() => {
           ),
         ]
       : []),
-    action('close-tab', 'terminalExperience.closeActiveTab', () => closeTab(session.tabId)),
   ];
 });
 onDeactivated(() => {
@@ -1001,6 +1171,34 @@ function reconnect() {
 </script>
 
 <style scoped>
+.paste-dialog {
+  width: min(510px, calc(100vw - 24px));
+}
+
+.paste-preview {
+  min-height: 40px;
+  max-height: min(36dvh, 250px);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 5px;
+  background: hsl(var(--surface));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.clipboard-error {
+  position: absolute;
+  inset: auto 12px 12px;
+  z-index: 1;
+  padding: 6px 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 5px;
+  background: hsl(var(--background));
+  color: hsl(var(--destructive-text));
+  pointer-events: none;
+}
+
 .terminal-page {
   display: flex;
   height: 100%;

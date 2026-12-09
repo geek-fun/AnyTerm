@@ -126,49 +126,6 @@ export const terminalSchemeOptions = (mode: SchemeMode) => [
   ...importedSchemes.value,
 ];
 
-export const shortcutIds = ['palette', 'find', 'snippets', 'history'] as const;
-export type TerminalShortcut = (typeof shortcutIds)[number];
-type Shortcut = { code: string; key: string; shift: boolean; alt: boolean };
-export type TerminalShortcuts = Record<TerminalShortcut, Shortcut>;
-
-export const defaultTerminalShortcuts: TerminalShortcuts = {
-  palette: { code: 'KeyP', key: 'P', shift: true, alt: false },
-  find: { code: 'KeyF', key: 'F', shift: true, alt: false },
-  snippets: { code: 'KeyJ', key: 'J', shift: true, alt: false },
-  history: { code: 'KeyH', key: 'H', shift: true, alt: false },
-};
-
-const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-export const shortcutLabel = (shortcut: Shortcut) =>
-  [
-    mac ? '⌘' : 'Ctrl',
-    shortcut.alt && (mac ? '⌥' : 'Alt'),
-    shortcut.shift && (mac ? '⇧' : 'Shift'),
-    shortcut.key,
-  ]
-    .filter(Boolean)
-    .join(mac ? '' : '+');
-
-export const readTerminalShortcut = (event: KeyboardEvent): Shortcut | undefined => {
-  if (event.ctrlKey !== !mac || event.metaKey !== mac || (!event.shiftKey && !event.altKey)) return;
-  if (!/^(Key[A-Z]|Digit[0-9])$/.test(event.code)) return;
-  return {
-    code: event.code,
-    key: event.code.slice(-1),
-    shift: event.shiftKey,
-    alt: event.altKey,
-  };
-};
-
-export const matchesTerminalShortcut = (event: KeyboardEvent, shortcut: Shortcut) => {
-  const pressed = readTerminalShortcut(event);
-  return (
-    pressed?.code === shortcut.code &&
-    pressed.shift === shortcut.shift &&
-    pressed.alt === shortcut.alt
-  );
-};
-
 export const fuzzyRank = (query: string, value: string) => {
   const searchable = value.toLowerCase();
   return query

@@ -4,6 +4,13 @@
   }}</DropdownMenuLabel>
   <DropdownMenuItem @select="$emit('launch', defaultLocalShell)">
     {{ $t('localTerminal.defaultShell') }}
+    <kbd
+      v-if="app.shortcutBindings['new-local-terminal']"
+      class="ml-auto text-xs text-muted-foreground"
+      aria-hidden="true"
+    >
+      {{ shortcutLabel(app.shortcutBindings['new-local-terminal']) }}
+    </kbd>
   </DropdownMenuItem>
   <DropdownMenuItem v-for="shell in localShells" :key="shell.id" @select="$emit('launch', shell)">
     <span class="truncate" :title="localShellName(shell, t)">{{ localShellName(shell, t) }}</span>
@@ -26,6 +33,8 @@
 <script setup lang="ts">
 import { RefreshCw } from 'lucide-vue-next';
 import { DropdownMenuItem, DropdownMenuLabel } from '@/components/ui/dropdown-menu';
+import { shortcutLabel } from '@/common/terminalShortcuts';
+import { useAppStore } from '@/store';
 import {
   defaultLocalShell,
   localShellName,
@@ -39,4 +48,5 @@ import { useLang } from '@/lang';
 
 defineEmits<{ launch: [shell: LocalShell] }>();
 const { t } = useLang();
+const app = useAppStore();
 </script>

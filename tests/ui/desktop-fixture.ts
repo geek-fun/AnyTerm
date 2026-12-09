@@ -8,6 +8,7 @@ type Fixture = {
   requestCommand: () => void;
   lockVault: () => void;
   setLocalShells: (_shells: { id: string; name: string; wsl?: boolean }[]) => void;
+  setClipboard: (_text: string) => void;
   localExit: (_pane: number) => void;
   terminalOutput: (_text: string, _pane?: number) => void;
   terminalRecordingError: (_pane: number) => void;
@@ -140,6 +141,7 @@ export const installDesktopFixture = ({
   let update: { rid: number; version: string; notes: string } | null = null;
   const argumentsList: [string, unknown][] = [];
   const deferred = new Map<string, Promise<void>>();
+  let clipboard = '';
   const settlers = new Map<string, (_failure?: string) => void>();
   const callbacks = new Map<number, (_payload: unknown) => void>();
   const listeners = new Map<string, Set<number>>();
@@ -259,6 +261,9 @@ export const installDesktopFixture = ({
     setLocalShells: shells => {
       localShells = shells;
     },
+    setClipboard: text => {
+      clipboard = text;
+    },
     localExit: pane => {
       const sessionId = Array.from(terminalChannels.keys())[pane];
       const channel = terminalChannels.get(sessionId);
@@ -351,6 +356,7 @@ export const installDesktopFixture = ({
           onRoute?: { id: number };
           answer?: AuthAnswer | null;
           data?: string;
+          text?: string;
           command?: string;
           snippet?: Snippet;
         },
@@ -367,6 +373,13 @@ export const installDesktopFixture = ({
         if (pending && command !== 'local_open') await pending;
 
         switch (command) {
+          case 'use_webview_clipboard_shortcuts':
+            return;
+          case 'read_terminal_clipboard':
+            return clipboard;
+          case 'write_terminal_clipboard':
+            clipboard = args.text ?? '';
+            return;
           case 'list_hosts':
             if (failHostLoad) {
               failHostLoad = false;

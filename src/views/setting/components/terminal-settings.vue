@@ -118,31 +118,7 @@
       </div>
     </section>
 
-    <section class="preference-section" :aria-label="$t('terminalExperience.shortcuts')">
-      <h3>{{ $t('terminalExperience.shortcuts') }}</h3>
-      <p id="terminal-shortcut-help" class="muted">{{ $t('terminalExperience.shortcutHelp') }}</p>
-      <div v-for="id in shortcutIds" :key="id" class="preference-row">
-        <label :for="`terminal-shortcut-${id}`">{{ $t(`terminalExperience.${id}`) }}</label>
-        <Input
-          :id="`terminal-shortcut-${id}`"
-          :model-value="shortcutLabel(app.terminalShortcuts[id])"
-          class="preference-field"
-          readonly
-          data-shortcut-input
-          :aria-invalid="shortcutError?.id === id || undefined"
-          :aria-describedby="
-            shortcutError?.id === id ? 'terminal-shortcut-error' : 'terminal-shortcut-help'
-          "
-          @keydown="(event: KeyboardEvent) => setShortcut(id, event)"
-        />
-      </div>
-      <p v-if="shortcutError" id="terminal-shortcut-error" class="preference-error" role="alert">
-        {{ $t(shortcutError.key) }}
-      </p>
-      <Button type="button" variant="outline" class="justify-self-start" @click="resetShortcuts">
-        {{ $t('terminalExperience.resetShortcuts') }}
-      </Button>
-    </section>
+    <ShortcutSettings />
 
     <DestructiveConfirmDialog
       v-model:open="confirmClear"
@@ -175,18 +151,13 @@ import {
 import {
   DEFAULT_SCROLLBACK,
   MAX_SCROLLBACK,
-  defaultTerminalShortcuts,
   importTerminalScheme,
   loadTerminalSchemes,
-  matchesTerminalShortcut,
-  readTerminalShortcut,
-  shortcutIds,
-  shortcutLabel,
   terminalSchemeOptions,
   type SchemeMode,
-  type TerminalShortcut,
 } from '@/common/terminalPreferences';
 import { useAppStore } from '@/store';
+import ShortcutSettings from './shortcut-settings.vue';
 
 const app = useAppStore();
 const modes = ['light', 'dark'] as const;
@@ -196,7 +167,6 @@ const schemeError = ref('');
 const confirmClear = ref(false);
 const clearing = ref(false);
 const clearError = ref(false);
-const shortcutError = ref<{ id: TerminalShortcut; key: string }>();
 
 const selectedScheme = (mode: SchemeMode) =>
   terminalSchemeOptions(mode).some(scheme => scheme.id === app.terminalSchemes[mode])
@@ -227,29 +197,6 @@ const saveScrollback = () => {
   if (scrollback.value !== '') app.setTerminalScrollback(Number(scrollback.value));
 };
 
-const setShortcut = (id: TerminalShortcut, event: KeyboardEvent) => {
-  if (['Tab', 'Escape', 'Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-  event.preventDefault();
-  if (event.repeat || event.isComposing) return;
-  const shortcut = readTerminalShortcut(event);
-  if (!shortcut) {
-    shortcutError.value = { id, key: 'terminalExperience.invalidShortcut' };
-  } else if (
-    shortcutIds.some(
-      other => other !== id && matchesTerminalShortcut(event, app.terminalShortcuts[other]),
-    )
-  ) {
-    shortcutError.value = { id, key: 'terminalExperience.shortcutInUse' };
-  } else {
-    app.terminalShortcuts[id] = shortcut;
-    shortcutError.value = undefined;
-  }
-};
-
-const resetShortcuts = () => {
-  app.terminalShortcuts = structuredClone(defaultTerminalShortcuts);
-  shortcutError.value = undefined;
-};
 const clearHistory = async () => {
   if (clearing.value) return;
   clearError.value = false;
