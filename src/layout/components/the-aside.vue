@@ -88,8 +88,11 @@
           </button>
         </TooltipTrigger>
         <TooltipContent side="right">
-          {{ $t('terminalExperience.palette') }} ·
-          {{ shortcutLabel(app.terminalShortcuts.palette) }}
+          {{
+            [$t('terminalExperience.palette'), shortcutLabel(app.shortcutBindings.palette)]
+              .filter(Boolean)
+              .join(' · ')
+          }}
         </TooltipContent>
       </Tooltip>
       <Tooltip>
@@ -134,7 +137,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import LocalShellItems from '@/components/terminal/local-shell-items.vue';
 import { refreshLocalShells, type LocalShell } from '@/common/localShells';
-import { shortcutLabel } from '@/common/terminalPreferences';
+import { shortcutLabel } from '@/common/terminalShortcuts';
 
 const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
 const sessions = useSessionStore();

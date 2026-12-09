@@ -2,9 +2,12 @@
   <div
     ref="container"
     class="terminal-container"
+    data-terminal-input
     :style="{ backgroundColor: theme.background }"
     @focusin="emit('focus')"
     @pointerdown="emit('focus')"
+    @paste.capture.stop.prevent="pasteFromMenu"
+    @copy.capture.stop.prevent="copyFromMenu"
   ></div>
 </template>
 
@@ -34,6 +37,7 @@ import { createSshAuthentication, sshErrorText } from '@/common';
 const props = defineProps<{ session: TerminalSession; active: boolean; focused: boolean }>();
 const emit = defineEmits<{
   focus: [];
+  paste: [text: string];
   broadcast: [data: string];
 }>();
 const { t, te } = useLang();
@@ -248,6 +252,26 @@ const pasteIntoPane = (command: string) => {
   terminal.focus();
 };
 
+const selection = () => terminal.getSelection();
+const pasteFromMenu = (event: ClipboardEvent) => {
+  const text = event.clipboardData?.getData('text/plain');
+  if (text) emit('paste', text);
+};
+const copyFromMenu = (event: ClipboardEvent) => {
+  const text = selection();
+  if (text) event.clipboardData?.setData('text/plain', text);
+};
+const canPaste = () =>
+  props.active &&
+  props.focused &&
+  !disposed &&
+  !disconnected &&
+  props.session.status === 'connected' &&
+  !transfers?.busy();
+const pasteClipboard = (text: string) => {
+  if (canPaste()) pasteIntoPane(text);
+};
+
 terminal.onData(data => {
   if (transfers?.busy()) {
     if (data === '\x03') transfers.stop();
@@ -278,11 +302,11 @@ terminal.onResize(({ cols, rows }) => {
 
 const fit = (focus = false) => {
   if (disposed || !opened || !props.active) return;
+  if (focus) terminal.focus();
   if (!container.value?.clientWidth || !container.value.clientHeight) return;
   const size = fitAddon.proposeDimensions();
   if (!size || size.cols < 2 || size.rows < 1) return;
   fitAddon.fit();
-  if (focus) terminal.focus();
 };
 
 watch(
@@ -342,6 +366,9 @@ defineExpose({
   sessionId,
   insertSuggestion,
   insertCommand,
+  selection,
+  canPaste,
+  pasteClipboard,
   receiveBroadcast,
   search,
   searchResults,
@@ -386,6 +413,9 @@ onMounted(async () => {
   terminal.open(container.value);
   cursorMotion.addEventListener('change', updateCursorMotion);
   opened = true;
+  // The parent may still be revealing the terminal workspace after a Files tab.
+  await nextTick();
+  if (disposed || !container.value) return;
   fit(props.focused);
   observer = new ResizeObserver(() => {
     // Fit after the viewport settles to keep terminal cells steady during sidebar motion.

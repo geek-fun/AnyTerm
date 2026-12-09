@@ -43,9 +43,9 @@
         >
           <span>{{ action.label }}</span>
           <span v-if="action.detail" class="palette-detail">{{ action.detail }}</span>
-          <kbd v-if="action.shortcut">{{
-            shortcutLabel(app.terminalShortcuts[action.shortcut])
-          }}</kbd>
+          <kbd v-if="actionShortcut(action.id)" :aria-label="actionShortcut(action.id)?.aria">
+            {{ actionShortcut(action.id)?.label }}
+          </kbd>
         </button>
       </div>
       <p v-if="!filtered.length" class="palette-empty" role="status">
@@ -59,12 +59,17 @@
 import { Search } from 'lucide-vue-next';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { fuzzyRank, shortcutLabel } from '@/common/terminalPreferences';
+import { fuzzyRank } from '@/common/terminalPreferences';
+import { isTerminalShortcut, shortcutAria, shortcutLabel } from '@/common/terminalShortcuts';
 import { useAppStore } from '@/store';
 import type { PaletteAction } from './paletteActions';
 
 const props = defineProps<{ actions: PaletteAction[] }>();
 const app = useAppStore();
+const actionShortcut = (id: string) => {
+  const key = isTerminalShortcut(id) ? app.shortcutBindings[id] : null;
+  if (key) return { label: shortcutLabel(key), aria: shortcutAria(key) };
+};
 const open = ref(false);
 const query = ref('');
 const index = ref(0);

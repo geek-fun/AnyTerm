@@ -16,7 +16,11 @@
         size="icon-sm"
         variant="ghost"
         :aria-label="$t(`terminalExperience.${item.id}`)"
-        :title="`${$t(`terminalExperience.${item.id}`)} · ${shortcutLabel(app.terminalShortcuts[item.id])}`"
+        :title="
+          [$t(`terminalExperience.${item.id}`), shortcutLabel(app.shortcutBindings[item.id])]
+            .filter(Boolean)
+            .join(' · ')
+        "
         aria-haspopup="dialog"
         :aria-expanded="mode === item.id"
         @click="toggle(item.id)"
@@ -166,7 +170,8 @@ import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot } from 'radix
 import { ulid } from 'ulidx';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { fuzzyRank, shortcutLabel } from '@/common/terminalPreferences';
+import { fuzzyRank } from '@/common/terminalPreferences';
+import { shortcutLabel } from '@/common/terminalShortcuts';
 import { useAppStore } from '@/store';
 import { insertableCommand } from './command-capture';
 

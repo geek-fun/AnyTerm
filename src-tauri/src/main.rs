@@ -39,6 +39,7 @@ mod secrets;
 mod sftp;
 mod ssh_auth;
 mod storage;
+mod terminal_clipboard;
 mod terminal_context;
 mod terminal_files;
 mod terminal_recording;
@@ -534,6 +535,66 @@ async fn ssh_disconnect(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+const CLOSE_WINDOW_MENU_ID: &str = "close-window";
+
+#[cfg(target_os = "macos")]
+fn desktop_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+
+    let menu = Menu::default(app)?;
+    // The standard File and Window menu items both claim Command-W before the webview.
+    let close = MenuItem::with_id(
+        app,
+        CLOSE_WINDOW_MENU_ID,
+        "Close Window",
+        true,
+        Some("Cmd+Shift+W"),
+    )?;
+    for item in menu.items()? {
+        let Some(submenu) = item.as_submenu() else {
+            continue;
+        };
+        for (index, item) in submenu.items()?.iter().enumerate() {
+            if let Some(predefined) = item.as_predefined_menuitem() {
+                if predefined.text()? == "Close" {
+                    submenu.remove(predefined)?;
+                    submenu.insert(&close, index)?;
+                }
+            }
+        }
+    }
+    Ok(menu)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn use_webview_clipboard_shortcuts(enabled: bool) {
+    use objc2::{sel, MainThreadMarker};
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(menu) = NSApplication::sharedApplication(main_thread).mainMenu() else {
+        return;
+    };
+    for item in menu.itemArray().iter() {
+        if let Some(submenu) = item.submenu() {
+            for item in submenu.itemArray().iter() {
+                let key = match item.action() {
+                    Some(action) if action == sel!(copy:) => "c",
+                    Some(action) if action == sel!(paste:) => "v",
+                    _ => continue,
+                };
+                // The Edit menu remains usable by pointer in either focus context.
+                item.setKeyEquivalent(&NSString::from_str(if enabled { "" } else { key }));
+            }
+        }
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -553,6 +614,14 @@ fn main() {
             let _ = window.set_focus();
         }
     }));
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(desktop_menu).on_menu_event(|app, event| {
+        if event.id().as_ref() == CLOSE_WINDOW_MENU_ID {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.close();
+            }
+        }
+    });
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
@@ -573,6 +642,7 @@ fn main() {
         .manage(agent::Runtime::default())
         .manage(mcp_bridge::Runtime::default())
         .manage(terminal_context::CommandPolicy::default())
+        .manage(terminal_clipboard::TerminalClipboard::default())
         .setup(|app| {
             storage::start(app.handle().clone());
             account::listen(app.handle());
@@ -668,6 +738,10 @@ fn main() {
             agent_provider::get_assistant_provider,
             agent_provider::save_assistant_provider,
             agent_provider::clear_assistant_provider,
+            #[cfg(target_os = "macos")]
+            use_webview_clipboard_shortcuts,
+            terminal_clipboard::read_terminal_clipboard,
+            terminal_clipboard::write_terminal_clipboard,
             terminal_context::get_assistant_command_rules,
             terminal_context::save_assistant_command_rules,
             mcp_bridge::get_mcp_state,
@@ -681,6 +755,8 @@ fn main() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<local_terminal::Sessions>().shutdown();
+                app.state::<terminal_clipboard::TerminalClipboard>()
+                    .shutdown();
                 mcp_bridge::stop(app);
             }
         });

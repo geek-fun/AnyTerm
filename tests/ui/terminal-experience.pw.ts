@@ -191,7 +191,7 @@ test('the command library switches by keyboard and ignores superseded reloads', 
   await expect(history).toBeHidden();
 });
 
-test('broadcast shares editing and paste, keeps PTY replies local, and records history once', async ({
+test('broadcast shares editing, keeps clipboard and PTY replies local, and records history once', async ({
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, { echoTerminalInput: true });
@@ -225,13 +225,16 @@ test('broadcast shares editing and paste, keeps PTY replies local, and records h
     clipboardData.setData('text/plain', 'first line\nsecond line');
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }));
   });
-  const shared = ['\x1b[1;5D', '\x1b[3;5~', '\x1b[200~first line\rsecond line\x1b[201~'];
+  const paste = page.getByRole('dialog', { name: 'Paste multiline text?' });
+  await paste.getByRole('button', { name: 'Paste', exact: true }).click();
+  const shared = ['\x1b[1;5D', '\x1b[3;5~'];
   await expect
     .poll(() => argsFor(page, 'ssh_write'))
     .toEqual(
-      expect.arrayContaining(
-        shared.flatMap(data => [first, second].map(sessionId => ({ sessionId, data }))),
-      ),
+      expect.arrayContaining([
+        ...shared.flatMap(data => [first, second].map(sessionId => ({ sessionId, data }))),
+        { sessionId: second, data: '\x1b[200~first line\rsecond line\x1b[201~' },
+      ]),
     );
   await page.evaluate(() => window.anytermFixture.terminalOutput('\x1b[c', 1));
   await expect
@@ -372,8 +375,14 @@ test('schemes, scrollback, and a re-bound shortcut persist per install', async (
 
   await page.getByRole('spinbutton', { name: 'Scrollback lines' }).fill('7500');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Command palette' }).press(appShortcut('K'));
-  await expect(page.getByRole('textbox', { name: 'Command palette' })).toHaveValue(/K$/);
+  await page.getByRole('button', { name: 'Change shortcut for Command palette' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Press a shortcut for Command palette' }),
+  ).toBeFocused();
+  await page.keyboard.press(appShortcut('K'));
+  await expect(
+    page.getByRole('button', { name: 'Change shortcut for Command palette' }),
+  ).toBeFocused();
   await page.getByRole('button', { name: 'Reset shortcuts' }).focus();
   await page.keyboard.press(appShortcut('K'));
   const query = page.getByRole('dialog', { name: 'Command palette' }).getByRole('combobox');
