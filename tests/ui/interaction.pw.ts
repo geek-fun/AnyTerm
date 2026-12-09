@@ -410,3 +410,71 @@ test('navigation leaves settings sections immediate and respects reduced motion'
     '0s',
   );
 });
+
+test('enabled clickable controls use pointer cursor on hover and disabled controls do not', async ({
+  page,
+}) => {
+  const expectPointer = async (control: Locator) => {
+    await control.hover();
+    await expect(control).toHaveCSS('cursor', 'pointer');
+  };
+
+  await openHome(page);
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).not.toHaveCSS(
+    'cursor',
+    'pointer',
+  );
+  await expect(page.getByRole('searchbox')).not.toHaveCSS('cursor', 'pointer');
+
+  const add = page.getByRole('button', { name: 'Add host or keychain' });
+  await expectPointer(add);
+  await expectPointer(page.getByRole('button', { name: 'Keychains', exact: true }));
+  await expectPointer(page.getByRole('button', { name: /^Example keychain/ }));
+
+  await add.click();
+  const addHostItem = page.getByRole('menuitem', { name: 'Add host' });
+  await expectPointer(addHostItem);
+  await addHostItem.click();
+
+  const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
+  const routeTab = dialog.getByRole('tab', { name: 'Route', exact: true });
+  await expectPointer(routeTab);
+  await routeTab.click();
+
+  const proxyCheckbox = dialog.getByRole('checkbox', { name: 'System HTTP proxy' });
+  await expectPointer(proxyCheckbox);
+  await expectPointer(dialog.locator('label', { hasText: 'System HTTP proxy' }));
+  await expect(dialog.getByRole('button', { name: 'Add', exact: true })).not.toHaveCSS(
+    'cursor',
+    'pointer',
+  );
+  const closeDialog = dialog.getByRole('button', { name: 'Close', exact: true });
+  await expectPointer(closeDialog);
+  await closeDialog.click();
+
+  const settingsLink = page.getByRole('link', { name: 'Settings', exact: true });
+  await expectPointer(settingsLink);
+  await settingsLink.click();
+
+  const languageTrigger = page.getByRole('combobox', { name: 'Language' });
+  await expectPointer(languageTrigger);
+  await languageTrigger.click();
+  await expectPointer(page.getByRole('option', { name: 'English' }));
+  await page.keyboard.press('Escape');
+
+  const appearanceLink = page.getByRole('link', { name: 'Appearance', exact: true });
+  await expectPointer(appearanceLink);
+  await appearanceLink.click();
+  await expectPointer(page.getByRole('radio', { name: 'Dark', exact: true }));
+
+  const assistantLink = page.getByRole('link', { name: 'Assistant', exact: true });
+  await expectPointer(assistantLink);
+  await assistantLink.click();
+  await expectPointer(page.locator('#assistant-provider'));
+
+  const aboutLink = page.getByRole('link', { name: 'About', exact: true });
+  await expectPointer(aboutLink);
+  await aboutLink.click();
+  await expectPointer(page.getByRole('switch', { name: 'Check for updates at startup' }));
+  await expect(page.getByRole('button', { name: 'Check now' })).not.toHaveCSS('cursor', 'pointer');
+});
