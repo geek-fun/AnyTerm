@@ -1,26 +1,35 @@
-use crate::{ForwardingHandler, SshSessions};
+use crate::{
+    connect_host, entitlement, hosts, ssh_auth, ConnectedHost, ForwardingHandler, SshSessions,
+};
 use data_studio_agent::net::russh;
-use russh::{client, Channel, ChannelMsg};
+use russh::{client, Channel, ChannelMsg, Sig};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tauri::State;
+use tauri::{ipc, AppHandle, State};
+use tokio::{sync::watch, time::timeout};
 
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(6);
-const MAX_SAMPLE_BYTES: usize = 2048;
+const MAX_SAMPLE_BYTES: usize = 16 * 1024;
+const CANCELLED: &str = "MONITOR_CANCELLED";
 
-// Run a fixed, read-only probe on a separate exec channel. No host-controlled values
-// become shell arguments, and the interactive shell never receives this command.
-const SAMPLE_COMMAND: &str = r#"
+// Each command is fixed. The exec channel is independent of the interactive shell.
+const SAMPLE_SCRIPT: &str = r#"
 export LC_ALL=C
-test -r /proc/stat && test -r /proc/meminfo && test -r /proc/uptime || exit 3
+test -r /proc/stat && test -r /proc/meminfo && test -r /proc/uptime && test -r /proc/net/dev || exit 3
 cpu_ticks() {
-    awk '/^cpu / { total = 0; for (i = 2; i <= 9; i++) total += $i; printf "%.0f %.0f\n", total, $5 + $6; exit }' /proc/stat
+    awk '/^cpu / { total = 0; for (i = 2; i <= 9; i++) total += $i; printf "%.0f %.0f ", total, $5 + $6; exit }' /proc/stat
 }
 cpu_ticks
 sleep 1
 cpu_ticks
-awk '/^MemTotal:/ { total = $2 } /^MemAvailable:/ { available = $2; found = 1 } END { if (total && found) print total, available }' /proc/meminfo
-df -Pk / | awk 'NR == 2 { sub(/%$/, "", $5); print $5 }'
-awk '{ print int($1) }' /proc/uptime
+awk '/^MemTotal:/ { total = $2 } /^MemAvailable:/ { available = $2; found = 1 } END { if (total && found) printf "%s %s ", total, available }' /proc/meminfo
+df -Pk / | awk 'NR == 2 { sub(/%$/, "", $5); printf "%s ", $5 }'
+awk '{ printf "%.0f\n", $1 * 1000 }' /proc/uptime
+awk -F: 'NR > 2 { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); if ($1 != "lo") {
+    sub(/^[[:space:]]+/, "", $2); split($2, fields, /[[:space:]]+/); print $1, fields[1], fields[9]
+} }' /proc/net/dev
 "#;
 
 #[derive(Debug, serde::Serialize)]
@@ -31,49 +40,113 @@ pub(crate) struct ResourceSample {
     disk: u8,
     uptime_seconds: u64,
     latency_ms: u64,
+    rx_bytes_per_second: Option<f64>,
+    tx_bytes_per_second: Option<f64>,
 }
 
-fn parse_sample(bytes: &[u8], latency_ms: u64) -> Result<ResourceSample, String> {
+struct NetworkSnapshot {
+    uptime_ms: u64,
+    interfaces: HashMap<String, (u64, u64)>,
+}
+
+impl NetworkSnapshot {
+    fn rates_since(&self, previous: &Self) -> Option<(f64, f64)> {
+        let elapsed = self
+            .uptime_ms
+            .checked_sub(previous.uptime_ms)
+            .filter(|&ms| ms > 0)?;
+        // A change in the set of interfaces or a reset starts a new baseline.
+        if self.interfaces.len() != previous.interfaces.len() {
+            return None;
+        }
+        let elapsed = elapsed as f64 / 1000.0;
+        let (received, sent) =
+            self.interfaces
+                .iter()
+                .try_fold((0_u128, 0_u128), |total, (name, &(rx, tx))| {
+                    let &(previous_rx, previous_tx) = previous.interfaces.get(name)?;
+                    Some((
+                        total.0 + u128::from(rx.checked_sub(previous_rx)?),
+                        total.1 + u128::from(tx.checked_sub(previous_tx)?),
+                    ))
+                })?;
+        Some((received as f64 / elapsed, sent as f64 / elapsed))
+    }
+}
+
+fn parse_sample(
+    bytes: &[u8],
+    latency_ms: u64,
+) -> Result<(ResourceSample, NetworkSnapshot), String> {
     let invalid = || "MONITOR_INVALID_RESPONSE".to_string();
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-    let values: Vec<u64> = text
+    let mut lines = text.lines();
+    let values: Vec<u64> = lines
+        .next()
+        .ok_or_else(invalid)?
         .split_whitespace()
         .map(str::parse)
         .collect::<Result<_, _>>()
         .map_err(|_| invalid())?;
-    let [total_before, idle_before, total_after, idle_after, memory_total, memory_available, disk, uptime_seconds] =
+    let &[total_before, idle_before, total_after, idle_after, memory_total, memory_available, disk, uptime_ms] =
         values.as_slice()
     else {
         return Err(invalid());
     };
     let total = total_after
-        .checked_sub(*total_before)
-        .filter(|value| *value > 0)
+        .checked_sub(total_before)
+        .filter(|&value| value > 0)
         .ok_or_else(invalid)?;
     let idle = idle_after
-        .checked_sub(*idle_before)
-        .filter(|value| *value <= total)
+        .checked_sub(idle_before)
+        .filter(|&value| value <= total)
         .ok_or_else(invalid)?;
-    if *memory_total == 0 || memory_available > memory_total || *disk > 100 {
+    if memory_total == 0 || memory_available > memory_total || disk > 100 {
         return Err(invalid());
     }
     let percentage = |used: u64, capacity: u64| {
-        ((used as u128 * 100 + capacity as u128 / 2) / capacity as u128) as u8
+        ((u128::from(used) * 100 + u128::from(capacity) / 2) / u128::from(capacity)) as u8
     };
-    Ok(ResourceSample {
-        cpu: percentage(total - idle, total),
-        memory: percentage(memory_total - memory_available, *memory_total),
-        disk: *disk as u8,
-        uptime_seconds: *uptime_seconds,
-        latency_ms,
-    })
+    let mut interfaces = HashMap::new();
+    for line in lines {
+        let mut fields = line.split_whitespace();
+        let name = fields.next().ok_or_else(invalid)?;
+        let counter = |value: Option<&str>| {
+            value
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(invalid)
+        };
+        let counters = (counter(fields.next())?, counter(fields.next())?);
+        if fields.next().is_some() || interfaces.insert(name.to_owned(), counters).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok((
+        ResourceSample {
+            cpu: percentage(total - idle, total),
+            memory: percentage(memory_total - memory_available, memory_total),
+            disk: disk as u8,
+            uptime_seconds: uptime_ms / 1000,
+            latency_ms,
+            rx_bytes_per_second: None,
+            tx_bytes_per_second: None,
+        },
+        NetworkSnapshot {
+            uptime_ms,
+            interfaces,
+        },
+    ))
 }
 
 async fn collect(channel: &mut Channel<client::Msg>) -> Result<Vec<u8>, String> {
+    // Use a POSIX interpreter even when the account's login shell is fish or csh.
+    let channel_error = |_| "MONITOR_CHANNEL".to_string();
+    channel.exec(true, "sh -s").await.map_err(channel_error)?;
     channel
-        .exec(true, SAMPLE_COMMAND)
+        .data(SAMPLE_SCRIPT.as_bytes())
         .await
-        .map_err(|_| "MONITOR_CHANNEL".to_string())?;
+        .map_err(channel_error)?;
+    channel.eof().await.map_err(channel_error)?;
     let mut output = Vec::new();
     let mut exit_status = None;
     while let Some(message) = channel.wait().await {
@@ -99,37 +172,239 @@ async fn collect(channel: &mut Channel<client::Msg>) -> Result<Vec<u8>, String> 
     }
 }
 
-#[tauri::command]
-pub(crate) async fn ssh_sample_resources(
-    sessions: State<'_, SshSessions>,
-    session_id: String,
-) -> Result<ResourceSample, String> {
-    let handle = {
-        let map = sessions.0.lock().await;
-        map.get(&session_id)
-            .map(|session| session.handle.clone())
-            .ok_or_else(|| "MONITOR_DISCONNECTED".to_string())?
-    };
-    sample_resources(&handle).await
-}
-
 async fn sample_resources(
     handle: &client::Handle<ForwardingHandler>,
-) -> Result<ResourceSample, String> {
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(ResourceSample, NetworkSnapshot), String> {
+    if *cancel.borrow() {
+        return Err(CANCELLED.into());
+    }
     let start = Instant::now();
-    let mut channel = tokio::time::timeout(SAMPLE_TIMEOUT, handle.channel_open_session())
+    // Finish opening the channel so a concurrent stop can explicitly close it.
+    let mut channel = timeout(SAMPLE_TIMEOUT, handle.channel_open_session())
         .await
         .map_err(|_| "MONITOR_TIMEOUT".to_string())?
         .map_err(|_| "MONITOR_CHANNEL".to_string())?;
-    let latency_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    let result = tokio::time::timeout(
-        SAMPLE_TIMEOUT.saturating_sub(start.elapsed()),
-        collect(&mut channel),
-    )
+    let latency_ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let result = tokio::select! {
+        biased;
+        _ = cancel.wait_for(|stopped| *stopped) => Err(CANCELLED.to_string()),
+        result = timeout(SAMPLE_TIMEOUT.saturating_sub(start.elapsed()), collect(&mut channel)) =>
+            result.map_err(|_| "MONITOR_TIMEOUT".to_string()).and_then(|sample| sample),
+    };
+    let _ = timeout(Duration::from_millis(150), async {
+        if matches!(&result, Err(error) if error == CANCELLED || error == "MONITOR_TIMEOUT") {
+            let _ = channel.signal(Sig::TERM).await;
+        }
+        channel.close().await
+    })
     .await;
-    let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
-    let bytes = result.map_err(|_| "MONITOR_TIMEOUT".to_string())??;
-    parse_sample(&bytes, latency_ms)
+    parse_sample(&result?, latency_ms)
+}
+
+type SshHandle = client::Handle<ForwardingHandler>;
+
+#[derive(Default)]
+struct SampleState {
+    connection: Option<ConnectedHost>,
+    baseline: Option<(Weak<SshHandle>, NetworkSnapshot)>,
+}
+
+impl SampleState {
+    async fn disconnect(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            connection.chain.disconnect().await;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Target {
+    connection_id: String,
+    session_id: Option<String>,
+    run_id: String,
+}
+
+struct Run {
+    id: String,
+    session_id: Option<String>,
+    cancel: watch::Sender<bool>,
+    busy: bool,
+    sample: SampleState,
+}
+
+#[derive(Default)]
+pub(crate) struct Runtime(Mutex<HashMap<String, Run>>);
+
+#[tauri::command]
+pub(crate) fn ssh_monitor_start(runtime: State<'_, Runtime>, target: Target) -> Result<(), String> {
+    let mut runs = runtime.0.lock().map_err(|_| "MONITOR_STATE")?;
+    if runs.contains_key(&target.connection_id) {
+        return Err("MONITOR_BUSY".into());
+    }
+    let (cancel, _) = watch::channel(false);
+    runs.insert(
+        target.connection_id,
+        Run {
+            id: target.run_id,
+            session_id: target.session_id,
+            cancel,
+            busy: false,
+            sample: SampleState::default(),
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn ssh_monitor_stop(
+    runtime: State<'_, Runtime>,
+    target: Target,
+) -> Result<(), String> {
+    let idle = {
+        let mut runs = runtime.0.lock().map_err(|_| "MONITOR_STATE")?;
+        let Some(run) = runs
+            .get(&target.connection_id)
+            .filter(|run| run.id == target.run_id)
+        else {
+            return Ok(());
+        };
+        run.cancel.send_replace(true);
+        if run.busy {
+            None
+        } else {
+            runs.remove(&target.connection_id)
+        }
+    };
+    if let Some(mut run) = idle {
+        run.sample.disconnect().await;
+    }
+    Ok(())
+}
+
+async fn resolve_handle(
+    app: &AppHandle,
+    sessions: &SshSessions,
+    target: &Target,
+    on_auth: ipc::Channel<ssh_auth::Challenge>,
+    state: &mut SampleState,
+) -> Result<Arc<SshHandle>, String> {
+    if let Some(id) = &target.session_id {
+        return sessions
+            .0
+            .lock()
+            .await
+            .get(id)
+            .filter(|session| {
+                session.connection_id == target.connection_id && !session.handle.is_closed()
+            })
+            .map(|session| Arc::clone(&session.handle))
+            .ok_or_else(|| "MONITOR_DISCONNECTED".to_string());
+    }
+
+    let allowed = entitlement::gate(app).await;
+    let hops = hosts::saved_session(app, target.connection_id.clone(), allowed.ssh_jumps).await?;
+    let identity = &hops.last().ok_or("SSH_HOST_NOT_FOUND")?.0;
+    let live = sessions
+        .0
+        .lock()
+        .await
+        .values()
+        .find(|session| {
+            session.connection_id == target.connection_id
+                && &session.host_identity == identity
+                && session.proxy_enabled == (allowed.proxy && identity.target().use_system_proxy)
+                && !session.handle.is_closed()
+        })
+        .map(|session| Arc::clone(&session.handle));
+    if let Some(handle) = live {
+        state.disconnect().await;
+        return Ok(handle);
+    }
+
+    if let Some(connection) = state.connection.as_ref().filter(|connection| {
+        &connection.identity == identity
+            && connection.proxy_enabled == (allowed.proxy && identity.target().use_system_proxy)
+            && !connection.chain.session().is_closed()
+    }) {
+        return Ok(connection.chain.session());
+    }
+    state.disconnect().await;
+    let connection = connect_host(app.clone(), hops, allowed, None, on_auth).await?;
+    let handle = connection.chain.session();
+    state.connection = Some(connection);
+    Ok(handle)
+}
+
+#[tauri::command]
+pub(crate) async fn ssh_sample_resources(
+    app: AppHandle,
+    sessions: State<'_, SshSessions>,
+    runtime: State<'_, Runtime>,
+    target: Target,
+    on_auth: ipc::Channel<ssh_auth::Challenge>,
+) -> Result<ResourceSample, String> {
+    let (mut state, mut cancel) = {
+        let mut runs = runtime.0.lock().map_err(|_| "MONITOR_STATE")?;
+        let run = runs
+            .get_mut(&target.connection_id)
+            .filter(|run| {
+                run.id == target.run_id
+                    && run.session_id == target.session_id
+                    && !*run.cancel.borrow()
+            })
+            .ok_or(CANCELLED)?;
+        if run.busy {
+            return Err("MONITOR_BUSY".into());
+        }
+        run.busy = true;
+        (std::mem::take(&mut run.sample), run.cancel.subscribe())
+    };
+
+    let handle = tokio::select! {
+        biased;
+        _ = cancel.wait_for(|stopped| *stopped) => Err(CANCELLED.to_string()),
+        result = resolve_handle(&app, &sessions, &target, on_auth, &mut state) => result,
+    };
+    let result = async {
+        let handle = handle?;
+        let (mut sample, current) = sample_resources(&handle, &mut cancel).await?;
+        if let Some((_, previous)) = state
+            .baseline
+            .take()
+            .filter(|(owner, _)| Weak::ptr_eq(owner, &Arc::downgrade(&handle)))
+        {
+            if let Some((rx, tx)) = current.rates_since(&previous) {
+                sample.rx_bytes_per_second = Some(rx);
+                sample.tx_bytes_per_second = Some(tx);
+            }
+        }
+        state.baseline = Some((Arc::downgrade(&handle), current));
+        Ok(sample)
+    }
+    .await;
+    if result.is_err() {
+        state.disconnect().await;
+    }
+
+    {
+        let mut runs = runtime.0.lock().map_err(|_| "MONITOR_STATE")?;
+        let run = runs.get_mut(&target.connection_id).ok_or(CANCELLED)?;
+        if !*run.cancel.borrow() {
+            run.sample = state;
+            run.busy = false;
+            return result;
+        }
+    }
+    // Keep the host reserved until the old channel and its owned transport are closed.
+    state.disconnect().await;
+    runtime
+        .0
+        .lock()
+        .map_err(|_| "MONITOR_STATE")?
+        .remove(&target.connection_id);
+    Err(CANCELLED.into())
 }
 
 #[cfg(test)]
@@ -138,7 +413,8 @@ mod tests {
 
     #[test]
     fn parses_resource_usage_from_counter_deltas() {
-        let sample = parse_sample(b"1000 700\n1300 850\n4000 1000\n86\n9001\n", 18).unwrap();
+        let (sample, _) =
+            parse_sample(b"1000 700 1300 850 4000 1000 86 9001000\neth0 8 12\n", 18).unwrap();
         assert_eq!((sample.cpu, sample.memory, sample.disk), (50, 75, 86));
         assert_eq!((sample.uptime_seconds, sample.latency_ms), (9001, 18));
     }
@@ -155,51 +431,113 @@ mod tests {
             assert!(parse_sample(input.as_bytes(), 0).is_err(), "{input}");
         }
     }
-    // Uses a disposable SSH server with the password supplied by the test harness.
+    #[test]
+    fn network_rates_use_elapsed_time_and_reset_when_counters_change() {
+        let previous = NetworkSnapshot {
+            uptime_ms: 1_500,
+            interfaces: HashMap::from([("eth0".into(), (100, 500)), ("eth1".into(), (20, 10))]),
+        };
+        let mut next = NetworkSnapshot {
+            uptime_ms: 3_500,
+            interfaces: HashMap::from([("eth0".into(), (120, 530)), ("eth1".into(), (200, 180))]),
+        };
+        assert_eq!(next.rates_since(&previous), Some((100.0, 100.0)));
+        next.uptime_ms = previous.uptime_ms;
+        assert_eq!(next.rates_since(&previous), None);
+        next.uptime_ms += 2_000;
+        next.interfaces.get_mut("eth1").unwrap().0 = 1;
+        assert_eq!(next.rates_since(&previous), None);
+        next.interfaces.remove("eth1");
+        assert_eq!(next.rates_since(&previous), None);
+    }
+
     #[test]
     #[ignore = "requires a local Linux SSH fixture"]
-    fn samples_a_linux_host_without_interrupting_its_shell() {
-        use crate::{connect_authenticated, AuthArgs};
+    fn samples_a_password_authenticated_linux_host() {
+        test_linux_sampler(false);
+    }
+
+    #[test]
+    #[ignore = "requires a local Linux SSH fixture with an authorized key"]
+    fn samples_a_key_authenticated_linux_host() {
+        test_linux_sampler(true);
+    }
+
+    fn test_linux_sampler(key: bool) {
+        use crate::{connect_authenticated, connect_transport, AuthArgs};
 
         tauri::async_runtime::block_on(async {
             let port = std::env::var("ANYTERM_TEST_SSH_PORT")
                 .unwrap()
                 .parse()
                 .unwrap();
-            let password = std::env::var("ANYTERM_TEST_SSH_PASSWORD").unwrap();
             let known_hosts =
-                std::env::temp_dir().join(format!("anyterm-monitor-test-{}", std::process::id()));
-            let handle = connect_authenticated(
-                known_hosts.clone(),
-                AuthArgs {
-                    host: "127.0.0.1".into(),
-                    port,
-                    username: "anytermtest".into(),
-                },
-                None,
-                async move { Ok(password.into()) },
-            )
-            .await
-            .unwrap();
+                std::env::temp_dir().join(format!("anyterm-monitor-test-{}", uuid::Uuid::new_v4()));
+            let host = "127.0.0.1";
+            let user = "anytermtest";
+            let handle = if key {
+                let path = std::env::var("ANYTERM_TEST_SSH_KEY").unwrap();
+                let key = Arc::new(russh::keys::load_secret_key(path, None).unwrap());
+                let mut handle = connect_transport(known_hosts.clone(), host, port, None)
+                    .await
+                    .unwrap();
+                let result = handle
+                    .authenticate_publickey(
+                        user,
+                        russh::keys::PrivateKeyWithHashAlg::new(key, None),
+                    )
+                    .await
+                    .unwrap();
+                assert!(result.success());
+                handle
+            } else {
+                let password = std::env::var("ANYTERM_TEST_SSH_PASSWORD").unwrap();
+                connect_authenticated(
+                    known_hosts.clone(),
+                    AuthArgs {
+                        host: host.into(),
+                        port,
+                        username: user.into(),
+                    },
+                    None,
+                    async move { Ok(password.into()) },
+                )
+                .await
+                .unwrap()
+            };
 
             let mut shell = handle.channel_open_session().await.unwrap();
+            // This fixture sends input directly and has no emulator to answer terminal queries.
             shell
-                .request_pty(true, "xterm", 80, 24, 0, 0, &[])
+                .request_pty(true, "dumb", 80, 24, 0, 0, &[])
                 .await
                 .unwrap();
             assert!(matches!(shell.wait().await, Some(ChannelMsg::Success)));
             shell.request_shell(true).await.unwrap();
 
-            let sample = sample_resources(&handle).await.unwrap();
+            let (stop, mut cancel) = watch::channel(false);
+            let (sample, previous) = sample_resources(&handle, &mut cancel).await.unwrap();
             assert!(sample.uptime_seconds > 0);
             assert!(sample.cpu <= 100 && sample.memory <= 100 && sample.disk <= 100);
+            assert!(!previous.interfaces.is_empty());
+
+            let (sample, current) = sample_resources(&handle, &mut cancel).await.unwrap();
+            let rates = current.rates_since(&previous).unwrap();
+            assert!(rates.0 > 0.0 && rates.1 > 0.0);
+            eprintln!("Linux sample: {sample:?}, network rates: {rates:?}");
+
+            let (cancelled, _) = tokio::join!(sample_resources(&handle, &mut cancel), async {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                stop.send_replace(true);
+            },);
+            assert!(matches!(cancelled, Err(error) if error == CANCELLED));
 
             shell
-                .data(&b"printf 'ANYTERM_%s\\n' 'PTY_READY'\n"[..])
+                .data(&b"printf 'ANYTERM_%s\\n' 'PTY_READY'\r"[..])
                 .await
                 .unwrap();
-            let transcript = tokio::time::timeout(Duration::from_secs(5), async {
-                let mut transcript = Vec::new();
+            let mut transcript = Vec::new();
+            let output = timeout(Duration::from_secs(5), async {
                 while let Some(message) = shell.wait().await {
                     if let ChannelMsg::Data { data } = message {
                         transcript.extend_from_slice(&data);
@@ -211,10 +549,13 @@ mod tests {
                         }
                     }
                 }
-                String::from_utf8_lossy(&transcript).into_owned()
             })
-            .await
-            .unwrap();
+            .await;
+            let transcript = String::from_utf8_lossy(&transcript);
+            assert!(
+                output.is_ok(),
+                "timed out waiting for the PTY: {transcript}"
+            );
             assert!(transcript.contains("ANYTERM_PTY_READY"), "{transcript}");
             assert!(!transcript.contains("/proc/stat"), "{transcript}");
             shell.close().await.unwrap();

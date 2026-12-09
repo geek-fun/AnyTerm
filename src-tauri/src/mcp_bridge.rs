@@ -7,6 +7,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use data_studio_agent::mcp_bridge_auth::{
+    self, clear_discovery_file, constant_time_eq, generate_token, is_valid_loopback_host,
+    write_discovery_file,
+};
 use data_studio_agent::net::russh;
 use data_studio_agent::storage::db::AgentDb;
 use russh::ChannelMsg;
@@ -171,29 +175,15 @@ fn changed(app: &AppHandle) {
     let _ = app.emit(CHANGE_EVENT, ());
 }
 
-fn constant_time_eq(expected: &str, candidate: &str) -> bool {
-    let expected = expected.as_bytes();
-    let candidate = candidate.as_bytes();
-    let mut diff = expected.len() ^ candidate.len();
-    for (idx, &byte) in expected.iter().enumerate() {
-        let other = candidate.get(idx).copied().unwrap_or(0);
-        diff |= usize::from(byte ^ other);
-    }
-    diff == 0
-}
-
 fn has_valid_loopback_host(headers: &HeaderMap, port: u16) -> bool {
     let hosts: Option<Vec<&str>> = headers
         .get_all(header::HOST)
         .iter()
         .map(|value| value.to_str().ok())
         .collect();
-    let Some([host]) = hosts.as_deref() else {
-        return false;
-    };
-    let ipv4 = format!("127.0.0.1:{port}");
-    let localhost = format!("localhost:{port}");
-    *host == ipv4 || host.eq_ignore_ascii_case(&localhost)
+    hosts
+        .as_deref()
+        .is_some_and(|list| is_valid_loopback_host(list, port))
 }
 
 async fn guard_local_request(
@@ -216,10 +206,11 @@ async fn guard_local_request(
 }
 
 fn is_authenticated(inner: &Inner, headers: &HeaderMap) -> bool {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|header| header.strip_prefix("Bearer "));
+    let token = mcp_bridge_auth::extract_bearer_token(
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok()),
+    );
     inner.access.enabled
         && !headers.contains_key(header::ORIGIN)
         && inner.server.as_ref().is_some_and(|server| {
@@ -587,7 +578,7 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
         .local_addr()
         .map_err(|_| "MCP_START_FAILED")?
         .port();
-    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    let token = generate_token();
     write_discovery(&dir, port, &token)?;
     let router = Router::new()
         .route("/tools", post(tools))
@@ -603,103 +594,12 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
     Ok(Server { port, token, task })
 }
 
-#[derive(Deserialize, Serialize)]
-struct BridgeDiscovery {
-    port: u16,
-    token: String,
-}
-
-const DISCOVERY_FILE_NAME: &str = "mcp-discovery.json";
-
-fn lock_discovery(dir: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let lock = options.open(dir.join(".mcp-discovery.lock"))?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-fn read_discovery(dir: &Path) -> std::io::Result<BridgeDiscovery> {
-    let contents = std::fs::read(dir.join(DISCOVERY_FILE_NAME))?;
-    let discovery: BridgeDiscovery = serde_json::from_slice(&contents)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if discovery.port == 0
-        || discovery.token.len() != 64
-        || !discovery
-            .token
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid MCP bridge port or token format",
-        ));
-    }
-    Ok(discovery)
-}
-
 fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
-    use std::io::Write;
-    if port == 0
-        || token.len() != 64
-        || !token
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err("MCP_START_FAILED".into());
-    }
-    let contents = serde_json::to_vec(&BridgeDiscovery {
-        port,
-        token: token.to_owned(),
-    })
-    .map_err(|_| "MCP_START_FAILED")?;
-    std::fs::create_dir_all(dir).map_err(|_| "MCP_START_FAILED")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| "MCP_START_FAILED")?;
-    }
-    let _lock = lock_discovery(dir).map_err(|_| "MCP_START_FAILED")?;
-    let temp = dir.join(format!(".{DISCOVERY_FILE_NAME}-{}", Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&temp)?;
-        file.write_all(&contents)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, dir.join(DISCOVERY_FILE_NAME))
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return Err("MCP_START_FAILED".into());
-    }
-    let _ = std::fs::remove_file(dir.join("mcp-port"));
-    let _ = std::fs::remove_file(dir.join("mcp-token"));
-    Ok(())
+    write_discovery_file(dir, port, token).map_err(|_| "MCP_START_FAILED".into())
 }
 
 fn clear_discovery_in_dir(dir: &Path, port: u16, token: &str) {
-    let Ok(_lock) = lock_discovery(dir) else {
-        return;
-    };
-    let Ok(saved) = read_discovery(dir) else {
-        return;
-    };
-    if saved.port == port && constant_time_eq(token, &saved.token) {
-        let _ = std::fs::remove_file(dir.join(DISCOVERY_FILE_NAME));
-    }
+    let _ = clear_discovery_file(dir, port, token);
 }
 
 fn clear_discovery(app: &AppHandle, port: u16, token: &str) {
@@ -1245,6 +1145,8 @@ mod tests {
 
     #[test]
     fn write_discovery_sets_private_unix_permissions_and_clears_safely() {
+        use data_studio_agent::mcp_bridge_auth::{read_discovery_file, DISCOVERY_FILE_NAME};
+
         let dir = std::env::temp_dir().join(format!("anyterm-mcp-perms-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("mcp-port"), "9122").unwrap();
@@ -1277,7 +1179,7 @@ mod tests {
             ready.wait();
             write_discovery(&dir, 9122, &token_two).unwrap();
         });
-        let saved = read_discovery(&dir).unwrap();
+        let saved = read_discovery_file(&dir).unwrap();
         assert_eq!(saved.port, 9122);
         assert_eq!(saved.token, token_two);
 
@@ -1327,6 +1229,7 @@ mod tests {
             SshSession {
                 connection_id: "approved-host".into(),
                 host_identity,
+                proxy_enabled: false,
                 output: terminal_context::Output::default(),
                 recorder: Default::default(),
                 handle: Arc::new(handle),

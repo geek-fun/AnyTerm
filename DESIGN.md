@@ -23,7 +23,8 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 ## Views and interactions
 
 - Terminal keeps active PTYs and scrollback alive while the user visits other views. Status and recovery actions belong next to the host identity. The session tools panel links to Agents.
-- Monitoring samples connected Linux hosts while the view is active. The selected host has a CPU history and current memory, root disk, latency, and uptime details. Keep rows steady as samples arrive. The host table switches the selection, and Open terminal returns to the associated session.
+- Terminal's Monitor panel follows the active SSH shell. Keep the terminal mounted as the panel opens and closes, and stop polling when the panel or terminal is hidden.
+- Monitoring shows saved watched hosts, including hosts without terminal tabs. Start and Pause control collection. Keep rows and numeric columns steady, show the last successful sample time, and let each host update independently. Open terminal focuses or connects the host.
 - Agents provides Activity for reviewing requests and their outcomes, and Client access for managing host permissions and sharing terminal output.
 - Settings has a section list beside its detail panel. General contains language, Appearance contains theme, and About contains app details. Use selectable previews of AnyTerm for System, Light, and Dark, with both palettes visible in the System preview. Apply the selected theme immediately and remember the preference.
 

@@ -38,6 +38,7 @@ export const installDesktopFixture = ({
   largeHostLibrary = false,
   echoTerminalInput = false,
   localCursorReport = false,
+  monitoringHosts = 0,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -52,6 +53,17 @@ export const installDesktopFixture = ({
       },
     ],
   ]);
+  for (let index = 1; index <= monitoringHosts; index++) {
+    const id = `monitor-${index}`;
+    hosts.set(id, {
+      id,
+      name: `Worker ${index}`,
+      host: `${id}.example.test`,
+      port: 22,
+      username: 'fixture',
+      secretId: 'key-1',
+    });
+  }
   if (jumpHost) {
     hosts.set('jump-2', {
       id: 'jump-2',
@@ -93,6 +105,8 @@ export const installDesktopFixture = ({
   const runningForwards = new Map<string, string>();
   let localShells = [{ id: 'zsh', name: 'zsh' }] as { id: string; name: string; wsl?: boolean }[];
   const sshTabs = new Map<string, string>();
+  const sampleCounts = new Map<string, number>();
+  const monitoringAuthentication = new Set<string>();
   const terminalChannels = new Map<string, { id: number; index: number }>();
   const writeTerminal = (sessionId: string, text: string) => {
     const channel = terminalChannels.get(sessionId);
@@ -310,6 +324,7 @@ export const installDesktopFixture = ({
           transfer?: boolean;
           rid?: number;
           host?: { id: string };
+          target?: { connectionId: string; sessionId?: string; runId: string };
           archive?: { hosts: { id: string }[] };
           keychain?: {
             id: string;
@@ -342,8 +357,13 @@ export const installDesktopFixture = ({
       ) => {
         calls.push(command);
         argumentsList.push([command, args]);
-        const pending = deferred.get(command);
-        deferred.delete(command);
+        const byHost =
+          command === 'ssh_sample_resources' && args.target
+            ? `${command}:${args.target.connectionId}`
+            : command;
+        const deferredKey = deferred.has(byHost) ? byHost : command;
+        const pending = deferred.get(deferredKey);
+        deferred.delete(deferredKey);
         if (pending && command !== 'local_open') await pending;
 
         switch (command) {
@@ -585,6 +605,33 @@ export const installDesktopFixture = ({
               writeTerminal(args.sessionId, data === '\r' ? '\r\nfixture$ ' : data);
             }
             return;
+          case 'ssh_monitor_start':
+          case 'ssh_monitor_stop':
+            return;
+          case 'ssh_sample_resources': {
+            const id = args.target?.connectionId ?? '';
+            const count = (sampleCounts.get(id) ?? 0) + 1;
+            sampleCounts.set(id, count);
+            if (
+              args.target &&
+              !args.target.sessionId &&
+              sshAuthentication &&
+              args.onAuth &&
+              !monitoringAuthentication.has(args.target.runId)
+            ) {
+              await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
+              monitoringAuthentication.add(args.target.runId);
+            }
+            return {
+              cpu: 29 + count,
+              memory: 52,
+              disk: 26,
+              uptimeSeconds: 86_100,
+              latencyMs: 4,
+              rxBytesPerSecond: 512,
+              txBytesPerSecond: 3072,
+            };
+          }
           case 'local_resize':
           case 'ssh_resize':
           case 'validate_assistant_suggestion':
