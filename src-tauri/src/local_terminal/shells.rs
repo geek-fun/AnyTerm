@@ -1,5 +1,8 @@
 use portable_pty::CommandBuilder;
 use std::path::PathBuf;
+use tauri::async_runtime::spawn_blocking;
+
+const DISCOVERY_FAILED: &str = "LOCAL_SHELL_DISCOVERY_FAILED";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,7 +78,20 @@ impl Profile {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        #[cfg(target_os = "macos")]
+        set_locale_fallback(&mut command);
         command
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_locale_fallback(command: &mut CommandBuilder) {
+    // Finder and Spotlight can start the app without a locale in its environment.
+    if ["LANG", "LC_ALL", "LC_CTYPE"]
+        .into_iter()
+        .all(|key| command.get_env(key).is_none_or(std::ffi::OsStr::is_empty))
+    {
+        command.env("LC_CTYPE", "UTF-8");
     }
 }
 
@@ -108,7 +124,9 @@ fn merge_shells(
 }
 
 pub(super) async fn list() -> Result<Vec<Shell>, String> {
-    let native = platform::profiles();
+    let native = spawn_blocking(platform::profiles)
+        .await
+        .map_err(|_| DISCOVERY_FAILED)?;
     #[cfg(windows)]
     return merge_shells(native, platform::wsl().await);
     #[cfg(not(windows))]
@@ -117,12 +135,21 @@ pub(super) async fn list() -> Result<Vec<Shell>, String> {
 
 pub(super) async fn command(id: &str) -> Result<CommandBuilder, String> {
     #[cfg(windows)]
-    if id.starts_with("wsl:") {
-        return platform::wsl()
-            .await
-            .and_then(|profiles| select(profiles, id));
-    }
-    select(platform::profiles(), id)
+    let wsl = if id.starts_with("wsl:") {
+        Some(platform::wsl().await?)
+    } else {
+        None
+    };
+    let id = id.to_owned();
+    spawn_blocking(move || {
+        #[cfg(windows)]
+        if let Some(profiles) = wsl {
+            return select(profiles, &id);
+        }
+        select(platform::profiles(), &id)
+    })
+    .await
+    .map_err(|_| "LOCAL_TERMINAL_OPEN_FAILED")?
 }
 
 fn select(profiles: Vec<Profile>, id: &str) -> Result<CommandBuilder, String> {
@@ -258,7 +285,10 @@ mod platform {
     }
 
     pub(super) async fn wsl() -> Result<Vec<Profile>, String> {
-        let Some(path) = system_program("wsl.exe") else {
+        let Some(path) = spawn_blocking(|| system_program("wsl.exe"))
+            .await
+            .map_err(|_| DISCOVERY_FAILED)?
+        else {
             return Ok(Vec::new());
         };
         let output = tokio::time::timeout(
@@ -270,8 +300,8 @@ mod platform {
                 .output(),
         )
         .await
-        .map_err(|_| "LOCAL_SHELL_DISCOVERY_FAILED")?
-        .map_err(|_| "LOCAL_SHELL_DISCOVERY_FAILED")?;
+        .map_err(|_| DISCOVERY_FAILED)?
+        .map_err(|_| DISCOVERY_FAILED)?;
         // WSL returns a failing status when it or its distributions have not been installed.
         if !output.status.success() {
             return Ok(Vec::new());
@@ -314,6 +344,27 @@ fn wsl_names(bytes: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_shell_uses_utf8_when_locale_is_missing() {
+        use std::ffi::OsStr;
+
+        let mut command = CommandBuilder::new("/bin/zsh");
+        command.env_clear();
+        set_locale_fallback(&mut command);
+        assert_eq!(command.get_env("LC_CTYPE"), Some(OsStr::new("UTF-8")));
+
+        for key in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            command.env_clear();
+            command.env(key, "C");
+            set_locale_fallback(&mut command);
+            assert_eq!(command.get_env(key), Some(OsStr::new("C")));
+            if key != "LC_CTYPE" {
+                assert_eq!(command.get_env("LC_CTYPE"), None);
+            }
+        }
+    }
 
     #[test]
     fn decodes_wsl_names_without_splitting_on_spaces() {

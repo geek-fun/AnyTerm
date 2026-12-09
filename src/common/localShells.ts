@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { readonly, ref, shallowRef } from 'vue';
 
 export type LocalShell = { id: string; name: string; wsl?: boolean };
@@ -26,7 +26,7 @@ const sameShells = (left: readonly LocalShell[], right: readonly LocalShell[]) =
   );
 
 export const refreshLocalShells = async () => {
-  if (pending.value) return;
+  if (!isTauri() || pending.value) return;
   pending.value = true;
   failed.value = false;
   try {

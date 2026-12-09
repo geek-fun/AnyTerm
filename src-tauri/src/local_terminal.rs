@@ -5,7 +5,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 #[cfg(unix)]
 use std::io;
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     io::{Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -56,7 +56,24 @@ pub(crate) struct Sessions(Arc<Mutex<HashMap<String, Arc<Session>>>>);
 
 impl Sessions {
     fn get(&self, id: &str) -> Option<Arc<Session>> {
-        self.0.lock().unwrap().get(id).cloned()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    fn reserve(&self, id: String, session: Arc<Session>) -> Result<(), String> {
+        let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Entry::Vacant(entry) = registry.entry(id) else {
+            return Err("LOCAL_SESSION_ALREADY_CONNECTED".into());
+        };
+        entry.insert(session);
+        Ok(())
+    }
+
+    fn remove(&self, id: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
     pub(crate) fn recorder(&self, id: &str) -> Option<Arc<Recorder>> {
@@ -280,28 +297,31 @@ fn open(
     let (reader, writer) =
         pty_io(&*pair.master).map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
     let (wake_rx, wake_tx) = wake_pair().map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
-    let mut registry = sessions.0.lock().unwrap();
-    if registry.contains_key(&id) {
-        return Err("LOCAL_SESSION_ALREADY_CONNECTED".into());
-    }
-    let mut child = pair
-        .slave
-        .spawn_command(command)
-        .map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
-    drop(pair.slave);
-
     let (stop, stop_signal) = mpsc::channel();
     let closed = Arc::new((Mutex::new(false), Condvar::new()));
     let close_signal = CloseSignal(Arc::clone(&closed));
     let session = Arc::new(Session {
-        master: Mutex::new(Some(pair.master)),
-        writer: Mutex::new(Some(writer)),
+        master: Mutex::new(None),
+        writer: Mutex::new(None),
         stop,
         recorder: Arc::new(Recorder::default()),
         closed,
     });
-    registry.insert(id.clone(), Arc::clone(&session));
-    drop(registry);
+    // Reserve the ID and allow disconnect or shutdown to queue a stop during process creation.
+    sessions.reserve(id.clone(), Arc::clone(&session))?;
+    let child = pair.slave.spawn_command(command);
+    drop(pair.slave);
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            drop(writer);
+            drop(pair.master);
+            sessions.remove(&id);
+            return Err(format!("LOCAL_TERMINAL_OPEN_FAILED: {error}"));
+        }
+    };
+    *session.master.lock().unwrap_or_else(|e| e.into_inner()) = Some(pair.master);
+    *session.writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
 
     let exited = Arc::new(AtomicBool::new(false));
     let read = spawn_blocking({
@@ -331,11 +351,7 @@ fn open(
             exited.store(true, Ordering::Release);
             drop(wake_tx);
             session.close_pty();
-            sessions
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&reaped_id);
+            sessions.remove(&reaped_id);
         })
         .await;
         let _ = read.await;
@@ -387,7 +403,7 @@ pub(crate) async fn local_resize(
         session
             .master
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .ok_or(NOT_FOUND)?
             .resize(size(cols, rows))
@@ -398,10 +414,14 @@ pub(crate) async fn local_resize(
 }
 
 #[tauri::command]
-pub(crate) fn local_disconnect(sessions: State<'_, Sessions>, session_id: String) {
+pub(crate) async fn local_disconnect(
+    sessions: State<'_, Sessions>,
+    session_id: String,
+) -> Result<(), String> {
     if let Some(session) = sessions.get(&session_id) {
         let _ = session.stop.send(());
     }
+    Ok(())
 }
 
 #[cfg(test)]

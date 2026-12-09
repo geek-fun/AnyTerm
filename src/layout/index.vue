@@ -65,7 +65,7 @@ provide(beforeTerminalPaletteOpen, beforePaletteOpen);
 const togglePalette = () => {
   if (!palette.value?.open) {
     beforePaletteOpen.value?.();
-    if (isTauri()) void refreshLocalShells();
+    void refreshLocalShells();
   }
   palette.value?.toggle();
 };

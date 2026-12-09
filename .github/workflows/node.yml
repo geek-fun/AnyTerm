@@ -63,7 +63,8 @@ jobs:
         shell: pwsh
         run: |
           $rootfs = Join-Path $env:RUNNER_TEMP 'alpine-minirootfs.tar.gz'
-          Invoke-WebRequest 'https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-minirootfs-3.22.8-x86_64.tar.gz' -OutFile $rootfs
+          # Alpine's official Docker image source retains the exact archive at this revision.
+          Invoke-WebRequest 'https://raw.githubusercontent.com/alpinelinux/docker-alpine/4e376baa03cfee6fbebd5ca593e980899807e975/x86_64/alpine-minirootfs-3.22.8-x86_64.tar.gz' -OutFile $rootfs
           if ((Get-FileHash $rootfs -Algorithm SHA256).Hash -ne '2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5') {
             throw 'WSL fixture checksum mismatch'
           }

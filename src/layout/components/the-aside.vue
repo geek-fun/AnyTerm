@@ -262,7 +262,7 @@ const navigation = [
   background: hsl(var(--primary));
 }
 
-.sidebar :is(a, button):hover,
+.sidebar :is(a, button:not(:disabled)):hover,
 .sidebar a[aria-current='page'] {
   background: hsl(var(--accent));
   color: hsl(var(--foreground));

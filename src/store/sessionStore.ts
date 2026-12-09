@@ -101,7 +101,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       return this.openTab({ kind: 'ssh', connection: { ...connection } }, requestedSessionId);
     },
     openLocal(shell: LocalShell) {
-      return this.openTab({ kind: 'local', shell });
+      return this.openTab({ kind: 'local', shell: { ...shell } });
     },
     openTab(target: SshTarget | LocalTarget, id = ulid()) {
       if (this.sessions.length >= MAX_TERMINAL_SESSIONS) return false;

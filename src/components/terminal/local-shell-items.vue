@@ -6,7 +6,7 @@
     {{ $t('localTerminal.defaultShell') }}
   </DropdownMenuItem>
   <DropdownMenuItem v-for="shell in localShells" :key="shell.id" @select="$emit('launch', shell)">
-    {{ localShellName(shell, t) }}
+    <span class="truncate" :title="localShellName(shell, t)">{{ localShellName(shell, t) }}</span>
   </DropdownMenuItem>
   <DropdownMenuItem
     :aria-busy="localShellsPending"
