@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ulid } from 'ulidx';
 import type { Connection } from './connectionStore';
+import type { LocalShell } from '@/common/localShells';
 
 export const MAX_TERMINAL_SESSIONS = 10;
 
@@ -50,15 +51,20 @@ export const sessionStatusTone = (status?: SessionStatus) => {
   return undefined;
 };
 
-export type TerminalSession = {
+type SshTarget = { kind: 'ssh'; connection: Connection };
+type LocalTarget = { kind: 'local'; shell: LocalShell };
+
+type SessionInfo = {
   id: string;
   tabId: string;
-  connection: Connection;
   status: SessionStatus;
   username?: string;
   error?: string;
   routeSkipped?: boolean;
 };
+
+export type SshSession = SessionInfo & SshTarget;
+export type TerminalSession = SshSession | (SessionInfo & LocalTarget);
 
 export const useSessionStore = defineStore('terminalSessions', {
   state: () => ({
@@ -68,6 +74,7 @@ export const useSessionStore = defineStore('terminalSessions', {
     activeFilesId: '',
   }),
   getters: {
+    sshSessions: state => state.sessions.filter(session => session.kind === 'ssh'),
     activeSession: state => state.sessions.find(session => session.id === state.activeId),
     activeTab(): TerminalTab | undefined {
       return this.tabs.find(tab => tab.id === this.activeSession?.tabId);
@@ -84,16 +91,21 @@ export const useSessionStore = defineStore('terminalSessions', {
     },
     open(connection: Connection, newSession = false, requestedSessionId?: string) {
       if (!newSession) {
-        const matches = this.sessions.filter(session => session.connection.id === connection.id);
+        const matches = this.sshSessions.filter(session => session.connection.id === connection.id);
         const reusable = matches.find(session => session.status === 'connected') ?? matches[0];
         if (reusable) {
           this.activate(reusable.id);
           return true;
         }
       }
+      return this.openTab({ kind: 'ssh', connection: { ...connection } }, requestedSessionId);
+    },
+    openLocal(shell: LocalShell) {
+      return this.openTab({ kind: 'local', shell: { ...shell } });
+    },
+    openTab(target: SshTarget | LocalTarget, id = ulid()) {
       if (this.sessions.length >= MAX_TERMINAL_SESSIONS) return false;
-      const id = requestedSessionId ?? ulid();
-      this.sessions.push({ id, tabId: id, connection: { ...connection }, status: 'connecting' });
+      this.sessions.push({ ...target, id, tabId: id, status: 'connecting' });
       this.tabs.push({ id, tree: id, focusedId: id, broadcast: false });
       this.activeFilesId = '';
       this.activeId = id;
@@ -108,12 +120,11 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (!tree) return;
       tab.tree = tree;
       tab.broadcast = false;
-      this.sessions.push({
-        id,
-        tabId: tab.id,
-        connection: { ...session.connection },
-        status: 'connecting',
-      });
+      const target: SshTarget | LocalTarget =
+        session.kind === 'ssh'
+          ? { kind: 'ssh', connection: { ...session.connection } }
+          : { kind: 'local', shell: session.shell };
+      this.sessions.push({ ...target, id, tabId: tab.id, status: 'connecting' });
       this.activate(id);
     },
     closeTab(id: string) {
@@ -140,20 +151,20 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (tab.focusedId === id) tab.focusedId = terminalPanes(tree)[0].id;
       if (this.activeId === id) this.activate(tab.focusedId);
     },
-    reconnect(id: string, connection: Connection) {
+    reconnect(id: string, connection?: Connection) {
       const index = this.sessions.findIndex(session => session.id === id);
       const session = this.sessions[index];
-      const tab = this.tabs.find(entry => entry.id === session?.tabId);
+      if (!session) return;
+      const tab = this.tabs.find(entry => entry.id === session.tabId);
       if (!tab) return;
       const replacement = ulid();
       const tree = replacePane(tab.tree, id, replacement);
       if (!tree) return;
-      this.sessions[index] = {
-        id: replacement,
-        tabId: tab.id,
-        connection: { ...connection },
-        status: 'connecting',
-      };
+      const target: SshTarget | LocalTarget =
+        session.kind === 'ssh'
+          ? { kind: 'ssh', connection: { ...(connection ?? session.connection) } }
+          : { kind: 'local', shell: session.shell };
+      this.sessions[index] = { ...target, id: replacement, tabId: tab.id, status: 'connecting' };
       tab.tree = tree;
       tab.broadcast = false;
       if (tab.focusedId === id) tab.focusedId = replacement;

@@ -55,7 +55,7 @@ const action = async (job: Transfer, command: string) => {
   pending.add(job.id);
   errors.delete(job.id);
   try {
-    const sessionId = sessions.sessions.find(
+    const sessionId = sessions.sshSessions.find(
       session => session.connection.id === job.hostId && session.status === 'connected',
     )?.id;
     await invoke(command, { id: job.id, sessionId });

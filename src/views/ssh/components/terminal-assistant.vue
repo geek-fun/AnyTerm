@@ -116,10 +116,10 @@ import {
   type Suggestion,
 } from '@/common/assistant';
 import { useVaultStore } from '@/store/vaultStore';
-import type { TerminalSession } from '@/store';
+import type { SshSession } from '@/store';
 
 const props = defineProps<{
-  session: TerminalSession;
+  session: SshSession;
   visible: boolean;
   insertCommand: (sessionId: string, command: string) => Promise<void>;
 }>();

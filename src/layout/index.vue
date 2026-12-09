@@ -1,6 +1,6 @@
 <template>
   <div class="app-shell" :data-sidebar-collapsed="app.sidebarCollapsed">
-    <AppSidebar @palette="togglePalette" />
+    <AppSidebar @palette="togglePalette" @local-shell="openLocalShell" />
     <div class="app-content">
       <div
         v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
@@ -42,6 +42,13 @@ import {
   terminalPaletteActions,
   type PaletteAction,
 } from '@/components/terminal/paletteActions';
+import {
+  defaultLocalShell,
+  localShellName,
+  localShells,
+  refreshLocalShells,
+  type LocalShell,
+} from '@/common/localShells';
 import { matchesTerminalShortcut } from '@/common/terminalPreferences';
 
 const app = useAppStore();
@@ -56,12 +63,19 @@ provide(terminalPaletteActions, terminalActions);
 const beforePaletteOpen = shallowRef<() => void>();
 provide(beforeTerminalPaletteOpen, beforePaletteOpen);
 const togglePalette = () => {
-  if (!palette.value?.open) beforePaletteOpen.value?.();
+  if (!palette.value?.open) {
+    beforePaletteOpen.value?.();
+    void refreshLocalShells();
+  }
   palette.value?.toggle();
 };
 
 const openHost = (host: (typeof hostStore.connections)[number]) => {
   if (sessions.open(host)) void router.push({ name: 'Terminal' });
+  else toast.error(t('sessions.limit'));
+};
+const openLocalShell = (shell: LocalShell) => {
+  if (sessions.openLocal(shell)) void router.push({ name: 'Terminal' });
   else toast.error(t('sessions.limit'));
 };
 const actions = computed<PaletteAction[]>(() => [
@@ -86,6 +100,16 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => router.push({ name: 'Settings', query: { section: 'terminal' } }),
   },
   ...terminalActions.value,
+  {
+    id: 'new-local-terminal',
+    label: t('localTerminal.openDefault'),
+    run: () => openLocalShell(defaultLocalShell),
+  },
+  ...localShells.value.map(shell => ({
+    id: `local-${shell.id}`,
+    label: t('localTerminal.openShell', { name: localShellName(shell, t) }),
+    run: () => openLocalShell(shell),
+  })),
   ...hostStore.connections.map(host => ({
     id: `host-${host.id}`,
     label: t('terminalExperience.openHost', { name: host.name }),

@@ -88,7 +88,15 @@ const move = (by: number) => {
   index.value = (index.value + by + count) % count;
   document.getElementById(optionId(index.value))?.scrollIntoView({ block: 'nearest' });
 };
-watch(filtered, () => {
+watch([query, filtered], ([nextQuery, next], [previousQuery, previous]) => {
+  if (nextQuery === previousQuery) {
+    const currentId = previous?.[index.value]?.id;
+    const preserved = currentId ? next.findIndex(action => action.id === currentId) : -1;
+    if (preserved >= 0) {
+      index.value = preserved;
+      return;
+    }
+  }
   index.value = 0;
   document.getElementById('command-palette-results')?.scrollTo(0, 0);
 });

@@ -52,6 +52,27 @@
       </Tooltip>
     </nav>
     <div class="sidebar-footer">
+      <DropdownMenu @update:open="open => open && refreshLocalShells()">
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="sidebar-action ui-pressable"
+            :aria-label="$t('localTerminal.title')"
+            :title="app.sidebarCollapsed || compact ? $t('localTerminal.title') : undefined"
+            :disabled="sessions.sessions.length >= MAX_TERMINAL_SESSIONS"
+          >
+            <SquareTerminal :size="16" aria-hidden="true" />
+            <span class="sidebar-label" aria-hidden="true">{{ $t('localTerminal.title') }}</span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          class="max-h-72 w-56 overflow-auto"
+          align="start"
+          @close-auto-focus="launch"
+        >
+          <LocalShellItems @launch="shell => (selected = shell)" />
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Tooltip>
         <TooltipTrigger as-child>
           <button
@@ -99,15 +120,34 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
+  SquareTerminal,
   Terminal,
 } from 'lucide-vue-next';
+import { useMediaQuery } from '@vueuse/core';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { mcpState } from '@/common/mcp';
-import { useAppStore } from '@/store';
+import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import LocalShellItems from '@/components/terminal/local-shell-items.vue';
+import { refreshLocalShells, type LocalShell } from '@/common/localShells';
 import { shortcutLabel } from '@/common/terminalPreferences';
 
-defineEmits<{ palette: [] }>();
+const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
+const sessions = useSessionStore();
+let selected: LocalShell | undefined;
+const launch = (event: Event) => {
+  if (!selected) return;
+  event.preventDefault();
+  const shell = selected;
+  selected = undefined;
+  emit('localShell', shell);
+};
 const app = useAppStore();
+const compact = useMediaQuery('(max-width: 790px)');
 const pendingRequests = computed(() => mcpState.value.requests.length);
 const toggleLabel = computed(() =>
   app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar',
@@ -190,6 +230,9 @@ const navigation = [
 .sidebar-action {
   overflow: hidden;
 }
+.sidebar-action:disabled {
+  opacity: 0.5;
+}
 .sidebar-action .sidebar-label {
   text-overflow: ellipsis;
 }
@@ -219,7 +262,7 @@ const navigation = [
   background: hsl(var(--primary));
 }
 
-.sidebar :is(a, button):hover,
+.sidebar :is(a, button:not(:disabled)):hover,
 .sidebar a[aria-current='page'] {
   background: hsl(var(--accent));
   color: hsl(var(--foreground));
