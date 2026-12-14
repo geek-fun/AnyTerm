@@ -1,6 +1,9 @@
 import { inject, provide, ref, type InjectionKey, type Ref } from 'vue';
 
+export type ShellRightPaneOwner = 'home' | 'terminal';
+
 export type ShellRightPaneConfig = {
+  owner?: ShellRightPaneOwner;
   open: boolean;
   widthCss: string;
   gapPx: number;
@@ -13,10 +16,11 @@ export type ShellRightPaneContext = {
   rendered: Ref<boolean>;
   showWindowControlsInPane: Ref<boolean>;
   setConfig: (next: ShellRightPaneConfig) => void;
-  resetConfig: () => void;
+  resetConfig: (owner?: ShellRightPaneOwner) => void;
 };
 
 export const defaultRightPaneConfig = (): ShellRightPaneConfig => ({
+  owner: undefined,
   open: false,
   widthCss: '0px',
   gapPx: 0,
@@ -34,7 +38,8 @@ export const provideShellRightPane = (showWindowControlsInPane: Ref<boolean>) =>
     config.value = next;
   };
 
-  const resetConfig = () => {
+  const resetConfig = (owner?: ShellRightPaneOwner) => {
+    if (owner && config.value.owner !== owner) return;
     config.value = defaultRightPaneConfig();
   };
 

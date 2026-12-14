@@ -1,13 +1,13 @@
 <template>
   <section class="home-page">
-    <header class="page-header">
-      <h1>{{ $t('navigation.home') }}</h1>
+    <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="home-actions">
         <div class="search">
-          <Search :size="15" aria-hidden="true" />
+          <Search :size="14" aria-hidden="true" />
           <Input
             v-model="query"
             type="search"
+            class="h-7 text-xs"
             :placeholder="$t('home.search')"
             :aria-label="$t('home.search')"
             aria-controls="home-hosts"
@@ -15,8 +15,9 @@
         </div>
         <Button
           type="button"
+          size="sm"
           variant="outline"
-          class="keychains-toggle"
+          class="keychains-toggle h-7 px-2.5 text-xs"
           :aria-label="$t('home.keychains')"
           :aria-describedby="!loading && !loadError ? 'home-keychain-count' : undefined"
           :aria-expanded="!app.keychainsCollapsed"
@@ -24,7 +25,7 @@
           aria-controls="home-keychains"
           @click="toggleKeychains"
         >
-          <KeyRound class="keychains-icon" :size="15" aria-hidden="true" />
+          <KeyRound class="keychains-icon" :size="14" aria-hidden="true" />
           <span class="keychains-label">{{ $t('home.keychains') }}</span>
           <span
             v-if="!loading && !loadError"
@@ -36,7 +37,7 @@
           <component
             :is="app.keychainsCollapsed ? ChevronRight : ChevronDown"
             class="keychains-chevron"
-            :size="14"
+            :size="13"
             aria-hidden="true"
           />
         </Button>
@@ -45,12 +46,12 @@
             <Button
               id="home-add-item"
               type="button"
-              size="icon"
-              class="add-menu-trigger"
+              size="icon-sm"
+              class="add-menu-trigger h-7 w-7"
               :aria-label="$t('home.addItem')"
               :title="$t('hostLibrary.hostActions')"
             >
-              <Plus :size="18" aria-hidden="true" />
+              <Plus :size="16" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="min-w-36">
@@ -74,7 +75,7 @@
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-    </header>
+    </Teleport>
     <div v-if="loadError" class="page-notice" role="alert">
       {{ $t('home.loadFailed') }}
       <Button
@@ -93,7 +94,10 @@
         {{ exporting ? $t('hostLibrary.exporting') : transferStatus }}
       </p>
     </div>
-    <div class="home-columns" :data-keychains-collapsed="app.keychainsCollapsed">
+    <div
+      :class="compactHome ? 'home-columns' : 'home-body'"
+      :data-keychains-collapsed="app.keychainsCollapsed || undefined"
+    >
       <section
         id="home-hosts"
         class="home-section"
@@ -270,7 +274,89 @@
           {{ $t(query.trim() ? 'home.noMatches' : 'home.noHosts') }}
         </p>
       </section>
-      <Transition name="keychains">
+      <Teleport v-if="isPageActive && !compactHome" to="#app-right-pane" defer>
+        <section
+          v-if="rightPane?.rendered.value"
+          id="home-keychains"
+          ref="keychainsPanel"
+          class="keychain-section keychain-section--shell"
+          :inert="app.keychainsCollapsed"
+          aria-labelledby="keychains-heading"
+          :aria-busy="loading"
+        >
+          <header class="keychains-shell-header" data-tauri-drag-region>
+            <div class="flex items-center gap-2 min-w-0" data-tauri-drag-region>
+              <h2 id="keychains-heading" class="text-sm font-semibold truncate">
+                {{ $t('home.keychains') }}
+              </h2>
+              <span v-if="!loading && !loadError" class="subtle keychain-count">
+                {{ secrets.length }}
+              </span>
+            </div>
+            <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
+          </header>
+          <div class="keychains-content keychains-content--shell">
+            <ul class="keychain-list keychain-list--shell">
+              <li v-for="secret in secrets" :key="secret.id">
+                <button
+                  :id="`keychain-${secret.id}`"
+                  type="button"
+                  class="keychain-name ui-pressable"
+                  @click="openKeyDialog(`keychain-${secret.id}`, secret)"
+                >
+                  <span class="keychain-icon">
+                    <component
+                      :is="secret.type === SecretType.PASSWORD ? LockKeyhole : KeyRound"
+                      :size="15"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  <span>
+                    <strong>{{ secret.name }}</strong>
+                    <small class="subtle">
+                      {{ $t(keychainTypeLabels[secret.type]) }}
+                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
+                    </small>
+                  </span>
+                </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      :id="`keychain-actions-${secret.id}`"
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      :aria-label="$t('home.keyActions', { name: secret.name })"
+                    >
+                      <Ellipsis :size="17" aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      @select="openKeyDialog(`keychain-actions-${secret.id}`, secret)"
+                    >
+                      {{ $t('ssh.operations.edit') }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="text-destructive-text"
+                      @select="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
+                    >
+                      {{ $t('common.remove') }}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </li>
+            </ul>
+            <p v-if="loading && !secrets.length" class="empty-row subtle" role="status">
+              {{ $t('common.loading') }}
+            </p>
+            <p v-else-if="!secrets.length" class="empty-row subtle">
+              {{ $t('home.noKeychains') }}
+            </p>
+          </div>
+        </section>
+      </Teleport>
+      <Transition v-if="compactHome" name="keychains">
         <section
           v-show="!app.keychainsCollapsed"
           id="home-keychains"
@@ -399,7 +485,9 @@ import {
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
-import { useElementSize } from '@vueuse/core';
+import { useElementSize, useMediaQuery, useWindowSize } from '@vueuse/core';
+import { WindowControls } from '@/components/layout';
+import { useRouteActive, useShellRightPane } from '@/composables';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
@@ -430,6 +518,38 @@ import { hostIcon } from '@/common/hostMarkers';
 import HostImportDialog from './host-import-dialog.vue';
 
 const app = useAppStore();
+const isPageActive = useRouteActive();
+const compactHome = useMediaQuery('(max-width: 620px)');
+const { width: windowWidth } = useWindowSize();
+const rightPane = useShellRightPane();
+const keychainsWidthPx = computed(() =>
+  Math.min(380, Math.max(242, Math.round(windowWidth.value * 0.3))),
+);
+const syncHomeRightPane = () => {
+  if (!rightPane || !isPageActive.value) return;
+  if (compactHome.value) {
+    rightPane.resetConfig('home');
+    return;
+  }
+  rightPane.setConfig({
+    owner: 'home',
+    open: !app.keychainsCollapsed,
+    widthCss: `${keychainsWidthPx.value}px`,
+    gapPx: 4,
+    trackClass: 'home-columns',
+    keychainsCollapsed: app.keychainsCollapsed,
+  });
+};
+watch(
+  [isPageActive, compactHome, () => app.keychainsCollapsed, keychainsWidthPx],
+  syncHomeRightPane,
+  {
+    immediate: true,
+    flush: 'sync',
+  },
+);
+onDeactivated(() => rightPane?.resetConfig('home'));
+onBeforeUnmount(() => rightPane?.resetConfig('home'));
 const hostStore = useConnectionStore();
 const monitoring = useMonitoringStore();
 const toggleHostWatch = (host: Connection) => host.id && monitoring.toggleWatch(host.id);
@@ -683,16 +803,12 @@ onMounted(load);
   flex-direction: column;
 }
 
-.page-header {
-  flex-wrap: nowrap;
-}
-
 .home-actions {
   display: flex;
   min-width: 0;
-  flex: 0 1 440px;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .home-actions button {
@@ -700,11 +816,12 @@ onMounted(load);
 }
 
 .keychains-toggle {
-  gap: 7px;
+  gap: 6px;
 }
 
 .keychains-toggle[aria-expanded='true'] {
-  background: hsl(var(--accent));
+  background: var(--list-active-bg, hsl(var(--selection)));
+  color: hsl(var(--foreground));
 }
 
 .keychain-count {
@@ -712,7 +829,7 @@ onMounted(load);
 }
 
 .add-menu-trigger {
-  inline-size: 32px;
+  inline-size: 28px;
 }
 
 .transfer-notice {
@@ -721,6 +838,13 @@ onMounted(load);
 
 .transfer-complete {
   color: hsl(var(--status-success));
+}
+
+.home-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
 }
 
 .home-columns {
@@ -737,19 +861,50 @@ onMounted(load);
 
 .home-section {
   min-width: 0;
-  padding: 20px var(--page-gutter);
+  padding: 16px var(--page-gutter);
 }
 
 .keychain-section {
   min-width: 0;
   overflow: hidden;
-  border-inline-start: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
+  border-inline-start: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--background));
+}
+
+.keychain-section--shell {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  border-inline-start: 0;
+}
+
+.keychains-shell-header {
+  display: flex;
+  height: 40px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline-start: 16px;
+  padding-inline-end: 0;
+  border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
 }
 
 .keychains-content {
   min-width: 242px;
-  padding: 20px var(--page-gutter);
+  padding: 16px var(--page-gutter);
+}
+
+.keychains-content--shell {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 16px 16px;
+}
+
+.keychain-list--shell {
+  margin-block-start: 0;
+  border-block-start: 0;
 }
 
 @media (min-width: 621px) and (prefers-reduced-motion: no-preference) {
@@ -770,8 +925,9 @@ onMounted(load);
 
 .search {
   position: relative;
-  min-width: 0;
-  flex: 1;
+  min-width: 110px;
+  width: clamp(130px, 24vw, 230px);
+  flex: 1 1 130px;
 }
 
 .search svg {
@@ -784,7 +940,7 @@ onMounted(load);
 }
 
 .search input {
-  padding-inline-start: 31px;
+  padding-inline-start: 29px;
 }
 
 .host-table {
@@ -989,13 +1145,6 @@ onMounted(load);
 }
 
 @media (max-width: 620px) {
-  .page-header {
-    position: sticky;
-    z-index: 1;
-    inset-block-start: 0;
-    background: hsl(var(--background));
-  }
-
   .home-columns,
   .home-columns[data-keychains-collapsed='true'] {
     grid-template-columns: minmax(0, 1fr);
@@ -1005,16 +1154,12 @@ onMounted(load);
 
   .keychain-section {
     border-inline-start: 0;
-    border-block-start: 1px solid hsl(var(--border));
-    scroll-margin-block-start: 86px;
+    border-block-start: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+    scroll-margin-block-start: 16px;
   }
 }
 
 @media (max-width: 440px) {
-  .page-header {
-    column-gap: 8px;
-  }
-
   .keychains-toggle {
     padding-inline: 8px;
   }
@@ -1022,6 +1167,11 @@ onMounted(load);
   .keychains-label,
   .keychains-chevron {
     display: none;
+  }
+
+  .search {
+    min-width: 96px;
+    width: auto;
   }
 }
 </style>

@@ -350,7 +350,7 @@ onUnmounted(() => {
         </Button>
       </div>
     </div>
-    <div class="file-feedback">
+    <div v-if="pending || staging || drag || error" class="file-feedback">
       <span role="status">{{
         pending
           ? t('common.loading')
@@ -532,9 +532,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 4px 12px;
-  min-height: 44px;
-  padding: 4px 10px;
-  border-bottom: 1px solid hsl(var(--border));
+  min-height: 36px;
+  padding: 3px 10px;
+  border-bottom: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
 }
 .file-crumbs,
 .file-controls {

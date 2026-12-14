@@ -1,13 +1,14 @@
 <template>
   <section class="terminal-page">
-    <header class="page-header">
-      <h1>{{ $t('navigation.terminal') }}</h1>
-      <div class="flex flex-wrap justify-end gap-2">
+    <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
+      <div class="terminal-bar-actions flex items-center justify-end gap-1.5">
         <Button
           v-if="activeSshSession && !activeFilesId"
           id="terminal-forwarding"
           type="button"
+          size="sm"
           variant="outline"
+          class="h-7 px-2.5 text-xs"
           @click="
             forwarding?.open(
               activeSshSession.connection,
@@ -22,38 +23,142 @@
           v-if="activeSshSession && !activeFilesId"
           id="terminal-monitor-toggle"
           type="button"
+          size="sm"
           variant="outline"
-          class="gap-1.5"
+          class="h-7 px-2.5 text-xs gap-1.5"
           :aria-expanded="monitorVisible"
           :aria-controls="monitorVisible ? 'terminal-monitor' : undefined"
           :disabled="!monitorVisible && activeSshSession.status !== 'connected'"
           @click="toggleMonitor"
         >
-          <Activity :size="15" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
+          <Activity :size="14" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
         </Button>
         <Button
           v-if="!activeFilesId && activeSession?.kind !== 'local'"
+          size="sm"
           variant="outline"
-          class="gap-1.5"
+          class="h-7 px-2.5 text-xs gap-1.5"
           :disabled="activeSession?.status !== 'connected' || openingFiles"
           :pending="openingFiles"
           @click="openFiles"
         >
-          <Folder :size="15" aria-hidden="true" />{{ $t('files.open') }}
+          <Folder :size="14" aria-hidden="true" />{{ $t('files.open') }}
         </Button>
         <TransferPopover />
         <Button
           type="button"
           size="icon-sm"
           variant="outline"
+          class="h-7 w-7"
           :aria-label="$t('terminalExperience.shortcuts')"
           :title="$t('terminalExperience.shortcuts')"
           @click="showShortcuts?.()"
         >
-          <Keyboard :size="16" aria-hidden="true" />
+          <Keyboard :size="15" aria-hidden="true" />
         </Button>
       </div>
-    </header>
+    </Teleport>
+
+    <Teleport
+      v-if="isPageActive && (sessions.length || fileTabs.length)"
+      to="#app-main-bar-leading"
+      defer
+    >
+      <div class="session-bar">
+        <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
+          <div
+            v-for="tab in tabViews"
+            :key="tab.id"
+            class="session-tab"
+            :data-active="!activeFilesId && activeTab?.id === tab.id"
+          >
+            <button
+              :id="`session-tab-${tab.id}`"
+              type="button"
+              :aria-pressed="!activeFilesId && activeTab?.id === tab.id"
+              class="session-tab-select ui-pressable"
+              @click="selectPane(tab.focusedId)"
+            >
+              {{ tab.name }}
+            </button>
+            <button
+              type="button"
+              class="session-tab-close ui-pressable"
+              :aria-label="$t('sessions.closeTab', { name: tab.name })"
+              :title="
+                activeTab?.id === tab.id && !activeFilesId ? shortcutHint('close-tab') : undefined
+              "
+              @click="closeTab(tab.id)"
+            >
+              <X :size="13" aria-hidden="true" />
+            </button>
+          </div>
+          <div
+            v-for="tab in fileTabs"
+            :key="tab.id"
+            class="session-tab"
+            :data-active="activeFilesId === tab.id"
+          >
+            <button
+              :id="`files-tab-${tab.id}`"
+              type="button"
+              class="session-tab-select files-tab-select ui-pressable"
+              :aria-pressed="activeFilesId === tab.id"
+              :title="$t('files.forHost', { name: tab.name })"
+              :aria-label="$t('files.forHost', { name: tab.name })"
+              @click="selectFiles(tab.id)"
+            >
+              <Folder :size="13" aria-hidden="true" /> <span>{{ tab.name }}</span>
+            </button>
+            <button
+              type="button"
+              class="session-tab-close ui-pressable"
+              :aria-label="$t('files.closeTab', { name: tab.name })"
+              :title="activeFilesId === tab.id ? shortcutHint('close-tab') : undefined"
+              @click="closeFiles(tab.id)"
+            >
+              <X :size="13" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <DropdownMenu @update:open="open => open && refreshLocalShells()">
+          <DropdownMenuTrigger as-child>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              class="h-7 w-7 shrink-0"
+              :aria-label="$t('sessions.newTab')"
+              :disabled="sessions.length >= MAX_TERMINAL_SESSIONS"
+            >
+              <Plus :size="16" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            class="max-h-72 w-56 overflow-auto"
+            @close-auto-focus="focusAfterMenu"
+          >
+            <LocalShellItems @launch="openLocalFromMenu" />
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              v-for="host in hostStore.connections"
+              :key="host.id"
+              @select="openTabFromMenu(host)"
+            >
+              {{ host.name }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="!hostStore.connections.length"
+              @select="router.push({ name: 'Home' })"
+            >
+              {{ $t('sessions.browseHosts') }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </Teleport>
+
     <p v-if="filesError" class="page-notice" role="alert">{{ filesError }}</p>
 
     <div v-if="!sessions.length && !fileTabs.length" class="empty-page">
@@ -79,102 +184,9 @@
     <div
       v-else
       class="terminal-columns"
-      :data-single-column="!!activeFilesId || activeSession?.kind === 'local'"
+      :data-single-column="!!activeFilesId || activeSession?.kind === 'local' || !compactDock"
     >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
-        <div class="session-bar">
-          <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
-            <div
-              v-for="tab in tabViews"
-              :key="tab.id"
-              class="session-tab"
-              :data-active="!activeFilesId && activeTab?.id === tab.id"
-            >
-              <button
-                :id="`session-tab-${tab.id}`"
-                type="button"
-                :aria-pressed="!activeFilesId && activeTab?.id === tab.id"
-                class="session-tab-select ui-pressable"
-                @click="selectPane(tab.focusedId)"
-              >
-                {{ tab.name }}
-              </button>
-              <button
-                type="button"
-                class="session-tab-close ui-pressable"
-                :aria-label="$t('sessions.closeTab', { name: tab.name })"
-                :title="
-                  activeTab?.id === tab.id && !activeFilesId ? shortcutHint('close-tab') : undefined
-                "
-                @click="closeTab(tab.id)"
-              >
-                <X :size="14" aria-hidden="true" />
-              </button>
-            </div>
-            <div
-              v-for="tab in fileTabs"
-              :key="tab.id"
-              class="session-tab"
-              :data-active="activeFilesId === tab.id"
-            >
-              <button
-                :id="`files-tab-${tab.id}`"
-                type="button"
-                class="session-tab-select files-tab-select ui-pressable"
-                :aria-pressed="activeFilesId === tab.id"
-                :title="$t('files.forHost', { name: tab.name })"
-                :aria-label="$t('files.forHost', { name: tab.name })"
-                @click="selectFiles(tab.id)"
-              >
-                <Folder :size="14" aria-hidden="true" /> <span>{{ tab.name }}</span>
-              </button>
-              <button
-                type="button"
-                class="session-tab-close ui-pressable"
-                :aria-label="$t('files.closeTab', { name: tab.name })"
-                :title="activeFilesId === tab.id ? shortcutHint('close-tab') : undefined"
-                @click="closeFiles(tab.id)"
-              >
-                <X :size="14" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          <DropdownMenu @update:open="open => open && refreshLocalShells()">
-            <DropdownMenuTrigger as-child>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                :aria-label="$t('sessions.newTab')"
-                :disabled="sessions.length >= MAX_TERMINAL_SESSIONS"
-              >
-                <Plus :size="17" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              class="max-h-72 w-56 overflow-auto"
-              @close-auto-focus="focusAfterMenu"
-            >
-              <LocalShellItems @launch="openLocalFromMenu" />
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                v-for="host in hostStore.connections"
-                :key="host.id"
-                @select="openTabFromMenu(host)"
-              >
-                {{ host.name }}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                v-if="!hostStore.connections.length"
-                @select="router.push({ name: 'Home' })"
-              >
-                {{ $t('sessions.browseHosts') }}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
         <template v-if="activeSession && !activeFilesId">
           <div class="session-header">
             <strong>
@@ -507,7 +519,68 @@
         />
       </section>
 
+      <Teleport v-if="isPageActive && !compactDock" to="#app-right-pane" defer>
+        <aside
+          v-if="!activeFilesId && activeSshSession"
+          class="terminal-dock terminal-dock--shell"
+          :aria-label="$t('sessions.tools')"
+        >
+          <header class="terminal-dock-header" data-tauri-drag-region>
+            <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
+              <button
+                v-for="item in tools"
+                :key="item.id"
+                type="button"
+                :aria-pressed="activeTool === item.id"
+                @click="tool = item.id"
+              >
+                {{ $t(item.label) }}
+              </button>
+            </div>
+            <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
+          </header>
+          <div class="terminal-dock-body">
+            <template v-if="assistantProvider">
+              <TerminalAssistant
+                v-for="session in sshSessions"
+                v-show="activeTool === 'assistant' && session.id === activeId"
+                :key="session.id"
+                :session="session"
+                :visible="
+                  activeTool === 'assistant' && session.id === activeId && route.name === 'Terminal'
+                "
+                :insert-command="insertSuggestion"
+              />
+            </template>
+            <div v-if="activeTool === 'activity'" class="terminal-dock-content">
+              <p>{{ $t('agents.sessionActivityEmpty') }}</p>
+              <Button as-child variant="outline" size="sm">
+                <RouterLink
+                  :to="{
+                    name: 'Agents',
+                    query: { view: 'activity' },
+                  }"
+                >
+                  {{ $t('agents.open') }}
+                </RouterLink>
+              </Button>
+              <Button v-if="!accountStatus?.ultimate" as-child variant="ghost" size="sm">
+                <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
+                  {{ $t('account.manageAccess') }}
+                </RouterLink>
+              </Button>
+              <Button v-else-if="!assistantProvider" as-child variant="ghost" size="sm">
+                <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
+                  {{ $t('assistant.configure') }}
+                </RouterLink>
+              </Button>
+            </div>
+          </div>
+        </aside>
+      </Teleport>
+
       <aside
+        v-if="compactDock"
         v-show="!activeFilesId && activeSshSession"
         class="terminal-dock"
         :aria-label="$t('sessions.tools')"
@@ -536,8 +609,6 @@
           />
         </template>
         <div v-if="activeTool === 'activity'" class="terminal-dock-content">
-          <p class="subtle">{{ activeSshSession?.connection.name }}</p>
-          <h2>{{ $t('agents.activity') }}</h2>
           <p>{{ $t('agents.sessionActivityEmpty') }}</p>
           <Button as-child variant="outline" size="sm">
             <RouterLink
@@ -610,7 +681,9 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
-import { useElementSize } from '@vueuse/core';
+import { useElementSize, useMediaQuery, useWindowSize } from '@vueuse/core';
+import { WindowControls } from '@/components/layout';
+import { useRouteActive, useShellRightPane } from '@/composables';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { sftpError, type FileTab } from '@/common/sftp';
@@ -683,6 +756,36 @@ const { sessions, sshSessions, tabs, activeId, activeSession, activeTab, activeF
 const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
 );
+const isPageActive = useRouteActive();
+const compactDock = useMediaQuery('(max-width: 640px)');
+const { width: windowWidth } = useWindowSize();
+const rightPane = useShellRightPane();
+const dockWidthPx = computed(() =>
+  Math.min(340, Math.max(224, Math.round(windowWidth.value * 0.26))),
+);
+const showDockInRightPane = computed(
+  () => !compactDock.value && !activeFilesId.value && Boolean(activeSshSession.value),
+);
+const syncTerminalRightPane = () => {
+  if (!rightPane || !isPageActive.value) return;
+  if (!showDockInRightPane.value) {
+    rightPane.resetConfig('terminal');
+    return;
+  }
+  rightPane.setConfig({
+    owner: 'terminal',
+    open: true,
+    widthCss: `${dockWidthPx.value}px`,
+    gapPx: 4,
+    trackClass: 'terminal-dock-columns',
+  });
+};
+watch([isPageActive, showDockInRightPane, dockWidthPx], syncTerminalRightPane, {
+  immediate: true,
+  flush: 'sync',
+});
+onDeactivated(() => rightPane?.resetConfig('terminal'));
+onBeforeUnmount(() => rightPane?.resetConfig('terminal'));
 const route = useRoute();
 const router = useRouter();
 const { t, te } = useLang();
@@ -1241,11 +1344,9 @@ function reconnect() {
 .session-bar {
   display: flex;
   min-width: 0;
+  height: 100%;
   align-items: center;
-  gap: 6px;
-  border-block-end: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
-  padding: 5px 8px;
+  gap: 4px;
 }
 
 .session-tabs {
@@ -1263,29 +1364,32 @@ function reconnect() {
   color: hsl(var(--muted-foreground));
 }
 
-.session-tab:is(:hover, [data-active='true']) {
-  background: hsl(var(--accent));
+.session-tab:hover {
+  background: var(--list-hover-bg, hsl(var(--accent)));
   color: hsl(var(--foreground));
 }
 
 .session-tab[data-active='true'] {
+  background: var(--list-active-bg, hsl(var(--selection)));
+  color: hsl(var(--foreground));
   font-weight: 600;
 }
 
 .session-tab-select {
   max-width: 150px;
   overflow: hidden;
-  padding: 5px 7px;
+  padding: 4px 7px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .session-tab-close {
   display: grid;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: 22px;
+  block-size: 22px;
   place-items: center;
-  margin-inline-end: 3px;
+  margin-inline-end: 2px;
   border-radius: 4px;
 }
 
@@ -1297,9 +1401,11 @@ function reconnect() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 10px;
-  min-height: 43px;
-  padding: 6px 13px;
+  gap: 4px 10px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--background));
   overflow-wrap: anywhere;
 }
 
@@ -1457,13 +1563,38 @@ function reconnect() {
 .terminal-dock {
   min-width: 0;
   overflow: auto;
-  border-inline-start: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
+  border-inline-start: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--background));
+}
+
+.terminal-dock--shell {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  border-inline-start: 0;
+}
+
+.terminal-dock-header {
+  display: flex;
+  height: 40px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-inline: 10px 0;
+  border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+}
+
+.terminal-dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
 .terminal-dock > .segmented {
-  border-block-end: 1px solid hsl(var(--border));
-  padding: 8px 11px;
+  border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  padding: 6px 10px;
 }
 
 .terminal-dock-content {

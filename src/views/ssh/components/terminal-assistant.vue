@@ -1,28 +1,30 @@
 <template>
   <section class="assistant-panel" :aria-label="$t('agents.assistant')">
-    <header>
-      <h2>{{ session.connection.name }}</h2>
-      <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
-        {{ providerName }}
-      </RouterLink>
-    </header>
-    <div v-if="usage" class="assistant-context">
-      <span>{{
+    <div class="assistant-meta">
+      <span v-if="usage" class="assistant-context-usage">{{
         $t('assistant.contextUsage', { used: usage.usedTokens, capacity: usage.capacity })
       }}</span>
-      <Button
-        v-if="turns.length"
-        type="button"
-        size="sm"
-        variant="ghost"
-        :disabled="!connected || busy"
-        @click="compact"
-      >
-        {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
-      </Button>
+      <div class="assistant-meta-actions">
+        <Button
+          v-if="usage && turns.length"
+          type="button"
+          size="sm"
+          variant="ghost"
+          class="h-6 px-2 text-xs"
+          :disabled="!connected || busy"
+          @click="compact"
+        >
+          {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
+        </Button>
+        <RouterLink
+          class="assistant-provider-link"
+          :to="{ name: 'Settings', query: { section: 'assistant' } }"
+        >
+          {{ providerName }}
+        </RouterLink>
+      </div>
     </div>
-    <p v-if="!turns.length" class="assistant-empty">{{ $t('assistant.intro') }}</p>
-    <ol v-else class="assistant-thread" :aria-label="$t('assistant.conversation')">
+    <ol v-if="turns.length" class="assistant-thread" :aria-label="$t('assistant.conversation')">
       <li v-for="(turn, index) in turns" :key="index">
         <p class="assistant-question">{{ turn.message }}</p>
         <p v-if="turn.response" class="assistant-response">{{ turn.response }}</p>
@@ -47,7 +49,9 @@
       </li>
     </ol>
     <form class="assistant-composer" @submit.prevent="send">
-      <label :for="`assistant-message-${session.id}`">{{ $t('assistant.message') }}</label>
+      <label class="sr-only" :for="`assistant-message-${session.id}`">{{
+        $t('assistant.message')
+      }}</label>
       <textarea
         :id="`assistant-message-${session.id}`"
         v-model="message"
@@ -268,25 +272,26 @@ const copy = async (command: string) => {
   gap: 10px;
 }
 .assistant-panel {
-  padding: 14px 12px;
+  padding: 12px 14px;
 }
-.assistant-panel header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 10px;
-}
-.assistant-panel a {
-  color: hsl(var(--primary));
-}
-.assistant-context {
+.assistant-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 10px;
+  gap: 6px 10px;
+  font-size: 12px;
   color: hsl(var(--muted-foreground));
+}
+.assistant-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.assistant-panel a {
+  color: hsl(var(--primary-text));
+  font-size: 12px;
 }
 .assistant-thread {
   display: grid;

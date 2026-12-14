@@ -71,8 +71,8 @@ const action = async (job: Transfer, command: string) => {
 <template>
   <PopoverRoot v-model:open="opened">
     <PopoverTrigger as-child>
-      <Button variant="outline" class="gap-1.5">
-        <ArrowDownUp :size="15" aria-hidden="true" />
+      <Button variant="outline" size="sm" class="h-7 px-2.5 text-xs gap-1.5">
+        <ArrowDownUp :size="14" aria-hidden="true" />
         {{ t('files.transfers') }}
         <span v-if="activeCount || attentionCount" class="transfer-count">
           {{ activeCount + attentionCount }}

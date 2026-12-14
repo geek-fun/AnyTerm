@@ -3,7 +3,7 @@
     <div class="update-row">
       <div>
         <h3 id="updates-heading">{{ $t('updates.heading') }}</h3>
-        <p id="updates-check-help">{{ $t('updates.checkHelp') }}</p>
+        <p id="updates-check-help" class="sr-only">{{ $t('updates.checkHelp') }}</p>
       </div>
       <SwitchRoot
         class="update-switch ui-pressable"
@@ -20,7 +20,7 @@
     <div class="update-row">
       <div>
         <h4 id="updates-diagnostics">{{ $t('updates.diagnostics') }}</h4>
-        <p id="updates-diagnostics-help">{{ $t('updates.diagnosticsHelp') }}</p>
+        <p id="updates-diagnostics-help" class="sr-only">{{ $t('updates.diagnosticsHelp') }}</p>
       </div>
       <SwitchRoot
         class="update-switch ui-pressable"
