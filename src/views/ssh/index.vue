@@ -525,7 +525,11 @@
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
-          <header class="terminal-dock-header" data-tauri-drag-region>
+          <header
+            class="terminal-dock-header"
+            :class="{ 'terminal-dock-header--controls': rightPane?.showWindowControlsInPane.value }"
+            data-tauri-drag-region
+          >
             <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
               <button
                 v-for="item in tools"
@@ -1364,14 +1368,15 @@ function reconnect() {
   color: hsl(var(--muted-foreground));
 }
 
-.session-tab:hover {
-  background: var(--list-hover-bg, hsl(var(--accent)));
+.session-tab:hover:not([data-active='true']) {
+  background: var(--list-hover-bg);
   color: hsl(var(--foreground));
 }
 
 .session-tab[data-active='true'] {
-  background: var(--list-active-bg, hsl(var(--selection)));
+  background: var(--tabs-pill-bg);
   color: hsl(var(--foreground));
+  box-shadow: var(--tabs-pill-shadow);
   font-weight: 600;
 }
 
@@ -1582,8 +1587,12 @@ function reconnect() {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-inline: 10px 0;
+  padding-inline: 10px 8px;
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+}
+
+.terminal-dock-header--controls {
+  padding-inline-end: 0;
 }
 
 .terminal-dock-body {

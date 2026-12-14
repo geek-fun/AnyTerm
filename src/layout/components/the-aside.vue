@@ -267,10 +267,16 @@ const navigation = [
   background: hsl(var(--primary));
 }
 
-.sidebar :is(a, button:not(:disabled)):hover,
-.sidebar a[aria-current='page'] {
-  background: hsl(var(--accent));
+.sidebar :is(a, button:not(:disabled)):hover {
+  background: var(--list-hover-bg);
   color: hsl(var(--foreground));
+}
+
+.sidebar a[aria-current='page'] {
+  background: var(--tabs-pill-bg);
+  color: hsl(var(--primary-text));
+  box-shadow: var(--tabs-pill-shadow);
+  font-weight: 600;
 }
 
 .sidebar a::before {

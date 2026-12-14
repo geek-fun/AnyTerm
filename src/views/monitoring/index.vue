@@ -290,9 +290,9 @@ const openTerminal = (host: Connection) => {
 .monitor-detail,
 .fleet {
   min-width: 0;
-  border: 1px solid hsl(var(--border));
+  border: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   border-radius: 8px;
-  background: hsl(var(--surface));
+  background: hsl(var(--card));
 }
 .monitor-heading {
   min-height: 44px;
@@ -406,8 +406,13 @@ const openTerminal = (host: Connection) => {
 .fleet-table tbody tr:last-child > * {
   border-bottom: 0;
 }
-.fleet-table tr[data-selected='true'] {
-  background: hsl(var(--accent) / 0.52);
+.fleet-table tbody tr:hover {
+  background: var(--list-hover-bg);
+}
+.fleet-table tr[data-selected='true'],
+.fleet-table tr[data-selected='true']:hover {
+  background: hsl(var(--selection) / 0.65);
+  box-shadow: inset 2px 0 0 hsl(var(--ring));
 }
 .host-link {
   display: block;

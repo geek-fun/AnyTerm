@@ -327,8 +327,8 @@ const resolve = (request: McpRequest, allowed: boolean) =>
   margin-block: 9px 12px;
 }
 .agent-detail {
-  border-inline-start: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
+  border-inline-start: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--background));
 }
 .client-access {
   width: 100%;
@@ -402,8 +402,13 @@ const resolve = (request: McpRequest, allowed: boolean) =>
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.request-button:hover {
+  background: var(--list-hover-bg);
+}
 .request-button[aria-pressed='true'] {
-  background: hsl(var(--accent));
+  background: var(--list-active-bg);
+  color: hsl(var(--foreground));
+  font-weight: 600;
 }
 .audit-list li {
   display: flex;

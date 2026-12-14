@@ -162,8 +162,12 @@ defineExpose({ toggle, open });
   border-radius: 5px;
   text-align: start;
 }
+.palette-option:hover:not([aria-selected='true']) {
+  background: var(--list-hover-bg);
+}
 .palette-option[aria-selected='true'] {
-  background: hsl(var(--accent));
+  background: var(--list-active-bg);
+  color: hsl(var(--foreground));
 }
 .palette-option > span {
   min-width: 0;
