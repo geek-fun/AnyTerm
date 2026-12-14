@@ -56,4 +56,20 @@ describe('liquidSpring', () => {
     expect(next.frame.scaleX).toBe(1);
     expect(next.frame.scaleY).toBe(1);
   });
+
+  it('bounds trailing stretch across long non-adjacent vertical jumps', () => {
+    const start = snapLiquidState({ left: 8, top: 80, width: 160, height: 36 });
+    const target = { left: 8, top: 680, width: 160, height: 36 };
+    let state = retargetLiquidState(start, target);
+    let maxHeight = 0;
+
+    for (let i = 0; i < 60; i++) {
+      const next = stepLiquidIndicator(state, target, 0.016, DEFAULT_LIQUID_SPRING);
+      state = next.state;
+      maxHeight = Math.max(maxHeight, next.frame.rect.height);
+      if (next.frame.settled) break;
+    }
+
+    expect(maxHeight).toBeLessThanOrEqual(target.height + 18.1);
+  });
 });

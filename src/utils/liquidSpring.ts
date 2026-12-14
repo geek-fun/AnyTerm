@@ -41,21 +41,37 @@ export type LiquidFrame = {
 };
 
 export const DEFAULT_LIQUID_SPRING: LiquidSpringConfig = {
-  leadStiffness: 460,
-  leadDamping: 39,
-  trailStiffness: 290,
-  trailDamping: 33,
-  balancedStiffness: 380,
-  balancedDamping: 37,
+  leadStiffness: 580,
+  leadDamping: 44,
+  trailStiffness: 430,
+  trailDamping: 39,
+  balancedStiffness: 480,
+  balancedDamping: 42,
   positionEpsilon: 0.15,
   velocityEpsilon: 0.6,
-  jellyIntensity: 0.35,
+  jellyIntensity: 0.3,
 };
 
 const MAX_FRAME_DT = 0.032;
 const MAX_SUBSTEP_DT = 0.008;
 const MIN_SPAN_PX = 2;
+const MAX_STRETCH_PX = 18;
 const DIRECTION_DEADZONE_PX = 0.5;
+
+const clampTrailingSpan = (
+  start: EdgeSpringState,
+  end: EdgeSpringState,
+  dir: AxisDirection,
+  targetSpan: number,
+): [EdgeSpringState, EdgeSpringState] => {
+  if (dir === 0) return [start, end];
+  const maxSpan = targetSpan + Math.min(MAX_STRETCH_PX, Math.max(8, targetSpan * 0.35));
+  if (end.pos - start.pos <= maxSpan) return [start, end];
+  if (dir === 1) {
+    return [{ pos: end.pos - maxSpan, vel: Math.max(start.vel, end.vel) }, end];
+  }
+  return [start, { pos: start.pos + maxSpan, vel: Math.min(end.vel, start.vel) }];
+};
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
@@ -204,8 +220,10 @@ export const stepLiquidIndicator = (
   for (let i = 0; i < steps; i++) {
     left = stepEdge(left, target.left, leftK, leftD, h);
     right = stepEdge(right, targetRight, rightK, rightD, h);
+    [left, right] = clampTrailingSpan(left, right, state.dirX, target.width);
     top = stepEdge(top, target.top, topK, topD, h);
     bottom = stepEdge(bottom, targetBottom, bottomK, bottomD, h);
+    [top, bottom] = clampTrailingSpan(top, bottom, state.dirY, target.height);
   }
 
   const nextState: LiquidIndicatorState = {

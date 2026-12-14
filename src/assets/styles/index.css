@@ -459,6 +459,7 @@ body {
   padding: 2px 9px;
   color: hsl(var(--muted-foreground));
   font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -471,7 +472,6 @@ body {
   background: var(--tabs-pill-bg);
   color: hsl(var(--foreground));
   box-shadow: var(--tabs-pill-shadow);
-  font-weight: 600;
 }
 
 .empty-page {

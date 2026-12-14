@@ -1,61 +1,82 @@
 <template>
   <section class="terminal-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
-      <div class="terminal-bar-actions flex items-center justify-end gap-1.5">
-        <Button
-          v-if="activeSshSession && !activeFilesId"
-          id="terminal-forwarding"
-          type="button"
-          size="sm"
-          variant="outline"
-          class="h-7 px-2.5 text-xs"
-          @click="
-            forwarding?.open(
-              activeSshSession.connection,
-              'terminal-forwarding',
-              activeSshSession.id,
-            )
-          "
-        >
-          {{ $t('forwarding.title') }}
-        </Button>
-        <Button
-          v-if="activeSshSession && !activeFilesId"
-          id="terminal-monitor-toggle"
-          type="button"
-          size="sm"
-          variant="outline"
-          class="h-7 px-2.5 text-xs gap-1.5"
-          :aria-expanded="monitorVisible"
-          :aria-controls="monitorVisible ? 'terminal-monitor' : undefined"
-          :disabled="!monitorVisible && activeSshSession.status !== 'connected'"
-          @click="toggleMonitor"
-        >
-          <Activity :size="14" aria-hidden="true" />{{ $t('monitoring.monitorHost') }}
-        </Button>
-        <Button
-          v-if="!activeFilesId && activeSession?.kind !== 'local'"
-          size="sm"
-          variant="outline"
-          class="h-7 px-2.5 text-xs gap-1.5"
-          :disabled="activeSession?.status !== 'connected' || openingFiles"
-          :pending="openingFiles"
-          @click="openFiles"
-        >
-          <Folder :size="14" aria-hidden="true" />{{ $t('files.open') }}
-        </Button>
+      <div class="terminal-bar-actions flex items-center justify-end gap-1">
+        <Tooltip v-if="activeSshSession && !activeFilesId">
+          <TooltipTrigger as-child>
+            <Button
+              id="terminal-forwarding"
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              class="h-7 w-7 text-muted-foreground hover:text-foreground"
+              :aria-label="$t('forwarding.title')"
+              @click="
+                forwarding?.open(
+                  activeSshSession.connection,
+                  'terminal-forwarding',
+                  activeSshSession.id,
+                )
+              "
+            >
+              <ArrowLeftRight :size="15" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ $t('forwarding.title') }}</TooltipContent>
+        </Tooltip>
+        <Tooltip v-if="activeSshSession && !activeFilesId">
+          <TooltipTrigger as-child>
+            <Button
+              id="terminal-monitor-toggle"
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              class="terminal-monitor-trigger h-7 w-7 text-muted-foreground hover:text-foreground"
+              :aria-label="$t('monitoring.monitorHost')"
+              :aria-expanded="monitorVisible"
+              :aria-controls="monitorVisible ? 'terminal-monitor' : undefined"
+              :disabled="!monitorVisible && activeSshSession.status !== 'connected'"
+              @click="toggleMonitor"
+            >
+              <Activity :size="15" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ $t('monitoring.monitorHost') }}</TooltipContent>
+        </Tooltip>
+        <Tooltip v-if="activeSshSession && !activeFilesId">
+          <TooltipTrigger as-child>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              class="h-7 w-7 text-muted-foreground hover:text-foreground"
+              :aria-label="$t('files.open')"
+              :disabled="activeSession?.status !== 'connected' || openingFiles"
+              :pending="openingFiles"
+              @click="openFiles"
+            >
+              <Spinner v-if="openingFiles" size="sm" />
+              <Folder v-else :size="15" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ $t('files.open') }}</TooltipContent>
+        </Tooltip>
         <TransferPopover />
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="outline"
-          class="h-7 w-7"
-          :aria-label="$t('terminalExperience.shortcuts')"
-          :title="$t('terminalExperience.shortcuts')"
-          @click="showShortcuts?.()"
-        >
-          <Keyboard :size="15" aria-hidden="true" />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              class="h-7 w-7 text-muted-foreground hover:text-foreground"
+              :aria-label="$t('terminalExperience.shortcuts')"
+              @click="showShortcuts?.()"
+            >
+              <Keyboard :size="15" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ $t('terminalExperience.shortcuts') }}</TooltipContent>
+        </Tooltip>
       </div>
     </Teleport>
 
@@ -678,9 +699,10 @@
 <script setup lang="ts">
 import {
   Activity,
+  ArrowDownUp,
+  ArrowLeftRight,
   ChevronDown,
   ChevronUp,
-  ArrowDownUp,
   Circle,
   Folder,
   Keyboard,
@@ -694,14 +716,10 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
-import {
-  useElementSize,
-  useMediaQuery,
-  usePreferredReducedMotion,
-  useWindowSize,
-} from '@vueuse/core';
+import { useElementSize, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useLiquidIndicator, useRouteActive, useShellRightPane } from '@/composables';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
@@ -777,11 +795,7 @@ const activeSshSession = computed(() =>
 );
 const isPageActive = useRouteActive();
 const compactDock = useMediaQuery('(max-width: 820px)');
-const { width: windowWidth } = useWindowSize();
 const rightPane = useShellRightPane();
-const dockWidthPx = computed(() =>
-  Math.min(340, Math.max(224, Math.round(windowWidth.value * 0.26))),
-);
 const showDockInRightPane = computed(
   () => !compactDock.value && !activeFilesId.value && Boolean(activeSshSession.value),
 );
@@ -794,12 +808,12 @@ const syncTerminalRightPane = () => {
   rightPane.setConfig({
     owner: 'terminal',
     open: true,
-    widthCss: `${dockWidthPx.value}px`,
+    widthCss: 'clamp(224px, 26vw, 340px)',
     gapPx: 4,
     trackClass: 'terminal-dock-columns',
   });
 };
-watch([isPageActive, showDockInRightPane, dockWidthPx], syncTerminalRightPane, {
+watch([isPageActive, showDockInRightPane], syncTerminalRightPane, {
   immediate: true,
   flush: 'sync',
 });
@@ -1432,6 +1446,12 @@ function reconnect() {
   align-items: center;
   border-radius: 5px;
   color: hsl(var(--muted-foreground));
+  font-weight: 500;
+}
+
+.terminal-monitor-trigger[aria-expanded='true'] {
+  background: var(--list-active-bg);
+  color: hsl(var(--foreground));
 }
 
 .session-tab-liquid-pill {
@@ -1452,7 +1472,6 @@ function reconnect() {
   background: var(--tabs-pill-bg);
   color: hsl(var(--foreground));
   box-shadow: var(--tabs-pill-shadow);
-  font-weight: 600;
 }
 
 .session-tabs--liquid-ready .session-tab[data-active='true'] {
