@@ -96,6 +96,11 @@ export const zhCN = {
     loading: '正在加载…',
     retry: '重试',
   },
+  window: {
+    minimize: '最小化',
+    maximize: '最大化',
+    restore: '还原窗口',
+  },
   home: {
     addItem: '添加主机或钥匙串',
     hosts: '主机',

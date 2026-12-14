@@ -16,8 +16,19 @@
         "fullscreen": false,
         "resizable": true,
         "title": "AnyTerm",
-        "width": 1200,
-        "height": 750,
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true,
+        "acceptFirstMouse": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 18
+        },
+        "hiddenTitle": true,
+        "visible": false,
         "useHttpsScheme": true
       }
     ],

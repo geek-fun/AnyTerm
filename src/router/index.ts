@@ -7,23 +7,36 @@ export default createRouter({
       path: '/',
       component: () => import('../layout/index.vue'),
       children: [
-        { path: '', name: 'Home', component: () => import('../views/home/index.vue') },
+        {
+          path: '',
+          name: 'Home',
+          meta: { titleKey: 'navigation.home' },
+          component: () => import('../views/home/index.vue'),
+        },
         {
           path: 'terminal',
           alias: '/ssh',
           name: 'Terminal',
+          meta: { titleKey: 'navigation.terminal' },
           component: () => import('../views/ssh/index.vue'),
         },
         {
           path: 'monitoring',
           name: 'Monitoring',
+          meta: { titleKey: 'navigation.monitoring' },
           component: () => import('../views/monitoring/index.vue'),
         },
-        { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
+        {
+          path: 'agents',
+          name: 'Agents',
+          meta: { titleKey: 'navigation.agents' },
+          component: () => import('../views/agents/index.vue'),
+        },
         {
           path: 'settings',
           alias: '/setting',
           name: 'Settings',
+          meta: { titleKey: 'navigation.settings' },
           component: () => import('../views/setting/index.vue'),
         },
         { path: 'secret', redirect: { name: 'Home' } },
