@@ -284,7 +284,13 @@
           aria-labelledby="keychains-heading"
           :aria-busy="loading"
         >
-          <header class="keychains-shell-header" data-tauri-drag-region>
+          <header
+            class="keychains-shell-header"
+            :class="{
+              'keychains-shell-header--controls': rightPane?.showWindowControlsInPane.value,
+            }"
+            data-tauri-drag-region
+          >
             <div class="flex items-center gap-2 min-w-0" data-tauri-drag-region>
               <h2 id="keychains-heading" class="text-sm font-semibold truncate">
                 {{ $t('home.keychains') }}
@@ -885,9 +891,12 @@ onMounted(load);
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline-start: 16px;
-  padding-inline-end: 0;
+  padding-inline: 16px 12px;
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+}
+
+.keychains-shell-header--controls {
+  padding-inline-end: 0;
 }
 
 .keychains-content {
@@ -1121,7 +1130,7 @@ onMounted(load);
 }
 
 .keychain-name:hover {
-  background: hsl(var(--accent));
+  background: var(--list-hover-bg);
 }
 
 .keychain-name small {
