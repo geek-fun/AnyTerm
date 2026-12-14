@@ -170,13 +170,37 @@ const launch = (event: Event) => {
 }
 
 .app-main-bar-shell-actions {
+  position: relative;
   grid-column: 5;
   justify-self: end;
   margin-inline-start: 6px;
 }
 
+.app-main-bar-actions:not(:empty) + .app-main-bar-shell-actions {
+  margin-inline-start: 10px;
+  padding-inline-start: 10px;
+}
+
+.app-main-bar-actions:not(:empty) + .app-main-bar-shell-actions::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  width: 1px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: var(--workspace-divider);
+  pointer-events: none;
+}
+
 .app-main-bar :deep(.window-controls) {
   grid-column: 6;
+}
+
+@media (max-width: 700px) {
+  .app-main-bar:has(.app-main-bar-leading:not(:empty)) .app-main-bar-title {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

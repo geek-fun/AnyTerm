@@ -59,7 +59,7 @@ test('all five routes share a unified 40px top bar and desktop right columns rea
     keychainsHeader.getByRole('button', { name: 'Close keychains', exact: true }),
   ).toBeVisible();
 
-  // Connect to host and check merged 40px Terminal bar + full-height dock column
+  // Connect to host and check merged 40px Terminal bar + full-height dock column + no overflow at 900px
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   await expect(page.locator('.session-tabs')).toBeVisible();
   expect((await bar.boundingBox())?.height).toBe(40);
@@ -70,6 +70,13 @@ test('all five routes share a unified 40px top bar and desktop right columns rea
   expect((await dockHeader.boundingBox())?.height).toBe(40);
   const sessionHeader = page.locator('.session-header');
   expect((await sessionHeader.boundingBox())?.height).toBeLessThanOrEqual(40);
+  await page.setViewportSize({ width: 900, height: 600 });
+  await expect(page.locator('.session-tabs')).toBeVisible();
+  await expect
+    .poll(async () => (await page.locator('.session-tabs').boundingBox())?.width ?? 0)
+    .toBeGreaterThan(80);
+  await expect.poll(() => bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   // Monitoring, Agents, Settings all keep exact 40px AppMainBar
   for (const name of ['Monitoring', 'Agents', 'Settings'] as const) {
@@ -92,6 +99,12 @@ test('macOS shell reserves 40px traffic-light clearance on sidebar and hides nat
   await expect(page.locator('.sidebar-traffic-inset')).toBeVisible();
   expect((await page.locator('.sidebar-traffic-inset').boundingBox())?.height).toBe(40);
   await expect(page.locator('.window-controls')).toHaveCount(0);
+
+  // Compact macOS keeps traffic-light clearance on row 1 only so row 2 nav uses full width
+  await page.setViewportSize({ width: 400, height: 680 });
+  const navBox = (await page.locator('#app-navigation').boundingBox())!;
+  expect(navBox.x).toBeLessThan(24);
+  expect(navBox.width).toBeGreaterThan(360);
 });
 
 test('empty Home renders minimal landing state without redundant table headers or lines', async ({
@@ -104,6 +117,8 @@ test('empty Home renders minimal landing state without redundant table headers o
   await expect(page.getByRole('button', { name: 'Import hosts', exact: true })).toBeVisible();
   await expect(page.locator('#home-hosts table')).toHaveCount(0);
   await expect(page.locator('#home-keychains ul.keychain-list')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Open SFTP', exact: true })).toHaveCount(0);
 });
 
 test('Windows shell mounts window controls at top-rightmost visible pane and keeps them anchored', async ({
@@ -137,6 +152,15 @@ test('Linux shell mounts window controls and 8 edge resize handles', async ({ pa
   await page.goto('/');
   await expect(page.locator('.window-controls')).toBeVisible();
   await expect(page.locator('.linux-resize-handle')).toHaveCount(8);
+
+  // Compact sidebar keeps row height steady when Linux window controls mount in compact header
+  await page.setViewportSize({ width: 385, height: 641 });
+  const main = page.getByRole('main');
+  const top = (await main.boundingBox())!.y;
+  const toggle = page.getByRole('button', { name: /sidebar/ });
+  await toggle.press('Space');
+  await expect(page.locator('.sidebar-window-controls')).toBeVisible();
+  expect((await main.boundingBox())!.y).toBe(top);
 });
 
 test('liquid indicators glide smoothly across nav, settings, tabs, and segmented controls', async ({

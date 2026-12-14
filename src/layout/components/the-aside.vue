@@ -124,7 +124,6 @@ const route = useRoute();
 const app = useAppStore();
 const compact = useMediaQuery('(max-width: 790px)');
 const asideRef = ref<HTMLElement | null>(null);
-const navRef = ref<HTMLElement | null>(null);
 const getActiveLink = () =>
   asideRef.value?.querySelector<HTMLElement>('a[aria-current="page"]') ?? null;
 
@@ -134,7 +133,6 @@ const {
   indicatorStyle: asideWashStyle,
 } = useLiquidIndicator({
   containerRef: asideRef,
-  scrollRef: navRef,
   getActiveElement: getActiveLink,
   watchSources: [() => route.path, () => app.sidebarCollapsed, compact],
   copyBorderRadius: true,
@@ -146,7 +144,6 @@ const {
   indicatorStyle: asideBarStyle,
 } = useLiquidIndicator({
   containerRef: asideRef,
-  scrollRef: navRef,
   getActiveElement: getActiveLink,
   watchSources: [() => route.path, () => app.sidebarCollapsed, compact],
   jellyIntensity: 0,
@@ -344,6 +341,10 @@ const navigation = [
     margin-inline-end: -10px;
   }
 
+  .sidebar-window-controls :deep(.window-control) {
+    height: 36px;
+  }
+
   .navigation,
   .sidebar-footer {
     display: flex;
@@ -362,6 +363,14 @@ const navigation = [
 @media (max-width: 700px) {
   .sidebar {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .sidebar[data-compact-mac] {
+    padding-inline-start: 10px;
+  }
+
+  .sidebar[data-compact-mac] .sidebar-heading {
+    padding-inline-start: 68px;
   }
 
   .sidebar-footer {

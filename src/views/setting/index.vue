@@ -1,7 +1,12 @@
 <template>
   <section class="settings-view" aria-labelledby="settings-section-heading">
     <aside class="settings-sidebar">
-      <nav ref="settingsNavRef" class="relative isolate" :aria-label="$t('setting.sections')">
+      <nav
+        ref="settingsNavRef"
+        class="relative isolate"
+        :class="{ 'settings-nav--liquid-ready': settingsIndicatorVisible }"
+        :aria-label="$t('setting.sections')"
+      >
         <span
           v-show="settingsIndicatorVisible"
           aria-hidden="true"
@@ -262,6 +267,7 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
   padding: 5px 10px;
   color: hsl(var(--muted-foreground));
   font-size: 13px;
+  font-weight: 500;
 }
 
 .settings-liquid-pill {
@@ -278,9 +284,12 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
 }
 
 .settings-sidebar a[aria-current='page'] {
-  background: transparent;
+  background: var(--list-active-bg);
   color: hsl(var(--foreground));
-  font-weight: 600;
+}
+
+.settings-nav--liquid-ready a[aria-current='page'] {
+  background: transparent;
 }
 
 @media (prefers-reduced-motion: no-preference) {

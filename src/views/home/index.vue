@@ -507,7 +507,7 @@ import {
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
-import { useElementSize, useMediaQuery, useWindowSize } from '@vueuse/core';
+import { useElementSize, useMediaQuery } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
 import { useRouteActive, useShellRightPane } from '@/composables';
 import { Button } from '@/components/ui/button';
@@ -543,11 +543,7 @@ import KeychainControls from './keychain-controls.vue';
 const app = useAppStore();
 const isPageActive = useRouteActive();
 const compactHome = useMediaQuery('(max-width: 620px)');
-const { width: windowWidth } = useWindowSize();
 const rightPane = useShellRightPane();
-const keychainsWidthPx = computed(() =>
-  Math.min(380, Math.max(242, Math.round(windowWidth.value * 0.3))),
-);
 const syncHomeRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
   if (compactHome.value) {
@@ -557,20 +553,16 @@ const syncHomeRightPane = () => {
   rightPane.setConfig({
     owner: 'home',
     open: !app.keychainsCollapsed,
-    widthCss: `${keychainsWidthPx.value}px`,
+    widthCss: 'clamp(242px, 30vw, 380px)',
     gapPx: 4,
     trackClass: 'home-columns',
     keychainsCollapsed: app.keychainsCollapsed,
   });
 };
-watch(
-  [isPageActive, compactHome, () => app.keychainsCollapsed, keychainsWidthPx],
-  syncHomeRightPane,
-  {
-    immediate: true,
-    flush: 'sync',
-  },
-);
+watch([isPageActive, compactHome, () => app.keychainsCollapsed], syncHomeRightPane, {
+  immediate: true,
+  flush: 'sync',
+});
 onDeactivated(() => rightPane?.resetConfig('home'));
 onBeforeUnmount(() => rightPane?.resetConfig('home'));
 const hostStore = useConnectionStore();

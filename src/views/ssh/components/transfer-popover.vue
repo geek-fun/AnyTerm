@@ -71,11 +71,16 @@ const action = async (job: Transfer, command: string) => {
 <template>
   <PopoverRoot v-model:open="opened">
     <PopoverTrigger as-child>
-      <Button variant="outline" size="sm" class="h-7 px-2.5 text-xs gap-1.5">
-        <ArrowDownUp :size="14" aria-hidden="true" />
-        {{ t('files.transfers') }}
-        <span v-if="activeCount || attentionCount" class="transfer-count">
-          {{ activeCount + attentionCount }}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="relative h-7 w-7 text-muted-foreground hover:text-foreground"
+        :aria-label="t('files.transfers')"
+        :title="t('files.transfers')"
+      >
+        <ArrowDownUp :size="15" aria-hidden="true" />
+        <span v-if="activeCount || attentionCount" class="transfer-count" aria-hidden="true">
+          {{ activeCount + attentionCount > 99 ? '99+' : activeCount + attentionCount }}
         </span>
       </Button>
     </PopoverTrigger>
@@ -83,7 +88,7 @@ const action = async (job: Transfer, command: string) => {
       <PopoverContent
         align="end"
         :side-offset="7"
-        class="transfer-popover"
+        class="app-popover transfer-popover"
         :aria-label="t('files.transfers')"
       >
         <h2>{{ t('files.transfers') }}</h2>
@@ -166,8 +171,24 @@ const action = async (job: Transfer, command: string) => {
 
 <style scoped>
 .transfer-count {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-end: 1px;
+  display: inline-flex;
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 3px;
+  border-radius: 9999px;
+  align-items: center;
+  justify-content: center;
+  background: hsl(var(--secondary));
+  border: 1px solid hsl(var(--border));
+  color: hsl(var(--foreground));
+  font-size: 10px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: hsl(var(--muted-foreground));
+  line-height: 1;
+  pointer-events: none;
 }
 .transfer-popover {
   z-index: 35;
