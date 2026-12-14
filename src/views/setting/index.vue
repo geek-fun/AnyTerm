@@ -1,7 +1,6 @@
 <template>
-  <section class="settings-view" aria-labelledby="settings-title">
+  <section class="settings-view" aria-labelledby="settings-section-heading">
     <aside class="settings-sidebar">
-      <h1 id="settings-title">{{ $t('navigation.settings') }}</h1>
       <nav :aria-label="$t('setting.sections')">
         <RouterLink
           v-for="section in sections"
@@ -25,13 +24,12 @@
     <section class="settings-panel" aria-labelledby="settings-section-heading">
       <header class="settings-panel-header">
         <h2 id="settings-section-heading">{{ $t(activeSection.title) }}</h2>
-        <p>{{ $t(activeSection.description) }}</p>
       </header>
 
       <div v-if="activeSection.id === 'general'" class="setting-row">
         <div class="setting-label">
           <Label for="settings-language">{{ $t('setting.language') }}</Label>
-          <p id="settings-language-help">{{ $t('setting.languageHelp') }}</p>
+          <p id="settings-language-help" class="sr-only">{{ $t('setting.languageHelp') }}</p>
         </div>
         <Select :model-value="app.languageType" @update:model-value="setLanguage">
           <SelectTrigger
@@ -52,7 +50,7 @@
       <div v-else-if="activeSection.id === 'appearance'" class="setting-row theme-setting">
         <div class="setting-label">
           <h3 id="settings-theme-label">{{ $t('setting.theme') }}</h3>
-          <p id="settings-theme-help">{{ $t('setting.themeHelp') }}</p>
+          <p id="settings-theme-help" class="sr-only">{{ $t('setting.themeHelp') }}</p>
         </div>
         <RadioGroup
           :model-value="String(app.themeType)"
@@ -210,40 +208,35 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
 }
 
 .settings-sidebar {
-  border-inline-end: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
-  padding: 20px 12px;
-}
-
-.settings-sidebar h1 {
-  margin: 0 8px 16px;
-  font-size: 18px;
-  font-weight: 640;
-  letter-spacing: -0.02em;
+  border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--chrome));
+  padding: 14px 10px;
 }
 
 .settings-sidebar nav {
   display: grid;
-  gap: 4px;
+  gap: 3px;
 }
 
 .settings-sidebar a {
   display: flex;
-  min-height: 36px;
+  min-height: 34px;
   align-items: center;
   gap: 8px;
-  border-radius: 5px;
-  padding: 5px 8px;
+  border-radius: 6px;
+  padding: 5px 10px;
   color: hsl(var(--muted-foreground));
+  font-size: 13px;
 }
 
-.settings-sidebar a[aria-current='page'],
 .settings-sidebar a:hover {
-  background: hsl(var(--accent));
+  background: var(--list-hover-bg, hsl(var(--accent)));
   color: hsl(var(--foreground));
 }
 
 .settings-sidebar a[aria-current='page'] {
+  background: var(--list-active-bg, hsl(var(--selection)));
+  color: hsl(var(--foreground));
   font-weight: 600;
 }
 
@@ -252,20 +245,20 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
   max-width: 720px;
   min-width: 0;
   justify-self: center;
-  padding: clamp(24px, 4vw, 48px) clamp(16px, 3vw, 32px);
+  padding: clamp(18px, 3vw, 28px) clamp(16px, 3vw, 32px);
 }
 
 .settings-panel-header {
   display: grid;
-  gap: 6px;
-  margin-block-end: 28px;
+  gap: 4px;
+  margin-block-end: 18px;
 }
 
 .settings-panel-header h2 {
-  font-size: 25px;
+  font-size: 18px;
   font-weight: 640;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
 }
 
 .settings-panel-header p,

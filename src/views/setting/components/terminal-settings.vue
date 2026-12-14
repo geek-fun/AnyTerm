@@ -32,7 +32,7 @@
         </Select>
       </div>
       <div class="preference-row">
-        <p class="muted">{{ $t('terminalExperience.importHelp') }}</p>
+        <p class="sr-only">{{ $t('terminalExperience.importHelp') }}</p>
         <div class="preference-actions">
           <Button
             type="button"
@@ -89,7 +89,7 @@
         </div>
       </form>
       <div class="preference-row">
-        <p id="terminal-history-help" class="muted">{{ $t('terminalExperience.historyHelp') }}</p>
+        <p id="terminal-history-help" class="sr-only">{{ $t('terminalExperience.historyHelp') }}</p>
         <div class="preference-actions">
           <Button
             type="button"

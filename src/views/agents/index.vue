@@ -1,7 +1,6 @@
 <template>
   <section class="agents-page">
-    <header class="page-header">
-      <h1>{{ $t('navigation.agents') }}</h1>
+    <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="segmented" role="group" :aria-label="$t('agents.views')">
         <button
           v-for="item in views"
@@ -13,7 +12,7 @@
           {{ $t(item.label) }}
         </button>
       </div>
-    </header>
+    </Teleport>
     <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
     <div v-if="view === 'activity'" class="agents-columns">
       <section class="agent-pane" aria-labelledby="requests-title">
@@ -156,6 +155,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { Button } from '@/components/ui/button';
+import { useRouteActive } from '@/composables';
 import { accountStatus, refreshAccount } from '@/common/account';
 import {
   applyMcpState,
@@ -178,6 +178,7 @@ import {
 
 const route = useRoute();
 const router = useRouter();
+const isPageActive = useRouteActive();
 const hostStore = useConnectionStore();
 const sessionStore = useSessionStore();
 const view = computed(() => (route.query.view === 'access' ? 'access' : 'activity'));

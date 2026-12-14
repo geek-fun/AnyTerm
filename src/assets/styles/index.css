@@ -221,25 +221,6 @@ body {
   }
 }
 
-.page-header {
-  display: flex;
-  min-height: 74px;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  border-block-end: 1px solid hsl(var(--border));
-  padding: 13px var(--page-gutter);
-}
-
-.page-header h1 {
-  font-size: 25px;
-  font-weight: 640;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-}
-
 .section-heading {
   display: flex;
   min-height: 30px;

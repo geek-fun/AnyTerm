@@ -1,14 +1,19 @@
 <template>
   <section class="monitoring-page">
-    <header class="page-header">
-      <h1>{{ $t('navigation.monitoring') }}</h1>
-      <div v-if="hosts.length" class="monitor-controls">
+    <Teleport v-if="isPageActive && hosts.length" to="#app-main-bar-actions" defer>
+      <div class="monitor-controls">
         <MonitorInterval v-model="monitoring.dashboardInterval" />
-        <Button id="monitoring-run" type="button" @click="running = !running">
+        <Button
+          id="monitoring-run"
+          type="button"
+          size="sm"
+          class="h-7 px-2.5 text-xs"
+          @click="running = !running"
+        >
           {{ $t(running ? 'monitoring.pause' : 'monitoring.start') }}
         </Button>
       </div>
-    </header>
+    </Teleport>
 
     <p v-if="loadError" class="page-notice" role="alert">{{ $t('monitoring.loadFailed') }}</p>
     <div v-if="loading && !hosts.length" class="empty-page" role="status">
@@ -159,6 +164,7 @@
 import { Activity, RotateCw, Terminal } from 'lucide-vue-next';
 import { toast } from 'vue-sonner';
 import { Button } from '@/components/ui/button';
+import { useRouteActive } from '@/composables';
 import { useLang } from '@/lang';
 import { useConnectionStore, useSessionStore, type Connection } from '@/store';
 import { latestSample, useMonitoringStore, type MonitorStatus } from '@/store/monitoringStore';
@@ -172,6 +178,7 @@ defineOptions({ name: 'MonitoringView' });
 
 const router = useRouter();
 const route = useRoute();
+const isPageActive = useRouteActive();
 const { t } = useLang();
 const { sampleTime, formatUptime, errorLabel } = useMetricLabels();
 const connections = useConnectionStore();
@@ -267,8 +274,7 @@ const openTerminal = (host: Connection) => {
   gap: 16px;
 }
 .monitor-content {
-  padding-inline: var(--page-gutter);
-  padding-block-end: 24px;
+  padding: 16px var(--page-gutter) 24px;
 }
 .monitor-controls,
 .monitor-heading {

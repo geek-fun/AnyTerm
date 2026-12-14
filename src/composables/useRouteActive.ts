@@ -1,11 +1,8 @@
-import { onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
+import { onActivated, onDeactivated, onUnmounted, ref } from 'vue';
 
 export const useRouteActive = () => {
-  const active = ref(false);
+  const active = ref(true);
 
-  onMounted(() => {
-    active.value = true;
-  });
   onActivated(() => {
     active.value = true;
   });

@@ -1,6 +1,7 @@
 <template>
   <div
     class="app-shell"
+    :class="{ 'app-shell--ready': shellReady }"
     :data-sidebar-collapsed="app.sidebarCollapsed"
     :data-pane-open="rightPane.config.value.open || undefined"
     :style="{
@@ -21,7 +22,10 @@
       class="app-main-track"
       :class="[
         rightPane.config.value.trackClass,
-        { 'app-main-track--pane-open': rightPane.config.value.open },
+        {
+          'app-main-track--pane-open': rightPane.config.value.open,
+          'app-main-track--instant': suppressPaneTransition,
+        },
       ]"
       :data-keychains-collapsed="rightPane.config.value.keychainsCollapsed"
       @transitionend="handleRightPaneTransitionEnd"
@@ -113,7 +117,7 @@ import {
   sameShortcut,
 } from '@/common/terminalShortcuts';
 
-const RIGHT_PANE_CLOSE_FALLBACK_MS = 260;
+const RIGHT_PANE_CLOSE_FALLBACK_MS = 300;
 
 const app = useAppStore();
 const route = useRoute();
@@ -145,7 +149,10 @@ const showWindowControlsInPane = computed(
 );
 const rightPane = provideShellRightPane(showWindowControlsInPane);
 const mainTrack = ref<HTMLElement>();
+const shellReady = ref(false);
+const suppressPaneTransition = ref(false);
 let closePaneTimer: ReturnType<typeof setTimeout> | undefined;
+let resetTransitionFrame: number | undefined;
 
 const clearClosePaneTimer = () => {
   if (closePaneTimer !== undefined) {
@@ -155,6 +162,22 @@ const clearClosePaneTimer = () => {
 };
 
 watch(
+  () => route.name,
+  (next, previous) => {
+    if (!previous || next === previous) return;
+    suppressPaneTransition.value = true;
+    if (resetTransitionFrame !== undefined) cancelAnimationFrame(resetTransitionFrame);
+    resetTransitionFrame = requestAnimationFrame(() => {
+      resetTransitionFrame = requestAnimationFrame(() => {
+        suppressPaneTransition.value = false;
+        resetTransitionFrame = undefined;
+      });
+    });
+  },
+  { flush: 'sync' },
+);
+
+watch(
   () => rightPane.config.value.open,
   open => {
     clearClosePaneTimer();
@@ -162,7 +185,7 @@ watch(
       rightPane.rendered.value = true;
       return;
     }
-    if (reducedMotion.value === 'reduce') {
+    if (suppressPaneTransition.value || reducedMotion.value === 'reduce') {
       rightPane.rendered.value = false;
       return;
     }
@@ -171,7 +194,7 @@ watch(
       if (!rightPane.config.value.open) rightPane.rendered.value = false;
     }, RIGHT_PANE_CLOSE_FALLBACK_MS);
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
 );
 
 const handleRightPaneTransitionEnd = (event: TransitionEvent) => {
@@ -339,6 +362,9 @@ const syncClipboardAccelerators = () => {
 const syncAfterFocus = () => queueMicrotask(syncClipboardAccelerators);
 
 onMounted(() => {
+  requestAnimationFrame(() => {
+    shellReady.value = true;
+  });
   window.addEventListener('keydown', onShortcut, true);
   if (isMacShortcuts && isTauri()) {
     document.addEventListener('focusin', syncAfterFocus);
@@ -393,6 +419,7 @@ watch(
 onBeforeUnmount(() => {
   disposed = true;
   clearClosePaneTimer();
+  if (resetTransitionFrame !== undefined) cancelAnimationFrame(resetTransitionFrame);
   unlistenVault?.();
   routeFade?.cancel();
   window.removeEventListener('keydown', onShortcut, true);
@@ -406,7 +433,7 @@ onBeforeUnmount(() => {
   --sidebar-width: 154px;
   --sidebar-duration: 190ms;
   --sidebar-easing: cubic-bezier(0.32, 0.72, 0.35, 1);
-  --right-pane-duration: 200ms;
+  --right-pane-duration: 240ms;
 
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -484,17 +511,22 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .app-shell {
+  .app-shell--ready {
     transition: grid-template-columns var(--sidebar-duration) var(--sidebar-easing);
   }
 
-  .app-main-track {
+  .app-shell--ready .app-main-track {
     transition: grid-template-columns var(--right-pane-duration) cubic-bezier(0.32, 0, 0.24, 1);
   }
 
-  .app-right-pane {
+  .app-shell--ready .app-right-pane {
     transition: opacity var(--right-pane-duration) ease-out;
   }
+}
+
+.app-main-track--instant,
+.app-main-track--instant .app-right-pane {
+  transition-duration: 0s !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

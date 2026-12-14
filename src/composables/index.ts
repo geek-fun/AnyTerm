@@ -6,5 +6,6 @@ export {
   useShellRightPane,
   type ShellRightPaneConfig,
   type ShellRightPaneContext,
+  type ShellRightPaneOwner,
 } from './useShellRightPane';
 export { shouldReserveMacTrafficLightInset, useWindowControls } from './useWindowControls';
