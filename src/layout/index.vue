@@ -1,26 +1,67 @@
 <template>
-  <div class="app-shell" :data-sidebar-collapsed="app.sidebarCollapsed">
-    <AppSidebar @palette="togglePalette" @local-shell="openLocalShell" />
-    <div class="app-content">
-      <div
-        v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
-        class="vault-notice"
-      >
-        <span role="status">{{ $t('vault.locked') }}</span>
-        <Button variant="link" as-child>
-          <RouterLink :to="{ name: 'Settings', query: { section: 'vault' } }">
-            {{ $t('vault.unlock') }}
-          </RouterLink>
-        </Button>
-      </div>
+  <div
+    class="app-shell"
+    :data-sidebar-collapsed="app.sidebarCollapsed"
+    :data-pane-open="rightPane.config.value.open || undefined"
+    :style="{
+      '--app-traffic-light-clearance': trafficLightClearance,
+      '--right-pane-gap': rightPane.config.value.open ? `${rightPane.config.value.gapPx}px` : '0px',
+      '--right-pane-track': rightPane.config.value.open ? rightPane.config.value.widthCss : '0px',
+    }"
+  >
+    <AppSidebar
+      :reserve-traffic-lights="reserveTrafficLights"
+      :compact-mac-clearance="compactMacClearance"
+      :show-compact-window-controls="compactShell && showWindowControls"
+      @palette="togglePalette"
+      @local-shell="openLocalShell"
+    />
+    <div
+      ref="mainTrack"
+      class="app-main-track"
+      :class="[
+        rightPane.config.value.trackClass,
+        { 'app-main-track--pane-open': rightPane.config.value.open },
+      ]"
+      :data-keychains-collapsed="rightPane.config.value.keychainsCollapsed"
+      @transitionend="handleRightPaneTransitionEnd"
+    >
       <main ref="viewport" class="app-main">
-        <RouterView v-slot="{ Component }">
-          <KeepAlive :include="cachedViews">
-            <component :is="Component" />
-          </KeepAlive>
-        </RouterView>
+        <AppMainBar
+          :page-title="pageTitle"
+          :show-window-controls="
+            !compactShell && showWindowControls && !rightPane.config.value.open
+          "
+        />
+        <div
+          v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
+          class="vault-notice"
+        >
+          <span role="status">{{ $t('vault.locked') }}</span>
+          <Button variant="link" as-child>
+            <RouterLink :to="{ name: 'Settings', query: { section: 'vault' } }">
+              {{ $t('vault.unlock') }}
+            </RouterLink>
+          </Button>
+        </div>
+        <div class="app-main-body">
+          <RouterView v-slot="{ Component }">
+            <KeepAlive :include="cachedViews">
+              <component :is="Component" />
+            </KeepAlive>
+          </RouterView>
+        </div>
       </main>
+      <aside
+        v-show="rightPane.rendered.value"
+        id="app-right-pane"
+        class="app-right-pane"
+        :data-open="rightPane.config.value.open || undefined"
+        :aria-hidden="!rightPane.config.value.open"
+        :inert="!rightPane.config.value.open"
+      />
     </div>
+    <LinuxResizeHandles />
     <CommandPalette ref="palette" :actions="actions" />
     <ShortcutsDialog
       v-model:open="shortcutsOpen"
@@ -31,12 +72,19 @@
 </template>
 
 <script setup lang="ts">
-import { useMediaQuery } from '@vueuse/core';
+import { useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Button } from '@/components/ui/button';
+import { AppMainBar, LinuxResizeHandles } from '@/components/layout';
 import type { VaultStatus } from '@/common/vault';
 import { useVaultStore } from '@/store/vaultStore';
+import {
+  provideShellRightPane,
+  shouldReserveMacTrafficLightInset,
+  usePlatform,
+  useWindowControls,
+} from '@/composables';
 import AppSidebar from './components/the-aside.vue';
 import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
 import { useLang } from '@/lang';
@@ -60,10 +108,12 @@ import {
   ignoreShortcutEvent,
   assignedShortcut,
   defaultTerminalShortcuts,
-  isMac,
+  isMac as isMacShortcuts,
   readTerminalShortcut,
   sameShortcut,
 } from '@/common/terminalShortcuts';
+
+const RIGHT_PANE_CLOSE_FALLBACK_MS = 260;
 
 const app = useAppStore();
 const route = useRoute();
@@ -71,6 +121,67 @@ const router = useRouter();
 const { t } = useLang();
 const hostStore = useConnectionStore();
 const sessions = useSessionStore();
+const compactShell = useMediaQuery('(max-width: 790px)');
+const reducedMotion = usePreferredReducedMotion();
+const { isMac, platformReady } = usePlatform();
+const { isFullscreen } = useWindowControls();
+
+const reserveTrafficLights = computed(() =>
+  shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value, !compactShell.value),
+);
+const compactMacClearance = computed(() =>
+  shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value, compactShell.value),
+);
+const showWindowControls = computed(() => platformReady.value && !isMac.value);
+const trafficLightClearance = computed(() =>
+  reserveTrafficLights.value && app.sidebarCollapsed ? '32px' : '0px',
+);
+const pageTitle = computed(() =>
+  typeof route.meta.titleKey === 'string' ? t(route.meta.titleKey) : 'AnyTerm',
+);
+
+const showWindowControlsInPane = computed(
+  () => !compactShell.value && showWindowControls.value && rightPane.config.value.open,
+);
+const rightPane = provideShellRightPane(showWindowControlsInPane);
+const mainTrack = ref<HTMLElement>();
+let closePaneTimer: ReturnType<typeof setTimeout> | undefined;
+
+const clearClosePaneTimer = () => {
+  if (closePaneTimer !== undefined) {
+    clearTimeout(closePaneTimer);
+    closePaneTimer = undefined;
+  }
+};
+
+watch(
+  () => rightPane.config.value.open,
+  open => {
+    clearClosePaneTimer();
+    if (open) {
+      rightPane.rendered.value = true;
+      return;
+    }
+    if (reducedMotion.value === 'reduce') {
+      rightPane.rendered.value = false;
+      return;
+    }
+    closePaneTimer = setTimeout(() => {
+      closePaneTimer = undefined;
+      if (!rightPane.config.value.open) rightPane.rendered.value = false;
+    }, RIGHT_PANE_CLOSE_FALLBACK_MS);
+  },
+  { immediate: true },
+);
+
+const handleRightPaneTransitionEnd = (event: TransitionEvent) => {
+  if (event.target !== mainTrack.value || event.propertyName !== 'grid-template-columns') return;
+  if (!rightPane.config.value.open) {
+    clearClosePaneTimer();
+    rightPane.rendered.value = false;
+  }
+};
+
 const palette = useTemplateRef<InstanceType<typeof CommandPalette>>('palette');
 const terminalActions = shallowRef<PaletteAction[]>([]);
 provide(terminalPaletteActions, terminalActions);
@@ -229,7 +340,7 @@ const syncAfterFocus = () => queueMicrotask(syncClipboardAccelerators);
 
 onMounted(() => {
   window.addEventListener('keydown', onShortcut, true);
-  if (isMac && isTauri()) {
+  if (isMacShortcuts && isTauri()) {
     document.addEventListener('focusin', syncAfterFocus);
     document.addEventListener('focusout', syncAfterFocus);
   }
@@ -281,6 +392,7 @@ watch(
 
 onBeforeUnmount(() => {
   disposed = true;
+  clearClosePaneTimer();
   unlistenVault?.();
   routeFade?.cancel();
   window.removeEventListener('keydown', onShortcut, true);
@@ -294,10 +406,12 @@ onBeforeUnmount(() => {
   --sidebar-width: 154px;
   --sidebar-duration: 190ms;
   --sidebar-easing: cubic-bezier(0.32, 0.72, 0.35, 1);
+  --right-pane-duration: 200ms;
 
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100%;
+  background: hsl(var(--chrome));
 }
 
 .app-shell[data-sidebar-collapsed='true'] {
@@ -305,37 +419,89 @@ onBeforeUnmount(() => {
   --sidebar-duration: 150ms;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .app-shell {
-    transition: grid-template-columns var(--sidebar-duration) var(--sidebar-easing);
-  }
-}
-
-.app-content {
-  display: flex;
+.app-main-track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--right-pane-gap, 0px) var(--right-pane-track, 0px);
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
+  background: hsl(var(--chrome));
+}
+
+.app-main {
+  position: relative;
+  grid-column: 1;
+  display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: hsl(var(--background));
+}
+
+.app-main-track--pane-open .app-main {
+  border-start-end-radius: var(--radius);
+  border-end-end-radius: var(--radius);
+  border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
 }
 
 .vault-notice {
   display: flex;
-  min-height: 38px;
+  min-height: 36px;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline: 16px;
-  border-block-end: 1px solid hsl(var(--border));
+  padding-inline: 14px;
+  border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   background: hsl(var(--surface));
   font-size: 13px;
 }
 
-.app-main {
+.app-main-body {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  min-height: 0;
   overflow: auto;
+}
+
+.app-right-pane {
+  grid-column: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-start-start-radius: var(--radius);
+  border-end-start-radius: var(--radius);
+  border-inline-start: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--background));
+  opacity: 0;
+}
+
+.app-right-pane[data-open='true'] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell {
+    transition: grid-template-columns var(--sidebar-duration) var(--sidebar-easing);
+  }
+
+  .app-main-track {
+    transition: grid-template-columns var(--right-pane-duration) cubic-bezier(0.32, 0, 0.24, 1);
+  }
+
+  .app-right-pane {
+    transition: opacity var(--right-pane-duration) ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-main-track {
+    --right-pane-duration: 0s;
+    transition-duration: 0s;
+  }
 }
 
 @media (max-width: 790px) {

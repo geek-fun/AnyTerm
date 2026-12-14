@@ -1,6 +1,16 @@
 <template>
-  <aside class="sidebar" :data-collapsed="app.sidebarCollapsed">
-    <div class="sidebar-heading">
+  <aside
+    class="sidebar"
+    :data-collapsed="app.sidebarCollapsed"
+    :data-compact-mac="compactMacClearance || undefined"
+  >
+    <div
+      v-if="reserveTrafficLights"
+      class="sidebar-traffic-inset"
+      data-tauri-drag-region
+      aria-hidden="true"
+    />
+    <div class="sidebar-heading" data-tauri-drag-region>
       <Tooltip>
         <TooltipTrigger as-child>
           <button
@@ -20,9 +30,6 @@
         </TooltipTrigger>
         <TooltipContent side="right">{{ $t(toggleLabel) }}</TooltipContent>
       </Tooltip>
-      <div class="brand" :aria-hidden="app.sidebarCollapsed">
-        <span><Terminal :size="15" aria-hidden="true" /></span>AnyTerm
-      </div>
     </div>
     <nav id="app-navigation" class="navigation" :aria-label="$t('navigation.main')">
       <Tooltip v-for="item in navigation" :key="item.name">
@@ -110,6 +117,7 @@
           {{ $t('navigation.settings') }}
         </TooltipContent>
       </Tooltip>
+      <WindowControls v-if="showCompactWindowControls" class="sidebar-window-controls" />
     </div>
   </aside>
 </template>
@@ -136,8 +144,15 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import LocalShellItems from '@/components/terminal/local-shell-items.vue';
+import WindowControls from '@/components/layout/WindowControls.vue';
 import { refreshLocalShells, type LocalShell } from '@/common/localShells';
 import { shortcutLabel } from '@/common/terminalShortcuts';
+
+defineProps<{
+  reserveTrafficLights?: boolean;
+  compactMacClearance?: boolean;
+  showCompactWindowControls?: boolean;
+}>();
 
 const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
 const sessions = useSessionStore();
@@ -169,38 +184,25 @@ const navigation = [
   min-width: 0;
   overflow: hidden;
   flex-direction: column;
-  gap: 16px;
-  border-inline-end: 1px solid hsl(var(--border));
-  background: hsl(var(--sidebar));
-  padding: 12px 6px 10px;
+  gap: 8px;
+  border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  background: hsl(var(--chrome));
+  padding: 0 8px 10px;
+}
+
+.sidebar-traffic-inset {
+  height: 40px;
+  flex-shrink: 0;
 }
 
 .sidebar-heading {
   display: flex;
-  min-height: 36px;
+  height: 40px;
   align-items: center;
-  gap: 5px;
 }
 
-.brand {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 7px;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-}
-
-.brand span {
-  display: grid;
-  width: 27px;
-  height: 27px;
-  place-items: center;
-  border-radius: 6px;
-  background: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
+.sidebar[data-collapsed='true'] .sidebar-heading {
+  justify-content: center;
 }
 
 .navigation,
@@ -294,7 +296,7 @@ const navigation = [
   overflow: hidden;
 }
 
-.sidebar[data-collapsed='true'] :is(.brand, .sidebar-label) {
+.sidebar[data-collapsed='true'] .sidebar-label {
   opacity: 0;
 }
 
@@ -309,7 +311,7 @@ const navigation = [
     transition: transform 150ms ease-out;
   }
 
-  .sidebar :is(.brand, .sidebar-label) {
+  .sidebar .sidebar-label {
     transition: opacity var(--sidebar-duration) var(--sidebar-easing);
   }
 }
@@ -321,8 +323,24 @@ const navigation = [
     align-items: center;
     gap: 4px 10px;
     border-inline-end: 0;
-    border-block-end: 1px solid hsl(var(--border));
-    padding: 6px 10px;
+    border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+    padding: 4px 10px;
+  }
+
+  .sidebar[data-compact-mac] {
+    padding-inline-start: 78px;
+  }
+
+  .sidebar-traffic-inset {
+    display: none;
+  }
+
+  .sidebar-heading {
+    height: 36px;
+  }
+
+  .sidebar-window-controls {
+    margin-inline-end: -10px;
   }
 
   .navigation,

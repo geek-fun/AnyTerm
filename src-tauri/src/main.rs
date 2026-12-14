@@ -595,6 +595,46 @@ fn use_webview_clipboard_shortcuts(enabled: bool) {
     }
 }
 
+const MIN_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
+
+#[tauri::command]
+fn host_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+fn clamp_window_to_monitor(window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let (Ok(size), Ok(position)) = (window.outer_size(), window.outer_position()) else {
+        return;
+    };
+    let factor = monitor.scale_factor();
+    let (min_w, min_h) = MIN_WINDOW_SIZE;
+    let min_width = (min_w * factor).round() as u32;
+    let min_height = (min_h * factor).round() as u32;
+    let monitor_origin = monitor.position();
+    let monitor_size = monitor.size();
+
+    let width = size.width.max(min_width).min(monitor_size.width);
+    let height = size.height.max(min_height).min(monitor_size.height);
+    let x = position.x.clamp(
+        monitor_origin.x,
+        monitor_origin.x + monitor_size.width as i32 - width as i32,
+    );
+    let y = position.y.clamp(
+        monitor_origin.y,
+        monitor_origin.y + monitor_size.height as i32 - height as i32,
+    );
+
+    if width != size.width || height != size.height {
+        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    }
+    if x != position.x || y != position.y {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -650,9 +690,16 @@ fn main() {
                 log::error!("Could not load custom AnyTerm command rules");
             }
             mcp_bridge::restore(app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                clamp_window_to_monitor(&window);
+                #[cfg(not(target_os = "macos"))]
+                let _ = window.set_decorations(false);
+                let _ = window.show();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            host_platform,
             storage::vault_status,
             storage::vault_unlock,
             storage::vault_lock,

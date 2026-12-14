@@ -22,6 +22,7 @@ export default defineConfig({
       border: 'hsl(var(--border))',
       input: 'hsl(var(--input))',
       ring: 'hsl(var(--ring))',
+      chrome: 'hsl(var(--chrome))',
       background: 'hsl(var(--background))',
       foreground: 'hsl(var(--foreground))',
       primary: {

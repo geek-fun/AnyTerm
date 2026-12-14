@@ -98,6 +98,11 @@ export const enUS = {
     loading: 'Loading…',
     retry: 'Retry',
   },
+  window: {
+    minimize: 'Minimize',
+    maximize: 'Maximize',
+    restore: 'Restore window',
+  },
   home: {
     addItem: 'Add host or keychain',
     hosts: 'Hosts',

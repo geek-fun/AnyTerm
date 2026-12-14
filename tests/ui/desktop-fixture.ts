@@ -40,6 +40,7 @@ export const installDesktopFixture = ({
   echoTerminalInput = false,
   localCursorReport = false,
   monitoringHosts = 0,
+  platform = undefined as 'macos' | 'windows' | 'linux' | undefined,
 }) => {
   const hosts = new Map<string, unknown>([
     [
@@ -781,7 +782,24 @@ export const installDesktopFixture = ({
           case 'install_app_update':
           case 'plugin:resources|close':
           case 'plugin:process|restart':
+          case 'plugin:window|minimize':
+          case 'plugin:window|toggle_maximize':
+          case 'plugin:window|close':
+          case 'plugin:window|start_dragging':
+          case 'plugin:window|start_resize_dragging':
             return;
+          case 'host_platform':
+            return (
+              platform ??
+              (/Mac/.test(navigator.platform)
+                ? 'macos'
+                : /Win/.test(navigator.platform)
+                  ? 'windows'
+                  : 'linux')
+            );
+          case 'plugin:window|is_maximized':
+          case 'plugin:window|is_fullscreen':
+            return false;
           case 'plugin:app|version':
             return '0.0.0-test';
           default:
