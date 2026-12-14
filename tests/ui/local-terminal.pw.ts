@@ -17,7 +17,7 @@ test('refreshes shell discovery and launches a newly installed WSL distribution'
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
   const launcher = page.getByRole('button', { name: 'Local terminal', exact: true });
-  await expect(launcher).not.toHaveAttribute('title');
+  await expect(launcher).toHaveAttribute('title', 'Local terminal');
   await launcher.focus();
   await launcher.press('Enter');
   await expect(page.getByRole('menuitem', { name: 'zsh', exact: true })).toBeVisible();

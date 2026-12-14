@@ -8,14 +8,15 @@
       '--app-traffic-light-clearance': trafficLightClearance,
       '--right-pane-gap': rightPane.config.value.open ? `${rightPane.config.value.gapPx}px` : '0px',
       '--right-pane-track': rightPane.config.value.open ? rightPane.config.value.widthCss : '0px',
+      '--right-pane-surface-width': rightPane.config.value.open
+        ? rightPane.config.value.widthCss
+        : lastRightPaneWidthCss,
     }"
   >
     <AppSidebar
       :reserve-traffic-lights="reserveTrafficLights"
       :compact-mac-clearance="compactMacClearance"
       :show-compact-window-controls="compactShell && showWindowControls"
-      @palette="togglePalette"
-      @local-shell="openLocalShell"
     />
     <div
       ref="mainTrack"
@@ -24,18 +25,21 @@
         rightPane.config.value.trackClass,
         {
           'app-main-track--pane-open': rightPane.config.value.open,
+          'app-main-track--pane-rendered': rightPane.rendered.value,
           'app-main-track--instant': suppressPaneTransition,
         },
       ]"
       :data-keychains-collapsed="rightPane.config.value.keychainsCollapsed"
       @transitionend="handleRightPaneTransitionEnd"
     >
-      <main ref="viewport" class="app-main">
+      <main class="app-main">
         <AppMainBar
           :page-title="pageTitle"
           :show-window-controls="
             !compactShell && showWindowControls && !rightPane.config.value.open
           "
+          @palette="togglePalette"
+          @local-shell="openLocalShell"
         />
         <div
           v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
@@ -48,7 +52,7 @@
             </RouterLink>
           </Button>
         </div>
-        <div class="app-main-body">
+        <div ref="viewport" class="app-main-body">
           <RouterView v-slot="{ Component }">
             <KeepAlive :include="cachedViews">
               <component :is="Component" />
@@ -58,12 +62,13 @@
       </main>
       <aside
         v-show="rightPane.rendered.value"
-        id="app-right-pane"
         class="app-right-pane"
         :data-open="rightPane.config.value.open || undefined"
         :aria-hidden="!rightPane.config.value.open"
         :inert="!rightPane.config.value.open"
-      />
+      >
+        <div id="app-right-pane" class="app-right-pane-surface" />
+      </aside>
     </div>
     <LinuxResizeHandles />
     <CommandPalette ref="palette" :actions="actions" />
@@ -151,6 +156,7 @@ const rightPane = provideShellRightPane(showWindowControlsInPane);
 const mainTrack = ref<HTMLElement>();
 const shellReady = ref(false);
 const suppressPaneTransition = ref(false);
+const lastRightPaneWidthCss = ref('320px');
 let closePaneTimer: ReturnType<typeof setTimeout> | undefined;
 let resetTransitionFrame: number | undefined;
 
@@ -175,6 +181,14 @@ watch(
     });
   },
   { flush: 'sync' },
+);
+
+watch(
+  () => [rightPane.config.value.open, rightPane.config.value.widthCss] as const,
+  ([open, widthCss]) => {
+    if (open && widthCss) lastRightPaneWidthCss.value = widthCss;
+  },
+  { immediate: true, flush: 'sync' },
 );
 
 watch(
@@ -406,11 +420,11 @@ watch(
     const opacity =
       routeFade?.pending || routeFade?.playState === 'running'
         ? getComputedStyle(element).opacity
-        : 0.82;
+        : 0.84;
     routeFade?.cancel();
     routeFade = element.animate([{ opacity }, { opacity: 1 }], {
       duration: 150,
-      easing: 'ease-out',
+      easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
     });
   },
   { flush: 'post' },
@@ -431,9 +445,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .app-shell {
   --sidebar-width: 178px;
-  --sidebar-duration: 190ms;
-  --sidebar-easing: cubic-bezier(0.32, 0.72, 0.35, 1);
-  --right-pane-duration: 240ms;
+  --sidebar-duration: 200ms;
+  --sidebar-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  --right-pane-duration: 220ms;
 
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -466,10 +480,24 @@ onBeforeUnmount(() => {
   background: hsl(var(--background));
 }
 
-.app-main-track--pane-open .app-main {
+.app-main::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.app-main-track--pane-open .app-main,
+.app-main-track--pane-rendered .app-main {
   border-start-end-radius: var(--radius);
   border-end-end-radius: var(--radius);
-  border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+}
+
+.app-main-track--pane-open .app-main::after {
+  opacity: 1;
 }
 
 .vault-notice {
@@ -501,9 +529,23 @@ onBeforeUnmount(() => {
   overflow: hidden;
   border-start-start-radius: var(--radius);
   border-end-start-radius: var(--radius);
+  opacity: 0;
+}
+
+.app-right-pane-surface {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--right-pane-surface-width, 320px);
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-start-start-radius: var(--radius);
+  border-end-start-radius: var(--radius);
   border-inline-start: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   background: hsl(var(--background));
-  opacity: 0;
 }
 
 .app-right-pane[data-open='true'] {
@@ -516,11 +558,19 @@ onBeforeUnmount(() => {
   }
 
   .app-shell--ready .app-main-track {
-    transition: grid-template-columns var(--right-pane-duration) cubic-bezier(0.32, 0, 0.24, 1);
+    transition: grid-template-columns var(--right-pane-duration) cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-shell--ready .app-main::after {
+    transition: opacity var(--right-pane-duration) cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .app-shell--ready .app-right-pane {
-    transition: opacity var(--right-pane-duration) ease-out;
+    transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1);
+  }
+
+  .app-shell--ready .app-right-pane[data-open='true'] {
+    transition: opacity var(--right-pane-duration) cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
 

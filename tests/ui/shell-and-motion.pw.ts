@@ -12,12 +12,52 @@ test('all five routes share a unified 40px top bar and desktop right columns rea
   await expect(bar).toBeVisible();
   expect((await bar.boundingBox())?.height).toBe(40);
   expect((await bar.boundingBox())?.y).toBe(0);
+  const mainActions = page.locator('#app-main-bar-actions');
+  const shellActions = page.locator('.app-main-bar-shell-actions');
+  const barBox = (await bar.boundingBox())!;
+  const shellActionsBox = (await shellActions.boundingBox())!;
+  expect(shellActionsBox.x + shellActionsBox.width).toBeGreaterThan(barBox.x + barBox.width - 24);
+  await expect(
+    shellActions.getByRole('button', { name: 'Local terminal', exact: true }),
+  ).toBeVisible();
+  await expect(
+    shellActions.getByRole('button', { name: 'Command palette', exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator('.sidebar').getByRole('button', { name: 'Local terminal', exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('.sidebar').getByRole('button', { name: 'Command palette', exact: true }),
+  ).toHaveCount(0);
 
-  // Keychains 3rd column on Home reaches y=0
+  // Keychains 3rd column on Home reaches y=0 and owns Add keychain + toggle icon buttons
   const keychainsHeader = page.locator('.keychains-shell-header');
   await expect(keychainsHeader).toBeVisible();
   expect((await keychainsHeader.boundingBox())?.y).toBe(0);
   expect((await keychainsHeader.boundingBox())?.height).toBe(40);
+  await expect(mainActions.getByRole('button', { name: 'Keychains', exact: true })).toHaveCount(0);
+  await expect(mainActions.getByRole('button', { name: 'Add keychain', exact: true })).toHaveCount(
+    0,
+  );
+  const addKeychain = keychainsHeader.getByRole('button', { name: 'Add keychain', exact: true });
+  const closeKeychains = keychainsHeader.getByRole('button', {
+    name: 'Close keychains',
+    exact: true,
+  });
+  await expect(keychainsHeader.locator('svg.lucide-key-round')).toBeVisible();
+  await expect(addKeychain).toBeVisible();
+  await expect(closeKeychains).toBeVisible();
+  await closeKeychains.hover();
+  const hoverTooltip = page.getByRole('tooltip', { includeHidden: true });
+  await expect(hoverTooltip).toHaveText('Close keychains');
+  await expect(hoverTooltip).toBeVisible();
+  await closeKeychains.click();
+  await expect(mainActions.getByRole('button', { name: 'Keychains', exact: true })).toBeVisible();
+  await expect(mainActions.locator('#home-keychain-count')).toHaveText('1');
+  await mainActions.getByRole('button', { name: 'Keychains', exact: true }).click();
+  await expect(
+    keychainsHeader.getByRole('button', { name: 'Close keychains', exact: true }),
+  ).toBeVisible();
 
   // Connect to host and check merged 40px Terminal bar + full-height dock column
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
@@ -54,6 +94,18 @@ test('macOS shell reserves 40px traffic-light clearance on sidebar and hides nat
   await expect(page.locator('.window-controls')).toHaveCount(0);
 });
 
+test('empty Home renders minimal landing state without redundant table headers or lines', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'No SSH hosts yet', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add host', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import hosts', exact: true })).toBeVisible();
+  await expect(page.locator('#home-hosts table')).toHaveCount(0);
+  await expect(page.locator('#home-keychains ul.keychain-list')).toHaveCount(0);
+});
+
 test('Windows shell mounts window controls at top-rightmost visible pane and keeps them anchored', async ({
   page,
 }) => {
@@ -68,7 +120,7 @@ test('Windows shell mounts window controls at top-rightmost visible pane and kee
   expect(Math.round(winCloseBox.x + winCloseBox.width)).toBe(1200);
   await expect(page.locator('.linux-resize-handle')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Keychains', exact: true }).click();
+  await page.getByRole('button', { name: 'Close keychains', exact: true }).click();
   await expect(winClose).toBeVisible();
   await expect.poll(async () => (await winClose.boundingBox())?.y).toBe(0);
   await expect
@@ -120,7 +172,7 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
   // Dialog TabsList liquid pill glides and elevates properly in dark mode
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.getByRole('link', { name: 'Home', exact: true }).click();
-  await page.getByRole('button', { name: 'Add host or keychain' }).click();
+  await page.getByRole('button', { name: 'Add or transfer hosts' }).click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
   const tabsPill = dialog.locator('.tabs-liquid-pill');

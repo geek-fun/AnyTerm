@@ -34,14 +34,18 @@
   --tabs-pill-bg: hsl(var(--background));
   --tabs-pill-shadow: 0 1px 2px 0 hsl(var(--foreground) / 0.06);
   --liquid-sheen: inset 0 1px 0 hsl(0 0% 100% / 0.85), 0 4px 12px -4px hsl(220 35% 12% / 0.14);
-  --press-open-opacity: 0.05;
-  --press-active-opacity: 0.075;
-  --motion-press: 100ms;
+  --press-overlay: hsl(220 20% 10% / 0.065);
+  --press-open-overlay: hsl(220 20% 10% / 0.04);
+  --press-solid-overlay: hsl(220 25% 4% / 0.16);
+  --press-hover-overlay: var(--press-overlay);
+  --motion-press: 65ms;
+  --motion-press-out: 145ms;
   --motion-fast: 150ms;
   --motion-normal: 200ms;
-  --motion-panel: 240ms;
-  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --motion-ease-panel: cubic-bezier(0.32, 0, 0.24, 1);
+  --motion-panel: 220ms;
+  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --motion-ease-panel: cubic-bezier(0.16, 1, 0.3, 1);
   --status-success: 149.5 43.7% 26.5%;
   --status-warning: 34.7 80.6% 28.2%;
   --terminal-background: 216 6.8% 14.3%;
@@ -89,8 +93,10 @@
   --tabs-pill-bg: hsl(var(--selection));
   --tabs-pill-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.09), 0 1px 3px 0 hsl(0 0% 0% / 0.35);
   --liquid-sheen: inset 0 1px 0 hsl(0 0% 100% / 0.14), 0 4px 14px -4px hsl(0 0% 0% / 0.45);
-  --press-open-opacity: 0.06;
-  --press-active-opacity: 0.1;
+  --press-overlay: hsl(220 20% 92% / 0.055);
+  --press-open-overlay: hsl(220 20% 92% / 0.04);
+  --press-solid-overlay: hsl(220 22% 6% / 0.14);
+  --press-hover-overlay: hsl(220 28% 3% / 0.22);
   --status-success: 148.1 34.4% 64.7%;
   --status-warning: 37.4 69.8% 64.9%;
   --terminal-background: 220 8.6% 6.9%;
@@ -201,46 +207,147 @@ body {
   position: relative;
 }
 
-:where(.ui-pressable[data-state='open'], :is(.ui-pressable, .segmented button):active):where(
-    :not(:disabled, [aria-disabled='true'], [data-disabled])
-  )::after {
+:where(.ui-pressable, .segmented button)::after {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: currentColor;
+  background: var(--press-tint, var(--press-overlay));
   content: '';
-  opacity: var(--press-active-opacity, 0.075);
+  opacity: 0;
   pointer-events: none;
 }
 
-.ui-pressable[data-state='open']:not(:active)::after {
-  opacity: var(--press-open-opacity, 0.05);
+:where(.ui-pressable[data-state='open']):where(
+    :not(:disabled, [aria-disabled='true'], [data-disabled])
+  )::after {
+  --press-tint: var(--press-open-overlay);
+  opacity: 1;
+}
+
+:where(:is(.ui-pressable, .segmented button):active):where(
+    :not(:disabled, [aria-disabled='true'], [data-disabled])
+  )::after {
+  opacity: 1;
+}
+
+:where(.ui-pressable.bg-primary, .ui-pressable.bg-destructive)::after {
+  --press-tint: var(--press-solid-overlay);
+}
+
+.dark :where(:is(.ui-pressable, .segmented button):hover:not(.bg-primary, .bg-destructive):active)::after,
+.dark :where(.ui-pressable:is(.bg-secondary, .bg-accent):active)::after {
+  --press-tint: var(--press-hover-overlay);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .ui-pressable::after,
   .segmented button::after {
-    transition: opacity var(--motion-press, 100ms) ease-out;
+    transition: opacity var(--motion-press-out, 145ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
   }
 
-  @starting-style {
-    :where(.ui-pressable[data-state='open'], :is(.ui-pressable, .segmented button):active):where(
-        :not(:disabled, [aria-disabled='true'], [data-disabled])
-      )::after {
-      opacity: 0;
-    }
+  :where(:is(.ui-pressable, .segmented button):active)::after {
+    transition-duration: var(--motion-press, 65ms);
+  }
+
+  .ui-pressable:not(.ui-button) {
+    transition:
+      background-color var(--motion-fast, 150ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+      color var(--motion-fast, 150ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+      border-color var(--motion-fast, 150ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
   }
 
   .ui-button {
     transition:
-      background-color 150ms ease-out,
-      color 150ms ease-out;
+      background-color 150ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+      color 150ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
   }
 
   .ui-field {
     transition:
-      border-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
-      background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+      border-color var(--motion-fast, 150ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+      background-color var(--motion-fast, 150ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  .app-dialog-overlay[data-state='open'] {
+    animation: app-fade-in 170ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .app-dialog-overlay[data-state='closed'] {
+    animation: app-fade-out 110ms var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
+  }
+
+  .app-dialog[data-state='open'] {
+    animation: app-dialog-in 180ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .app-dialog[data-state='closed'] {
+    animation: app-dialog-out 120ms var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
+  }
+
+  .app-popover[data-state='open'] {
+    animation: app-popover-in 145ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .app-popover[data-state='closed'] {
+    animation: app-popover-out 95ms var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
+  }
+}
+
+@keyframes app-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes app-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes app-dialog-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes app-dialog-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes app-popover-in {
+  from {
+    opacity: 0;
+    scale: 0.97;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes app-popover-out {
+  from {
+    opacity: 1;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    scale: 0.98;
   }
 }
 
