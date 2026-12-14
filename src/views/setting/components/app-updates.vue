@@ -186,6 +186,18 @@ const errorMessage = computed(() =>
   background: hsl(var(--background));
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .update-row :deep(.update-switch) {
+    transition: background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+  }
+
+  .update-switch-thumb {
+    transition:
+      transform var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
+      background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+  }
+}
+
 .update-detail {
   display: grid;
   min-width: 0;

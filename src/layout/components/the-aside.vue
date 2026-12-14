@@ -1,9 +1,28 @@
 <template>
   <aside
+    ref="asideRef"
     class="sidebar"
+    :class="{ 'sidebar--liquid-ready': asideWashVisible }"
     :data-collapsed="app.sidebarCollapsed"
     :data-compact-mac="compactMacClearance || undefined"
   >
+    <span
+      v-show="asideWashVisible"
+      aria-hidden="true"
+      class="aside-liquid-wash"
+      :class="{ 'aside-liquid-wash--moving': asideWashMoving }"
+      :style="asideWashStyle"
+    />
+    <span
+      v-show="asideBarVisible"
+      aria-hidden="true"
+      class="aside-liquid-bar"
+      :class="{
+        'aside-liquid-bar--moving': asideBarMoving,
+        'aside-liquid-bar--compact': compact,
+      }"
+      :style="asideBarStyle"
+    />
     <div
       v-if="reserveTrafficLights"
       class="sidebar-traffic-inset"
@@ -147,6 +166,7 @@ import LocalShellItems from '@/components/terminal/local-shell-items.vue';
 import WindowControls from '@/components/layout/WindowControls.vue';
 import { refreshLocalShells, type LocalShell } from '@/common/localShells';
 import { shortcutLabel } from '@/common/terminalShortcuts';
+import { useLiquidIndicator } from '@/composables';
 
 defineProps<{
   reserveTrafficLights?: boolean;
@@ -164,8 +184,51 @@ const launch = (event: Event) => {
   selected = undefined;
   emit('localShell', shell);
 };
+const route = useRoute();
 const app = useAppStore();
 const compact = useMediaQuery('(max-width: 790px)');
+const asideRef = ref<HTMLElement | null>(null);
+const navRef = ref<HTMLElement | null>(null);
+const getActiveLink = () =>
+  asideRef.value?.querySelector<HTMLElement>('a[aria-current="page"]') ?? null;
+
+const {
+  visible: asideWashVisible,
+  isMoving: asideWashMoving,
+  indicatorStyle: asideWashStyle,
+} = useLiquidIndicator({
+  containerRef: asideRef,
+  scrollRef: navRef,
+  getActiveElement: getActiveLink,
+  watchSources: [() => route.path, () => app.sidebarCollapsed, compact],
+  copyBorderRadius: true,
+});
+
+const {
+  visible: asideBarVisible,
+  isMoving: asideBarMoving,
+  indicatorStyle: asideBarStyle,
+} = useLiquidIndicator({
+  containerRef: asideRef,
+  scrollRef: navRef,
+  getActiveElement: getActiveLink,
+  watchSources: [() => route.path, () => app.sidebarCollapsed, compact],
+  jellyIntensity: 0,
+  mapRect: rect =>
+    compact.value
+      ? {
+          left: rect.left + 8,
+          top: rect.top + rect.height - 2,
+          width: Math.max(8, rect.width - 16),
+          height: 2,
+        }
+      : {
+          left: rect.left,
+          top: rect.top + 8,
+          width: 2,
+          height: Math.max(8, rect.height - 16),
+        },
+});
 const pendingRequests = computed(() => mcpState.value.requests.length);
 const toggleLabel = computed(() =>
   app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar',
@@ -180,6 +243,8 @@ const navigation = [
 
 <style scoped>
 .sidebar {
+  position: relative;
+  isolation: isolate;
   display: flex;
   min-width: 0;
   overflow: hidden;
@@ -188,6 +253,31 @@ const navigation = [
   border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   background: hsl(var(--chrome));
   padding: 0 8px 10px;
+}
+
+.aside-liquid-wash {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: 5px;
+  background: var(--tabs-pill-bg);
+  box-shadow: var(--tabs-pill-shadow);
+  pointer-events: none;
+}
+
+.aside-liquid-wash--moving {
+  box-shadow: var(--tabs-pill-shadow), var(--liquid-sheen);
+}
+
+.aside-liquid-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  border-radius: 2px;
+  background: hsl(var(--ring));
+  pointer-events: none;
 }
 
 .sidebar-traffic-inset {
@@ -267,6 +357,11 @@ const navigation = [
   background: hsl(var(--primary));
 }
 
+.sidebar :is(a, button:not(:disabled)) {
+  z-index: 1;
+  font-weight: 500;
+}
+
 .sidebar :is(a, button:not(:disabled)):hover {
   background: var(--list-hover-bg);
   color: hsl(var(--foreground));
@@ -276,25 +371,12 @@ const navigation = [
   background: var(--tabs-pill-bg);
   color: hsl(var(--primary-text));
   box-shadow: var(--tabs-pill-shadow);
-  font-weight: 600;
 }
 
-.sidebar a::before {
-  position: absolute;
-  inset-block: 8px;
-  inset-inline-start: 0;
-  width: 2px;
-  border-radius: 2px;
-  background: hsl(var(--ring));
-  content: '';
-  opacity: 0;
-  pointer-events: none;
-  transform: scaleY(0.4);
-}
-
-.sidebar a[aria-current='page']::before {
-  opacity: 1;
-  transform: scaleY(1);
+.sidebar--liquid-ready a[aria-current='page'],
+.sidebar--liquid-ready a[aria-current='page']:hover {
+  background: transparent;
+  box-shadow: none;
 }
 
 .sidebar-label {
@@ -311,10 +393,6 @@ const navigation = [
     transition:
       background-color 150ms ease-out,
       color 150ms ease-out;
-  }
-
-  .sidebar a::before {
-    transition: transform 150ms ease-out;
   }
 
   .sidebar .sidebar-label {

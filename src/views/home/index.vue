@@ -885,6 +885,7 @@ onMounted(load);
 }
 
 .keychains-shell-header {
+  position: relative;
   display: flex;
   height: 40px;
   flex: 0 0 auto;
@@ -892,7 +893,15 @@ onMounted(load);
   justify-content: space-between;
   gap: 8px;
   padding-inline: 16px 12px;
+}
+
+.keychains-shell-header::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  pointer-events: none;
 }
 
 .keychains-shell-header--controls {

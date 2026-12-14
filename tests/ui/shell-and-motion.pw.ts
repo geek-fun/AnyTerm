@@ -1,0 +1,152 @@
+import { expect, test } from '@playwright/test';
+import { installDesktopFixture } from './desktop-fixture';
+
+test('all five routes share a unified 40px top bar and desktop right columns reach y=0', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(installDesktopFixture, { platform: 'macos', assistant: true });
+  await page.goto('/');
+
+  const bar = page.locator('.app-main-bar');
+  await expect(bar).toBeVisible();
+  expect((await bar.boundingBox())?.height).toBe(40);
+  expect((await bar.boundingBox())?.y).toBe(0);
+
+  // Keychains 3rd column on Home reaches y=0
+  const keychainsHeader = page.locator('.keychains-shell-header');
+  await expect(keychainsHeader).toBeVisible();
+  expect((await keychainsHeader.boundingBox())?.y).toBe(0);
+  expect((await keychainsHeader.boundingBox())?.height).toBe(40);
+
+  // Connect to host and check merged 40px Terminal bar + full-height dock column
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.locator('.session-tabs')).toBeVisible();
+  expect((await bar.boundingBox())?.height).toBe(40);
+  expect((await bar.boundingBox())?.y).toBe(0);
+  const dockHeader = page.locator('.terminal-dock-header');
+  await expect(dockHeader).toBeVisible();
+  expect((await dockHeader.boundingBox())?.y).toBe(0);
+  expect((await dockHeader.boundingBox())?.height).toBe(40);
+  const sessionHeader = page.locator('.session-header');
+  expect((await sessionHeader.boundingBox())?.height).toBeLessThanOrEqual(40);
+
+  // Monitoring, Agents, Settings all keep exact 40px AppMainBar
+  for (const name of ['Monitoring', 'Agents', 'Settings'] as const) {
+    await page.getByRole('link', { name, exact: true }).click();
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    expect((await bar.boundingBox())?.height).toBe(40);
+    expect((await bar.boundingBox())?.y).toBe(0);
+  }
+  // Settings must not show duplicate Settings title or generic section subtitle
+  await expect(page.locator('.settings-sidebar h1')).toHaveCount(0);
+  await expect(page.locator('.settings-panel-header p')).toHaveCount(0);
+});
+
+test('macOS shell reserves 40px traffic-light clearance on sidebar and hides native buttons', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.addInitScript(installDesktopFixture, { platform: 'macos' });
+  await page.goto('/');
+  await expect(page.locator('.sidebar-traffic-inset')).toBeVisible();
+  expect((await page.locator('.sidebar-traffic-inset').boundingBox())?.height).toBe(40);
+  await expect(page.locator('.window-controls')).toHaveCount(0);
+});
+
+test('Windows shell mounts window controls at top-rightmost visible pane and keeps them anchored', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.addInitScript(installDesktopFixture, { platform: 'windows' });
+  await page.goto('/');
+  await expect(page.locator('.sidebar-traffic-inset')).toHaveCount(0);
+  const winClose = page.getByRole('button', { name: 'Close', exact: true });
+  await expect(winClose).toBeVisible();
+  const winCloseBox = (await winClose.boundingBox())!;
+  expect(winCloseBox.y).toBe(0);
+  expect(Math.round(winCloseBox.x + winCloseBox.width)).toBe(1200);
+  await expect(page.locator('.linux-resize-handle')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Keychains', exact: true }).click();
+  await expect(winClose).toBeVisible();
+  await expect.poll(async () => (await winClose.boundingBox())?.y).toBe(0);
+  await expect
+    .poll(async () => {
+      const box = await winClose.boundingBox();
+      return box ? Math.round(box.x + box.width) : 0;
+    })
+    .toBe(1200);
+});
+
+test('Linux shell mounts window controls and 8 edge resize handles', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.addInitScript(installDesktopFixture, { platform: 'linux' });
+  await page.goto('/');
+  await expect(page.locator('.window-controls')).toBeVisible();
+  await expect(page.locator('.linux-resize-handle')).toHaveCount(8);
+});
+
+test('liquid indicators glide smoothly across nav, settings, tabs, and segmented controls', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.addInitScript(installDesktopFixture, { platform: 'macos' });
+  await page.goto('/');
+
+  // Settings sidebar liquid pill glides vertically
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const settingsPill = page.locator('.settings-liquid-pill');
+  await expect(settingsPill).toBeVisible();
+  const initialTop = await settingsPill.evaluate(el => el.getBoundingClientRect().top);
+  await page
+    .locator('.settings-sidebar')
+    .getByRole('link', { name: 'Terminal settings', exact: true })
+    .click();
+  await expect
+    .poll(() => settingsPill.evaluate(el => el.getBoundingClientRect().top))
+    .toBeGreaterThan(initialTop + 40);
+
+  // Agents segmented control liquid pill glides horizontally
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  const segPill = page.locator('.segmented-liquid-pill');
+  await expect(segPill).toBeVisible();
+  const segLeft = await segPill.evaluate(el => el.getBoundingClientRect().left);
+  await page.getByRole('button', { name: 'Client access', exact: true }).click();
+  await expect
+    .poll(() => segPill.evaluate(el => el.getBoundingClientRect().left))
+    .toBeGreaterThan(segLeft + 20);
+
+  // Dialog TabsList liquid pill glides and elevates properly in dark mode
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('button', { name: 'Add host or keychain' }).click();
+  await page.getByRole('menuitem', { name: 'Add host' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
+  const tabsPill = dialog.locator('.tabs-liquid-pill');
+  await expect(tabsPill).toBeVisible();
+  const tabLeft = await tabsPill.evaluate(el => el.getBoundingClientRect().left);
+  await dialog.getByRole('tab', { name: 'Route', exact: true }).click();
+  await expect
+    .poll(() => tabsPill.evaluate(el => el.getBoundingClientRect().left))
+    .toBeGreaterThan(tabLeft + 20);
+  // Active tab pill should use elevated selection color, not sunken black background
+  const pillBg = await tabsPill.evaluate(el => getComputedStyle(el).backgroundColor);
+  const dialogBg = await dialog.evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(pillBg).not.toBe(dialogBg);
+  await page.keyboard.press('Escape');
+
+  // Terminal session tab liquid pill glides between SSH and Local tabs
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.locator('.session-tab-liquid-pill')).toBeVisible();
+  const initialTabLeft = await page
+    .locator('.session-tab-liquid-pill')
+    .evaluate(el => el.getBoundingClientRect().left);
+  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Default shell', exact: true }).click();
+  await expect
+    .poll(() =>
+      page.locator('.session-tab-liquid-pill').evaluate(el => el.getBoundingClientRect().left),
+    )
+    .toBeGreaterThan(initialTabLeft + 40);
+});

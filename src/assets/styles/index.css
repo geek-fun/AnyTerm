@@ -34,6 +34,14 @@
   --tabs-pill-bg: hsl(var(--background));
   --tabs-pill-shadow: 0 1px 2px 0 hsl(var(--foreground) / 0.06);
   --liquid-sheen: inset 0 1px 0 hsl(0 0% 100% / 0.85), 0 4px 12px -4px hsl(220 35% 12% / 0.14);
+  --press-open-opacity: 0.05;
+  --press-active-opacity: 0.075;
+  --motion-press: 100ms;
+  --motion-fast: 150ms;
+  --motion-normal: 200ms;
+  --motion-panel: 240ms;
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-panel: cubic-bezier(0.32, 0, 0.24, 1);
   --status-success: 149.5 43.7% 26.5%;
   --status-warning: 34.7 80.6% 28.2%;
   --terminal-background: 216 6.8% 14.3%;
@@ -81,6 +89,8 @@
   --tabs-pill-bg: hsl(var(--selection));
   --tabs-pill-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.09), 0 1px 3px 0 hsl(0 0% 0% / 0.35);
   --liquid-sheen: inset 0 1px 0 hsl(0 0% 100% / 0.14), 0 4px 14px -4px hsl(0 0% 0% / 0.45);
+  --press-open-opacity: 0.06;
+  --press-active-opacity: 0.1;
   --status-success: 148.1 34.4% 64.7%;
   --status-warning: 37.4 69.8% 64.9%;
   --terminal-background: 220 8.6% 6.9%;
@@ -199,20 +209,43 @@ body {
   border-radius: inherit;
   background: currentColor;
   content: '';
-  opacity: 0.16;
+  opacity: var(--press-active-opacity, 0.075);
   pointer-events: none;
 }
 
 .ui-pressable[data-state='open']:not(:active)::after {
-  opacity: 0.1;
+  opacity: var(--press-open-opacity, 0.05);
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .ui-pressable::after,
+  .segmented button::after {
+    transition: opacity var(--motion-press, 100ms) ease-out;
+  }
+
+  @starting-style {
+    :where(.ui-pressable[data-state='open'], :is(.ui-pressable, .segmented button):active):where(
+        :not(:disabled, [aria-disabled='true'], [data-disabled])
+      )::after {
+      opacity: 0;
+    }
+  }
+
   .ui-button {
     transition:
       background-color 150ms ease-out,
       color 150ms ease-out;
   }
+
+  .ui-field {
+    transition:
+      border-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
+      background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+  }
+}
+
+.ui-field:hover:not(:disabled, :focus, [aria-invalid='true']) {
+  border-color: hsl(var(--ring) / 0.45);
 }
 
 .ui-field[aria-invalid='true'] {

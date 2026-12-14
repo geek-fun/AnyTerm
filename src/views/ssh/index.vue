@@ -65,7 +65,20 @@
       defer
     >
       <div class="session-bar">
-        <div class="session-tabs" role="group" :aria-label="$t('sessions.tabs')">
+        <div
+          ref="sessionTabsRef"
+          class="session-tabs relative isolate"
+          :class="{ 'session-tabs--liquid-ready': tabIndicatorVisible }"
+          role="group"
+          :aria-label="$t('sessions.tabs')"
+        >
+          <span
+            v-show="tabIndicatorVisible"
+            aria-hidden="true"
+            class="session-tab-liquid-pill pointer-events-none absolute left-0 top-0 z-0 rounded-[5px]"
+            :class="{ 'session-tab-liquid-pill--moving': tabIndicatorMoving }"
+            :style="tabIndicatorStyle"
+          />
           <div
             v-for="tab in tabViews"
             :key="tab.id"
@@ -453,60 +466,64 @@
                     @paste="text => pasteTerminal(pane.session.id, text)"
                     @broadcast="data => broadcast(pane.session.id, data)"
                   />
-                  <div
-                    v-if="searchOpen && pane.session.id === activeId"
-                    id="terminal-search-bar"
-                    class="terminal-search"
-                    role="search"
-                    :aria-label="$t('terminalExperience.find')"
-                    @keydown.esc.prevent.stop="closeSearch()"
-                  >
-                    <Input
-                      id="terminal-search-query"
-                      v-model="searchQuery"
+                  <Transition name="search-slide">
+                    <div
+                      v-if="searchOpen && pane.session.id === activeId"
+                      id="terminal-search-bar"
+                      class="terminal-search"
+                      role="search"
                       :aria-label="$t('terminalExperience.find')"
-                      :placeholder="$t('terminalExperience.findPlaceholder')"
-                      @keydown.enter.prevent="navigateSearch($event.shiftKey)"
-                    />
-                    <span class="search-match" role="status">{{ matchLabel }}</span>
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      :disabled="!searchQuery"
-                      :aria-label="$t('terminalExperience.previousMatch')"
-                      @click="navigateSearch(true)"
+                      @keydown.esc.prevent.stop="closeSearch()"
                     >
-                      <ChevronUp :size="16" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      :disabled="!searchQuery"
-                      :aria-label="$t('terminalExperience.nextMatch')"
-                      @click="navigateSearch(false)"
-                    >
-                      <ChevronDown :size="16" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      :aria-label="$t('common.close')"
-                      @click="closeSearch()"
-                    >
-                      <X :size="16" aria-hidden="true" />
-                    </Button>
-                  </div>
+                      <Input
+                        id="terminal-search-query"
+                        v-model="searchQuery"
+                        :aria-label="$t('terminalExperience.find')"
+                        :placeholder="$t('terminalExperience.findPlaceholder')"
+                        @keydown.enter.prevent="navigateSearch($event.shiftKey)"
+                      />
+                      <span class="search-match" role="status">{{ matchLabel }}</span>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        :disabled="!searchQuery"
+                        :aria-label="$t('terminalExperience.previousMatch')"
+                        @click="navigateSearch(true)"
+                      >
+                        <ChevronUp :size="16" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        :disabled="!searchQuery"
+                        :aria-label="$t('terminalExperience.nextMatch')"
+                        @click="navigateSearch(false)"
+                      >
+                        <ChevronDown :size="16" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        :aria-label="$t('common.close')"
+                        @click="closeSearch()"
+                      >
+                        <X :size="16" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </Transition>
                 </div>
               </section>
             </div>
           </div>
           <TerminalMonitor
-            v-if="monitorVisible && activeSshSession?.connection.id"
+            v-if="monitorRendered && activeSshSession?.connection.id"
             :connection-id="activeSshSession.connection.id"
             :connected="activeSshSession.status === 'connected'"
+            :aria-hidden="!monitorVisible || undefined"
+            :inert="!monitorVisible"
             @close="closeMonitor"
           />
         </div>
@@ -519,9 +536,9 @@
         />
       </section>
 
-      <Teleport v-if="isPageActive && !compactDock" to="#app-right-pane" defer>
+      <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-if="!activeFilesId && activeSshSession"
+          v-show="isPageActive && !compactDock && !activeFilesId && activeSshSession"
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
@@ -530,17 +547,12 @@
             :class="{ 'terminal-dock-header--controls': rightPane?.showWindowControlsInPane.value }"
             data-tauri-drag-region
           >
-            <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
-              <button
-                v-for="item in tools"
-                :key="item.id"
-                type="button"
-                :aria-pressed="activeTool === item.id"
-                @click="tool = item.id"
-              >
-                {{ $t(item.label) }}
-              </button>
-            </div>
+            <SegmentedControl
+              :model-value="activeTool"
+              :options="toolOptions"
+              :aria-label="$t('sessions.tools')"
+              @update:model-value="tool = $event as 'assistant' | 'activity'"
+            />
             <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
           </header>
           <div class="terminal-dock-body">
@@ -589,16 +601,13 @@
         class="terminal-dock"
         :aria-label="$t('sessions.tools')"
       >
-        <div class="segmented" role="group" :aria-label="$t('sessions.tools')">
-          <button
-            v-for="item in tools"
-            :key="item.id"
-            type="button"
-            :aria-pressed="activeTool === item.id"
-            @click="tool = item.id"
-          >
-            {{ $t(item.label) }}
-          </button>
+        <div class="terminal-dock-compact-bar">
+          <SegmentedControl
+            :model-value="activeTool"
+            :options="toolOptions"
+            :aria-label="$t('sessions.tools')"
+            @update:model-value="tool = $event as 'assistant' | 'activity'"
+          />
         </div>
         <template v-if="assistantProvider">
           <TerminalAssistant
@@ -685,9 +694,15 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
-import { useElementSize, useMediaQuery, useWindowSize } from '@vueuse/core';
+import {
+  useElementSize,
+  useMediaQuery,
+  usePreferredReducedMotion,
+  useWindowSize,
+} from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
-import { useRouteActive, useShellRightPane } from '@/composables';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { useLiquidIndicator, useRouteActive, useShellRightPane } from '@/composables';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { sftpError, type FileTab } from '@/common/sftp';
@@ -761,7 +776,7 @@ const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
 );
 const isPageActive = useRouteActive();
-const compactDock = useMediaQuery('(max-width: 640px)');
+const compactDock = useMediaQuery('(max-width: 820px)');
 const { width: windowWidth } = useWindowSize();
 const rightPane = useShellRightPane();
 const dockWidthPx = computed(() =>
@@ -799,6 +814,34 @@ const monitorOpen = ref(false);
 const monitorVisible = computed(
   () => monitorOpen.value && !!activeSshSession.value?.connection.id && !activeFilesId.value,
 );
+const reducedMotion = usePreferredReducedMotion();
+const monitorRendered = ref(false);
+let closeMonitorTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  monitorVisible,
+  visible => {
+    if (closeMonitorTimer !== undefined) {
+      clearTimeout(closeMonitorTimer);
+      closeMonitorTimer = undefined;
+    }
+    if (visible) {
+      monitorRendered.value = true;
+      return;
+    }
+    if (reducedMotion.value === 'reduce') {
+      monitorRendered.value = false;
+      return;
+    }
+    closeMonitorTimer = setTimeout(() => {
+      closeMonitorTimer = undefined;
+      if (!monitorVisible.value) monitorRendered.value = false;
+    }, 180);
+  },
+  { immediate: true, flush: 'sync' },
+);
+onScopeDispose(() => {
+  if (closeMonitorTimer !== undefined) clearTimeout(closeMonitorTimer);
+});
 const monitorTargets = computed(() => {
   const session = activeSshSession.value;
   return monitorVisible.value &&
@@ -893,6 +936,9 @@ const sessionTools = [
 const tools = computed(() =>
   sessionTools.filter(item => item.id === 'activity' || assistantAvailable.value),
 );
+const toolOptions = computed(() =>
+  tools.value.map(item => ({ id: item.id, label: t(item.label) })),
+);
 const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
@@ -929,6 +975,24 @@ const tabViews = computed(() =>
     name: sessionName(byId.value.get(tab.focusedId)),
   })),
 );
+const sessionTabsRef = ref<HTMLElement | null>(null);
+const {
+  visible: tabIndicatorVisible,
+  isMoving: tabIndicatorMoving,
+  indicatorStyle: tabIndicatorStyle,
+} = useLiquidIndicator({
+  containerRef: sessionTabsRef,
+  scrollRef: sessionTabsRef,
+  getActiveElement: () =>
+    sessionTabsRef.value?.querySelector<HTMLElement>('.session-tab[data-active="true"]') ?? null,
+  watchSources: [
+    () => activeTab.value?.id,
+    () => activeFilesId.value,
+    () => tabViews.value.length,
+    () => fileTabs.value.length,
+  ],
+  copyBorderRadius: true,
+});
 const panes = computed(() =>
   tabs.value.flatMap(tab =>
     terminalPanes(tab.tree).flatMap(({ id, bounds }, index) => {
@@ -1362,10 +1426,21 @@ function reconnect() {
 }
 
 .session-tab {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   border-radius: 5px;
   color: hsl(var(--muted-foreground));
+}
+
+.session-tab-liquid-pill {
+  background: var(--tabs-pill-bg);
+  box-shadow: var(--tabs-pill-shadow);
+}
+
+.session-tab-liquid-pill--moving {
+  box-shadow: var(--tabs-pill-shadow), var(--liquid-sheen);
 }
 
 .session-tab:hover:not([data-active='true']) {
@@ -1378,6 +1453,20 @@ function reconnect() {
   color: hsl(var(--foreground));
   box-shadow: var(--tabs-pill-shadow);
   font-weight: 600;
+}
+
+.session-tabs--liquid-ready .session-tab[data-active='true'] {
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .session-tab,
+  .session-tab-close {
+    transition:
+      background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
+      color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+  }
 }
 
 .session-tab-select {
@@ -1489,7 +1578,27 @@ function reconnect() {
   gap: 4px;
 }
 .terminal-actions button[aria-pressed='true'] {
-  background: hsl(var(--accent));
+  background: var(--list-active-bg);
+}
+
+.search-slide-enter-active,
+.search-slide-leave-active {
+  transition:
+    opacity var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
+    transform var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+}
+
+.search-slide-enter-from,
+.search-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-slide-enter-active,
+  .search-slide-leave-active {
+    transition: none;
+  }
 }
 .terminal-pane {
   position: absolute;
@@ -1581,6 +1690,7 @@ function reconnect() {
 }
 
 .terminal-dock-header {
+  position: relative;
   display: flex;
   height: 40px;
   flex: 0 0 auto;
@@ -1588,7 +1698,15 @@ function reconnect() {
   justify-content: space-between;
   gap: 6px;
   padding-inline: 10px 8px;
+}
+
+.terminal-dock-header::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
+  pointer-events: none;
 }
 
 .terminal-dock-header--controls {
@@ -1601,7 +1719,7 @@ function reconnect() {
   overflow: auto;
 }
 
-.terminal-dock > .segmented {
+.terminal-dock-compact-bar {
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   padding: 6px 10px;
 }
@@ -1617,7 +1735,7 @@ function reconnect() {
   color: hsl(var(--muted-foreground));
 }
 
-@media (max-width: 640px) {
+@media (max-width: 820px) {
   .terminal-columns {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(210px, 1fr) auto;

@@ -18,7 +18,7 @@ const delegatedProps = computed(() => {
     v-bind="delegatedProps"
     :class="
       cn(
-        'ui-pressable ui-field flex h-8 w-full items-center justify-between rounded-md border border-input bg-background data-[state=open]:bg-accent px-3 py-1.5 text-sm placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1 [&>span]:flex-1 [&>span]:min-w-0 [&>span]:overflow-hidden cursor-pointer',
+        'group ui-pressable ui-field flex h-8 w-full items-center justify-between rounded-md border border-input bg-background data-[state=open]:bg-accent px-3 py-1.5 text-sm placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1 [&>span]:flex-1 [&>span]:min-w-0 [&>span]:overflow-hidden cursor-pointer',
         props.class,
       )
     "
@@ -35,7 +35,7 @@ const delegatedProps = computed(() => {
         stroke-width="2"
         stroke-linecap="round"
         stroke-linejoin="round"
-        class="opacity-50 h-4 w-4"
+        class="opacity-50 h-4 w-4 shrink-0 transition-transform duration-150 ease-out group-data-[state=open]:rotate-180 motion-reduce:transition-none"
       >
         <path d="m6 9 6 6 6-6" />
       </svg>

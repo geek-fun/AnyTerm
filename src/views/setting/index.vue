@@ -1,7 +1,14 @@
 <template>
   <section class="settings-view" aria-labelledby="settings-section-heading">
     <aside class="settings-sidebar">
-      <nav :aria-label="$t('setting.sections')">
+      <nav ref="settingsNavRef" class="relative isolate" :aria-label="$t('setting.sections')">
+        <span
+          v-show="settingsIndicatorVisible"
+          aria-hidden="true"
+          class="settings-liquid-pill pointer-events-none absolute left-0 top-0 z-0 rounded-[6px]"
+          :class="{ 'settings-liquid-pill--moving': settingsIndicatorMoving }"
+          :style="settingsIndicatorStyle"
+        />
         <RouterLink
           v-for="section in sections"
           :key="section.id"
@@ -11,6 +18,7 @@
         >
           <a
             :href="href"
+            class="ui-pressable relative z-10"
             :aria-current="activeSection.id === section.id ? 'page' : undefined"
             @click="navigate"
           >
@@ -24,6 +32,7 @@
     <section class="settings-panel" aria-labelledby="settings-section-heading">
       <header class="settings-panel-header">
         <h2 id="settings-section-heading">{{ $t(activeSection.title) }}</h2>
+        <p v-if="activeSection.showDescription">{{ $t(activeSection.description) }}</p>
       </header>
 
       <div v-if="activeSection.id === 'general'" class="setting-row">
@@ -135,6 +144,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { useLiquidIndicator } from '@/composables';
 import { lang } from '@/lang';
 import { useAppStore } from '@/store';
 import { version as buildVersion } from '../../../package.json';
@@ -142,12 +152,19 @@ import { version as buildVersion } from '../../../package.json';
 const app = useAppStore();
 const route = useRoute();
 const appVersion = ref(buildVersion);
+const settingsNavRef = ref<HTMLElement | null>(null);
 
 onMounted(async () => {
   if (isTauri()) appVersion.value = await getVersion().catch(() => buildVersion);
 });
 
-const sections = [
+const sections: readonly {
+  id: string;
+  title: string;
+  description: string;
+  showDescription?: boolean;
+  icon: unknown;
+}[] = [
   {
     id: 'general',
     title: 'setting.general',
@@ -170,15 +187,33 @@ const sections = [
     id: 'assistant',
     title: 'agents.assistant',
     description: 'assistant.providerDescription',
+    showDescription: true,
     icon: MessageSquare,
   },
-  { id: 'vault', title: 'vault.title', description: 'vault.description', icon: ShieldCheck },
+  {
+    id: 'vault',
+    title: 'vault.title',
+    description: 'vault.description',
+    showDescription: true,
+    icon: ShieldCheck,
+  },
   { id: 'account', title: 'account.title', description: 'account.description', icon: UserRound },
   { id: 'about', title: 'setting.about', description: 'setting.aboutDescription', icon: Info },
-] as const;
+];
 const activeSection = computed(
   () => sections.find(section => section.id === route.query.section) ?? sections[0],
 );
+
+const {
+  visible: settingsIndicatorVisible,
+  isMoving: settingsIndicatorMoving,
+  indicatorStyle: settingsIndicatorStyle,
+} = useLiquidIndicator({
+  containerRef: settingsNavRef,
+  getActiveElement: () =>
+    settingsNavRef.value?.querySelector<HTMLElement>('a[aria-current="page"]') ?? null,
+  watchSources: [() => activeSection.value.id],
+});
 
 const themes = [
   { value: '0', label: 'setting.auto', preview: 'system' },
@@ -229,15 +264,31 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
   font-size: 13px;
 }
 
-.settings-sidebar a:hover {
-  background: var(--list-hover-bg, hsl(var(--accent)));
+.settings-liquid-pill {
+  background: var(--list-active-bg);
+}
+
+.settings-liquid-pill--moving {
+  box-shadow: var(--liquid-sheen);
+}
+
+.settings-sidebar a:hover:not([aria-current='page']) {
+  background: var(--list-hover-bg);
   color: hsl(var(--foreground));
 }
 
 .settings-sidebar a[aria-current='page'] {
-  background: var(--list-active-bg, hsl(var(--selection)));
+  background: transparent;
   color: hsl(var(--foreground));
   font-weight: 600;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-sidebar a {
+    transition:
+      background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
+      color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+  }
 }
 
 .settings-panel {
