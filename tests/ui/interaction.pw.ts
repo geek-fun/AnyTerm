@@ -24,6 +24,9 @@ const callCount = (page: Page, command: string) =>
 const pressLayer = (control: Locator) =>
   control.evaluate(el => getComputedStyle(el, '::after').content);
 
+const pressOpacity = (control: Locator) =>
+  control.evaluate(el => getComputedStyle(el, '::after').opacity);
+
 const expectSingleFocus = async (control: Locator) => {
   await expect(control).toBeFocused();
   await expect(control).toHaveCSS('outline-style', 'solid');
@@ -61,32 +64,37 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   page,
 }) => {
   await openHome(page);
-  const add = page.getByRole('button', { name: 'Add host or keychain' });
+  const add = page.getByRole('button', { name: 'Add or transfer hosts' });
   const search = page.getByRole('searchbox');
   await add.hover();
-  expect(await pressLayer(add)).toBe('none');
+  expect(await pressOpacity(add)).toBe('0');
   const initialSize = await add.boundingBox();
   await page.mouse.down();
   expect(await pressLayer(add)).toBe('""');
+  await expect.poll(() => pressOpacity(add)).not.toBe('0');
   expect(await add.boundingBox()).toEqual(initialSize);
   await expect(page.getByRole('menu')).toBeHidden();
   await page.getByRole('heading', { name: 'Home', exact: true }).hover();
   await page.mouse.up();
   await expect(page.getByRole('menu')).toBeHidden();
+  await expect.poll(() => pressOpacity(add)).toBe('0');
 
   const border = await search.evaluate(el => getComputedStyle(el).borderTopColor);
   await search.click();
   await expectSingleFocus(search);
   await expect(search).not.toHaveCSS('border-top-color', border);
   await page.keyboard.press('Tab');
-  const keychains = page.getByRole('button', { name: 'Keychains', exact: true });
-  await expectSingleFocus(keychains);
-  await expect(keychains).toHaveCSS('transition-property', 'background-color, color');
+  await expectSingleFocus(add);
+  const closeKeychains = page.getByRole('button', { name: 'Close keychains', exact: true });
+  await closeKeychains.focus();
+  await expectSingleFocus(closeKeychains);
+  await expect(closeKeychains).toHaveCSS('transition-property', 'background-color, color');
   await page.keyboard.down('Space');
-  expect(await pressLayer(keychains)).toBe('""');
+  expect(await pressLayer(closeKeychains)).toBe('""');
   await page.keyboard.up('Space');
-  await expect(keychains).toHaveAttribute('aria-expanded', 'false');
-  await expectSingleFocus(keychains);
+  const openKeychains = page.getByRole('button', { name: 'Keychains', exact: true });
+  await expect(openKeychains).toHaveAttribute('aria-expanded', 'false');
+  await expectSingleFocus(openKeychains);
 
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   const language = page.getByRole('combobox', { name: 'Language' });
@@ -108,7 +116,7 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   page,
 }) => {
   await openHome(page);
-  const add = page.getByRole('button', { name: 'Add host or keychain' });
+  const add = page.getByRole('button', { name: 'Add or transfer hosts' });
   await add.click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const host = page.getByRole('dialog', { name: 'Add host', exact: true });
@@ -129,8 +137,8 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.setViewportSize({ width: 385, height: 650 });
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-  await add.click();
-  await page.getByRole('menuitem', { name: 'Add keychain' }).click();
+  const addKeychain = page.getByRole('button', { name: 'Add keychain', exact: true });
+  await addKeychain.click();
   const keychain = page.getByRole('dialog', { name: 'Add keychain', exact: true });
   await expect(keychain).not.toHaveAttribute('aria-describedby');
   await expect(keychain.getByText('Save credentials for one or more SSH hosts.')).toHaveCount(0);
@@ -152,7 +160,7 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
   {
     language: 'enUS',
     compact: false,
-    addMenu: 'Add host or keychain',
+    addMenu: 'Add or transfer hosts',
     addHost: 'Add host',
     authentication: 'Authentication',
     savedKey: 'Saved SSH key',
@@ -161,7 +169,7 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
   {
     language: 'zhCN',
     compact: true,
-    addMenu: '添加主机或钥匙串',
+    addMenu: '添加或传输主机',
     addHost: '添加主机',
     authentication: '认证方式',
     savedKey: '已保存的 SSH 密钥',
@@ -254,8 +262,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
 
 test('keychain validation focuses and identifies the first invalid field', async ({ page }) => {
   await openHome(page);
-  await page.getByRole('button', { name: 'Add host or keychain' }).click();
-  await page.getByRole('menuitem', { name: 'Add keychain' }).click();
+  await page.getByRole('button', { name: 'Add keychain', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add keychain' });
   const name = dialog.getByRole('textbox', { name: 'Key Name' });
   await name.fill('   ');
@@ -293,11 +300,12 @@ test('a failed load keeps the banner and action stable through retry', async ({ 
 test('Keychains eases between widths and skips movement under reduced motion', async ({ page }) => {
   await openHome(page);
   const panel = page.getByRole('region', { name: 'Keychains', exact: true });
-  const toggle = page.getByRole('button', { name: 'Keychains', exact: true });
+  const close = page.getByRole('button', { name: 'Close keychains', exact: true });
+  const open = page.getByRole('button', { name: 'Keychains', exact: true });
   const hosts = page.getByRole('region', { name: 'Hosts', exact: true });
   const originalWidth = (await hosts.boundingBox())!.width;
-  const points = await sampleWidths(toggle, '#home-hosts');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const points = await sampleWidths(close, '#home-hosts');
+  await expect(open).toHaveAttribute('aria-expanded', 'false');
   await expect(panel).toBeHidden();
   const fullWidth = (await hosts.boundingBox())!.width;
   expect(fullWidth).toBeGreaterThan(originalWidth);
@@ -306,8 +314,8 @@ test('Keychains eases between widths and skips movement under reduced motion', a
   );
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await open.click();
+  await expect(close).toHaveAttribute('aria-expanded', 'true');
   await expect(panel).toBeVisible();
   await expect(page.locator('.home-columns')).toHaveCSS('transition-duration', '0s');
   expect((await hosts.boundingBox())!.width).toBe(originalWidth);
@@ -355,10 +363,12 @@ test('navigation eases the new destination into view without shifting compact li
   const monitoring = page.getByRole('link', { name: 'Monitoring', exact: true });
   const frames = await monitoring.evaluate(async link => {
     const main = document.querySelector('main')!;
+    const body = document.querySelector('.app-main-body')!;
     const bar = document.querySelector<HTMLElement>('.aside-liquid-bar')!;
     const initialX = bar.getBoundingClientRect().left;
     const frames: {
       opacity: number;
+      mainOpacity: number;
       barLeft: number;
       barWidth: number;
       barHeight: number;
@@ -372,9 +382,11 @@ test('navigation eases the new destination into view without shifting compact li
       await new Promise(resolve => requestAnimationFrame(resolve));
       if (link.getAttribute('aria-current') !== 'page') continue;
       const rect = bar.getBoundingClientRect();
-      const opacity = Number(getComputedStyle(main).opacity);
+      const opacity = Number(getComputedStyle(body).opacity);
+      const mainOpacity = Number(getComputedStyle(main).opacity);
       frames.push({
         opacity,
+        mainOpacity,
         barLeft: rect.left,
         barWidth: rect.width,
         barHeight: rect.height,
@@ -395,6 +407,7 @@ test('navigation eases the new destination into view without shifting compact li
   expect(
     frames.frames.every(
       frame =>
+        frame.mainOpacity === 1 &&
         frame.barOpacity === 1 &&
         frame.barHeight === 2 &&
         frame.barWidth > frame.barHeight &&
@@ -411,7 +424,8 @@ test('navigation leaves settings sections immediate and respects reduced motion'
 }) => {
   await openHome(page);
   const main = page.getByRole('main');
-  const animationCount = () => main.evaluate(el => el.getAnimations().length);
+  const body = page.locator('.app-main-body');
+  const animationCount = () => body.evaluate(el => el.getAnimations().length);
   await page.getByRole('link', { name: 'Settings', exact: true }).press('Enter');
   await expect(main.getByRole('heading', { name: 'General' })).toBeVisible();
   await expect.poll(animationCount).toBe(0);
@@ -426,7 +440,7 @@ test('navigation leaves settings sections immediate and respects reduced motion'
   await expect(agents).toHaveAttribute('aria-current', 'page');
   await expect(agents).toBeFocused();
   expect(await animationCount()).toBe(0);
-  await expect(main).toHaveCSS('opacity', '1');
+  await expect(body).toHaveCSS('opacity', '1');
   await expect(page.locator('.aside-liquid-bar')).not.toHaveClass(/aside-liquid-bar--moving/);
   await expect(page.locator('.aside-liquid-bar')).toHaveCSS('transition-duration', '0s');
 });
@@ -446,9 +460,10 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   );
   await expect(page.getByRole('searchbox')).not.toHaveCSS('cursor', 'pointer');
 
-  const add = page.getByRole('button', { name: 'Add host or keychain' });
+  const add = page.getByRole('button', { name: 'Add or transfer hosts' });
   await expectPointer(add);
-  await expectPointer(page.getByRole('button', { name: 'Keychains', exact: true }));
+  await expectPointer(page.getByRole('button', { name: 'Add keychain', exact: true }));
+  await expectPointer(page.getByRole('button', { name: 'Close keychains', exact: true }));
   await expectPointer(page.getByRole('button', { name: /^Example keychain/ }));
 
   await add.click();

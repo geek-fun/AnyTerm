@@ -104,9 +104,10 @@ export const enUS = {
     restore: 'Restore window',
   },
   home: {
-    addItem: 'Add host or keychain',
+    addItem: 'Add or transfer hosts',
     hosts: 'Hosts',
     keychains: 'Keychains',
+    closeKeychains: 'Close keychains',
     keychain: 'Keychain',
     addHost: 'Add host',
     editHost: 'Edit host',
@@ -116,6 +117,7 @@ export const enUS = {
     search: 'Find a host…',
     session: 'Session',
     noMatches: 'No matching hosts.',
+    emptyTitle: 'No SSH hosts yet',
     noHosts: 'Add a host to open your first SSH session.',
     noKeychains: 'Add a keychain to reuse credentials across hosts.',
     linkedHosts: '{count} hosts | {count} host | {count} hosts',
@@ -136,7 +138,7 @@ export const enUS = {
     keychainInUse: 'Assign another keychain to the hosts using “{name}” before removing it.',
   },
   hostLibrary: {
-    hostActions: 'Add items or transfer hosts',
+    hostActions: 'Add or transfer hosts',
     organization: 'Organization',
     group: 'Group',
     ungrouped: 'Ungrouped',

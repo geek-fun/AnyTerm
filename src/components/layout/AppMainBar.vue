@@ -1,19 +1,45 @@
 <script setup lang="ts">
+import { Command, SquareTerminal } from 'lucide-vue-next';
 import WindowControls from './WindowControls.vue';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import LocalShellItems from '@/components/terminal/local-shell-items.vue';
+import { refreshLocalShells, type LocalShell } from '@/common/localShells';
+import { shortcutLabel } from '@/common/terminalShortcuts';
+import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
 
 defineProps<{
   pageTitle?: string;
   showWindowControls: boolean;
 }>();
+
+const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
+const app = useAppStore();
+const sessions = useSessionStore();
+let selected: LocalShell | undefined;
+const launch = (event: Event) => {
+  if (!selected) return;
+  event.preventDefault();
+  const shell = selected;
+  selected = undefined;
+  emit('localShell', shell);
+};
 </script>
 
 <template>
   <header
     role="banner"
-    class="app-main-bar flex shrink-0 h-10 items-center relative isolate"
+    class="app-main-bar grid shrink-0 h-10 items-center relative isolate"
     :class="{ 'app-main-bar--native-controls': showWindowControls }"
     data-tauri-drag-region
   >
+    <div class="h-full" aria-hidden="true" data-tauri-drag-region />
+
     <div
       id="app-main-bar-title"
       class="app-main-bar-title flex h-full items-center shrink-0"
@@ -39,14 +65,57 @@ defineProps<{
       <slot name="leading" />
     </div>
 
-    <div class="flex-1 shrink-0 h-full min-w-2" data-tauri-drag-region />
+    <div id="app-main-bar-actions" class="app-main-bar-actions flex shrink-0 items-center gap-1.5">
+      <slot name="actions" />
+    </div>
 
     <div
-      id="app-main-bar-actions"
-      class="app-main-bar-actions flex shrink-0 items-center gap-2"
+      class="app-main-bar-shell-actions flex shrink-0 items-center gap-1"
       :class="{ 'pr-1.5': showWindowControls }"
     >
-      <slot name="actions" />
+      <DropdownMenu @update:open="open => open && refreshLocalShells()">
+        <DropdownMenuTrigger as-child>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="h-7 w-7 text-muted-foreground hover:text-foreground disabled:pointer-events-auto disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+            :aria-label="$t('localTerminal.title')"
+            :title="$t('localTerminal.title')"
+            :disabled="sessions.sessions.length >= MAX_TERMINAL_SESSIONS"
+          >
+            <SquareTerminal :size="15" aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          class="max-h-72 w-56 overflow-auto"
+          align="end"
+          @close-auto-focus="launch"
+        >
+          <LocalShellItems @launch="shell => (selected = shell)" />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="h-7 w-7 text-muted-foreground hover:text-foreground"
+            :aria-label="$t('terminalExperience.palette')"
+            @click="$emit('palette')"
+          >
+            <Command :size="15" aria-hidden="true" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {{
+            [$t('terminalExperience.palette'), shortcutLabel(app.shortcutBindings.palette)]
+              .filter(Boolean)
+              .join(' · ')
+          }}
+        </TooltipContent>
+      </Tooltip>
     </div>
 
     <WindowControls v-if="showWindowControls" />
@@ -55,9 +124,10 @@ defineProps<{
 
 <style scoped>
 .app-main-bar {
-  padding-inline-start: max(14px, var(--app-traffic-light-clearance, 0px));
+  grid-template-columns:
+    max(14px, var(--app-traffic-light-clearance, 0px)) auto minmax(0, 1fr)
+    auto auto auto;
   padding-inline-end: 10px;
-  gap: 8px;
 }
 
 .app-main-bar::after {
@@ -74,14 +144,45 @@ defineProps<{
   padding-inline-end: 0;
 }
 
-.app-main-bar-leading:empty,
+.app-main-bar-title {
+  grid-column: 2;
+}
+
+.app-main-bar-title:not(:empty) {
+  margin-inline-end: 8px;
+}
+
+.app-main-bar-leading {
+  grid-column: 3;
+}
+
+.app-main-bar-actions {
+  grid-column: 4;
+  justify-self: end;
+}
+
+.app-main-bar-actions:not(:empty) {
+  margin-inline-start: 8px;
+}
+
 .app-main-bar-actions:empty {
   display: none;
 }
 
+.app-main-bar-shell-actions {
+  grid-column: 5;
+  justify-self: end;
+  margin-inline-start: 6px;
+}
+
+.app-main-bar :deep(.window-controls) {
+  grid-column: 6;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .app-main-bar {
-    transition: padding-inline-start var(--sidebar-duration, 150ms) var(--sidebar-easing, ease-out);
+    transition: grid-template-columns var(--sidebar-duration, 150ms)
+      var(--sidebar-easing, cubic-bezier(0.16, 1, 0.3, 1));
   }
 }
 </style>

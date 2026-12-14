@@ -78,49 +78,6 @@
       </Tooltip>
     </nav>
     <div class="sidebar-footer">
-      <DropdownMenu @update:open="open => open && refreshLocalShells()">
-        <DropdownMenuTrigger as-child>
-          <button
-            type="button"
-            class="sidebar-action ui-pressable"
-            :aria-label="$t('localTerminal.title')"
-            :title="app.sidebarCollapsed || compact ? $t('localTerminal.title') : undefined"
-            :disabled="sessions.sessions.length >= MAX_TERMINAL_SESSIONS"
-          >
-            <SquareTerminal :size="16" aria-hidden="true" />
-            <span class="sidebar-label" aria-hidden="true">{{ $t('localTerminal.title') }}</span>
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          class="max-h-72 w-56 overflow-auto"
-          align="start"
-          @close-auto-focus="launch"
-        >
-          <LocalShellItems @launch="shell => (selected = shell)" />
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <button
-            type="button"
-            class="sidebar-action ui-pressable"
-            :aria-label="$t('terminalExperience.palette')"
-            @click="$emit('palette')"
-          >
-            <Search :size="16" aria-hidden="true" />
-            <span class="sidebar-label" aria-hidden="true">{{
-              $t('terminalExperience.palette')
-            }}</span>
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="right">
-          {{
-            [$t('terminalExperience.palette'), shortcutLabel(app.shortcutBindings.palette)]
-              .filter(Boolean)
-              .join(' · ')
-          }}
-        </TooltipContent>
-      </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
           <RouterLink
@@ -148,24 +105,14 @@ import {
   House,
   PanelLeftClose,
   PanelLeftOpen,
-  Search,
   Settings,
-  SquareTerminal,
   Terminal,
 } from 'lucide-vue-next';
 import { useMediaQuery } from '@vueuse/core';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { mcpState } from '@/common/mcp';
-import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import LocalShellItems from '@/components/terminal/local-shell-items.vue';
+import { useAppStore } from '@/store';
 import WindowControls from '@/components/layout/WindowControls.vue';
-import { refreshLocalShells, type LocalShell } from '@/common/localShells';
-import { shortcutLabel } from '@/common/terminalShortcuts';
 import { useLiquidIndicator } from '@/composables';
 
 defineProps<{
@@ -173,17 +120,6 @@ defineProps<{
   compactMacClearance?: boolean;
   showCompactWindowControls?: boolean;
 }>();
-
-const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
-const sessions = useSessionStore();
-let selected: LocalShell | undefined;
-const launch = (event: Event) => {
-  if (!selected) return;
-  event.preventDefault();
-  const shell = selected;
-  selected = undefined;
-  emit('localShell', shell);
-};
 const route = useRoute();
 const app = useAppStore();
 const compact = useMediaQuery('(max-width: 790px)');
@@ -291,10 +227,6 @@ const navigation = [
   align-items: center;
 }
 
-.sidebar[data-collapsed='true'] .sidebar-heading {
-  justify-content: center;
-}
-
 .navigation,
 .sidebar-footer {
   display: grid;
@@ -307,7 +239,6 @@ const navigation = [
 }
 
 .sidebar a,
-.sidebar-action,
 .sidebar-toggle {
   position: relative;
   display: flex;
@@ -316,26 +247,12 @@ const navigation = [
   align-items: center;
   gap: 8px;
   border-radius: 5px;
-  padding: 5px 11px;
+  padding: 5px 10px;
   color: hsl(var(--muted-foreground));
   text-align: start;
   white-space: nowrap;
 }
 
-.sidebar-action {
-  overflow: hidden;
-}
-.sidebar-action:disabled {
-  opacity: 0.5;
-}
-.sidebar-action .sidebar-label {
-  text-overflow: ellipsis;
-}
-@media (max-width: 790px) {
-  .sidebar-action .sidebar-label {
-    display: none;
-  }
-}
 .sidebar-toggle {
   width: 36px;
   flex: 0 0 36px;

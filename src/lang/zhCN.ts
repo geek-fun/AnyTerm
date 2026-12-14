@@ -102,9 +102,10 @@ export const zhCN = {
     restore: '还原窗口',
   },
   home: {
-    addItem: '添加主机或钥匙串',
+    addItem: '添加或传输主机',
     hosts: '主机',
     keychains: '钥匙串',
+    closeKeychains: '关闭钥匙串',
     keychain: '钥匙串',
     addHost: '添加主机',
     editHost: '编辑主机',
@@ -114,6 +115,7 @@ export const zhCN = {
     search: '查找主机…',
     session: '会话',
     noMatches: '没有匹配的主机。',
+    emptyTitle: '暂无 SSH 主机',
     noHosts: '添加主机以打开第一个 SSH 会话。',
     noKeychains: '添加钥匙串以在多台主机间复用凭据。',
     linkedHosts: '{count} 台主机',
@@ -134,7 +136,7 @@ export const zhCN = {
     keychainInUse: '请先为使用“{name}”的主机分配其他钥匙串，再删除此项。',
   },
   hostLibrary: {
-    hostActions: '添加项目或导入和导出主机',
+    hostActions: '添加或传输主机',
     organization: '组织',
     group: '分组',
     ungrouped: '未分组',

@@ -406,6 +406,9 @@ const openTerminal = (host: Connection) => {
 .fleet-table tbody tr:last-child > * {
   border-bottom: 0;
 }
+.fleet-table tbody tr {
+  transition: background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+}
 .fleet-table tbody tr:hover {
   background: var(--list-hover-bg);
 }

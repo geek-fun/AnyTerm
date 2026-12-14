@@ -6,7 +6,7 @@ test('large inventories stay windowed and search across groups, names, and tags'
 }) => {
   await page.addInitScript(installDesktopFixture, { largeHostLibrary: true });
   await page.goto('/');
-  await expect(page.getByText('241 saved')).toBeVisible();
+  await expect(page.locator('#home-hosts thead')).toHaveCount(0);
 
   const viewport = page.locator('.host-viewport');
   const rows = viewport.locator('.host-row');
@@ -35,7 +35,7 @@ test('import preview, pending recovery, editing, and export use the Home actions
 }) => {
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
-  const hostMenu = page.getByRole('button', { name: 'Add host or keychain' });
+  const hostMenu = page.getByRole('button', { name: 'Add or transfer hosts' });
   await hostMenu.focus();
   await page.keyboard.press('Enter');
   await page.getByRole('menuitem', { name: 'Import hosts' }).click();

@@ -1541,8 +1541,17 @@ function reconnect() {
 @media (prefers-reduced-motion: no-preference) {
   .terminal-workspace {
     transition:
-      grid-template-columns 160ms ease,
-      grid-template-rows 160ms ease;
+      grid-template-columns var(--motion-panel, 220ms)
+        var(--motion-ease-panel, cubic-bezier(0.16, 1, 0.3, 1)),
+      grid-template-rows var(--motion-panel, 220ms)
+        var(--motion-ease-panel, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  .pane-header {
+    transition:
+      background-color var(--motion-fast, 150ms)
+        var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+      border-color var(--motion-fast, 150ms) var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
   }
 }
 
@@ -1581,11 +1590,16 @@ function reconnect() {
   background: var(--list-active-bg);
 }
 
-.search-slide-enter-active,
+.search-slide-enter-active {
+  transition:
+    opacity 150ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform 150ms var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
 .search-slide-leave-active {
   transition:
-    opacity var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
-    transform var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+    opacity 100ms var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1)),
+    transform 100ms var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1));
 }
 
 .search-slide-enter-from,

@@ -608,6 +608,9 @@ onUnmounted(() => {
 .file-list th:last-child {
   width: 48px;
 }
+.file-list tr td {
+  transition: background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
+}
 .file-list tr:hover td {
   background: hsl(var(--surface));
 }

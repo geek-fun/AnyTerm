@@ -41,15 +41,15 @@ export type LiquidFrame = {
 };
 
 export const DEFAULT_LIQUID_SPRING: LiquidSpringConfig = {
-  leadStiffness: 490,
-  leadDamping: 29,
-  trailStiffness: 260,
-  trailDamping: 26,
+  leadStiffness: 460,
+  leadDamping: 39,
+  trailStiffness: 290,
+  trailDamping: 33,
   balancedStiffness: 380,
-  balancedDamping: 28,
+  balancedDamping: 37,
   positionEpsilon: 0.15,
   velocityEpsilon: 0.6,
-  jellyIntensity: 1,
+  jellyIntensity: 0.35,
 };
 
 const MAX_FRAME_DT = 0.032;
