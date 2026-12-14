@@ -39,7 +39,7 @@ defineProps<{
       <slot name="leading" />
     </div>
 
-    <div class="flex-1 shrink-0 h-full min-w-4" data-tauri-drag-region />
+    <div class="flex-1 shrink-0 h-full min-w-2" data-tauri-drag-region />
 
     <div
       id="app-main-bar-actions"

@@ -355,32 +355,53 @@ test('navigation eases the new destination into view without shifting compact li
   const monitoring = page.getByRole('link', { name: 'Monitoring', exact: true });
   const frames = await monitoring.evaluate(async link => {
     const main = document.querySelector('main')!;
-    const frames: { opacity: number; markerScale: number; markerOpacity: number; title: string }[] =
-      [];
+    const bar = document.querySelector<HTMLElement>('.aside-liquid-bar')!;
+    const initialX = bar.getBoundingClientRect().left;
+    const frames: {
+      opacity: number;
+      barLeft: number;
+      barWidth: number;
+      barHeight: number;
+      barOpacity: number;
+      title: string;
+    }[] = [];
     link.focus();
     link.click();
     const start = performance.now();
     while (performance.now() - start < 1200) {
       await new Promise(resolve => requestAnimationFrame(resolve));
       if (link.getAttribute('aria-current') !== 'page') continue;
-      const marker = getComputedStyle(link, '::before');
+      const rect = bar.getBoundingClientRect();
       const opacity = Number(getComputedStyle(main).opacity);
       frames.push({
         opacity,
-        markerScale: new DOMMatrixReadOnly(marker.transform).m22,
-        markerOpacity: Number(marker.opacity),
+        barLeft: rect.left,
+        barWidth: rect.width,
+        barHeight: rect.height,
+        barOpacity: Number(getComputedStyle(bar).opacity),
         title: main.querySelector('h1')?.textContent?.trim() ?? '',
       });
-      if (opacity === 1 && frames.length > 1) break;
+      if (opacity === 1 && !bar.classList.contains('aside-liquid-bar--moving') && frames.length > 1)
+        break;
     }
-    return frames;
+    return { initialX, frames };
   });
-  expect(frames.some(frame => frame.opacity > 0.8 && frame.opacity < 1)).toBe(true);
-  expect(frames.some(frame => frame.markerScale > 0.4 && frame.markerScale < 1)).toBe(true);
-  expect(frames.every(frame => frame.markerOpacity === 1 && frame.title === 'Monitoring')).toBe(
-    true,
-  );
-  expect(frames.at(-1)?.opacity).toBe(1);
+  const finalLeft = frames.frames.at(-1)!.barLeft;
+  expect(finalLeft).toBeGreaterThan(frames.initialX);
+  expect(
+    frames.frames.some(frame => frame.barLeft > frames.initialX && frame.barLeft < finalLeft),
+  ).toBe(true);
+  expect(frames.frames.some(frame => frame.opacity > 0.8 && frame.opacity < 1)).toBe(true);
+  expect(
+    frames.frames.every(
+      frame =>
+        frame.barOpacity === 1 &&
+        frame.barHeight === 2 &&
+        frame.barWidth > frame.barHeight &&
+        frame.title === 'Monitoring',
+    ),
+  ).toBe(true);
+  expect(frames.frames.at(-1)?.opacity).toBe(1);
   expect(await positions()).toEqual(original);
   await expect(monitoring).toBeFocused();
 });
@@ -406,9 +427,8 @@ test('navigation leaves settings sections immediate and respects reduced motion'
   await expect(agents).toBeFocused();
   expect(await animationCount()).toBe(0);
   await expect(main).toHaveCSS('opacity', '1');
-  expect(await agents.evaluate(el => getComputedStyle(el, '::before').transitionDuration)).toBe(
-    '0s',
-  );
+  await expect(page.locator('.aside-liquid-bar')).not.toHaveClass(/aside-liquid-bar--moving/);
+  await expect(page.locator('.aside-liquid-bar')).toHaveCSS('transition-duration', '0s');
 });
 
 test('enabled clickable controls use pointer cursor on hover and disabled controls do not', async ({

@@ -1,17 +1,12 @@
 <template>
   <section class="agents-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
-      <div class="segmented" role="group" :aria-label="$t('agents.views')">
-        <button
-          v-for="item in views"
-          :key="item.id"
-          type="button"
-          :aria-pressed="view === item.id"
-          @click="setView(item.id)"
-        >
-          {{ $t(item.label) }}
-        </button>
-      </div>
+      <SegmentedControl
+        :model-value="view"
+        :options="viewOptions"
+        :aria-label="$t('agents.views')"
+        @update:model-value="setView($event as 'activity' | 'access')"
+      />
     </Teleport>
     <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
     <div v-if="view === 'activity'" class="agents-columns">
@@ -155,6 +150,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useRouteActive } from '@/composables';
 import { accountStatus, refreshAccount } from '@/common/account';
 import {
@@ -176,9 +172,12 @@ import {
   type SshSession,
 } from '@/store';
 
+import { useLang } from '@/lang';
+
 const route = useRoute();
 const router = useRouter();
 const isPageActive = useRouteActive();
+const { t } = useLang();
 const hostStore = useConnectionStore();
 const sessionStore = useSessionStore();
 const view = computed(() => (route.query.view === 'access' ? 'access' : 'activity'));
@@ -186,6 +185,7 @@ const views = [
   { id: 'activity', label: 'agents.activity' },
   { id: 'access', label: 'agents.access' },
 ] as const;
+const viewOptions = computed(() => views.map(item => ({ id: item.id, label: t(item.label) })));
 const grants = [
   { id: 'openSession', label: 'mcp.openSession' },
   { id: 'readOutput', label: 'mcp.readOutput' },

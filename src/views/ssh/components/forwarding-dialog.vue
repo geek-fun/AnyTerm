@@ -131,7 +131,11 @@
                     "
                     :pending="action?.id === row.id"
                     :pending-label="
-                      $t(action?.running ? 'forwarding.starting' : 'forwarding.stopping')
+                      $t(
+                        (action?.id === row.id ? action.running : !isRunning(row))
+                          ? 'forwarding.starting'
+                          : 'forwarding.stopping',
+                      )
                     "
                     @click="setRunning(row, false)"
                   >

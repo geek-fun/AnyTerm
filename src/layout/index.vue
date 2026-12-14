@@ -430,7 +430,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .app-shell {
-  --sidebar-width: 154px;
+  --sidebar-width: 178px;
   --sidebar-duration: 190ms;
   --sidebar-easing: cubic-bezier(0.32, 0.72, 0.35, 1);
   --right-pane-duration: 240ms;

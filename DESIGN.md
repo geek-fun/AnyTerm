@@ -4,8 +4,8 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 
 ## App shell and Home
 
-- Keep every main destination reachable in expanded and icon-only navigation. Anchor the sidebar toggle and destination icons, and remember whether the user expanded the sidebar. At compact widths, move navigation above the view and keep its height steady when labels appear or disappear.
-- Give Home one toolbar. Put the title, host search, Keychains toggle, and **+** menu on the same row. Let the search field flex with the available space. At narrow widths, show a key icon and count for Keychains and retain its localized accessible name.
+- Keep every main destination reachable in expanded and icon-only navigation inside the full-height left navigation rail (`--chrome`), alongside the `40 px` unified `AppMainBar` (`<header role="banner">`) and optional full-height right utility column (`Keychains` on Home, `Terminal dock` on Terminal). Anchor the sidebar toggle and destination icons, and reserve macOS traffic-light clearance (`40 px` top inset on desktop, `78 px` leading inset when compact) while rendering in-app window controls (and Linux 8-direction edge resize handles) off macOS. At compact widths, move navigation above the view and keep its height steady.
+- Put page actions and primary controls inside the single `40 px` `AppMainBar` (`Home`: title, host search, Keychains toggle, and **+** menu; `Terminal`: title, session/file tabs, **+**, and SSH tools; `Monitoring`: interval and Start/Pause; `Agents`: Activity/Client access switcher; `Settings`: title). Let the Home search field flex with available space, and at narrow widths show a key icon and count for Keychains while keeping its localized accessible name.
 - Begin the host inventory directly below the toolbar. Show the saved count alongside the host column label. Keep host search scoped to the inventory. Opening a host takes the user to its terminal session.
 - Keep reusable credentials in a distinct Keychains panel on Home. Place it beside Hosts at desktop widths and below the host list in compact windows. Remember its open state and let Hosts take the full width when it is closed. Keep the toggle reachable when revealing the panel below a long host list.
 - Use one **+** menu for **Add host**, **Add keychain**, **Import hosts**, and **Export hosts**. Use the same server and key icons for their Add and Edit dialog titles. Keep the localized title text and hide the decorative icon from assistive technology.
@@ -15,8 +15,8 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 
 ## Color and typography
 
-- Use the neutral sidebar, background, and surface tokens from the [shared stylesheet](src/assets/styles/index.css). Use the foreground color for filled buttons and the accent surface for hovered or selected controls.
-- Reserve blue for links, focus rings, the active navigation marker, and the primary chart series. Pair status colors with text. Green means successful or active, amber means attention, and red means an error.
+- Use the unified neutral chrome (`--chrome`), workspace canvas (`--background`), card (`--card`), and recessed (`--surface`) tokens from the [shared stylesheet](src/assets/styles/index.css) with explicit `1 px` workspace dividers (`--workspace-divider`). Derive hovered rows/tabs from `--list-hover-bg`, active tabs/pills from `--tabs-pill-bg` / `--selection`, and active selections from `--list-active-bg` / `--selection` rather than conflating hover and selection.
+- Reserve blue for links, focus rings, active list/tab selection, the liquid navigation marker, and the primary chart series. Pair status colors with text. Green means successful or active, amber means attention, and red means an error.
 - Use system text for controls and headings. Use monospace for terminal output and tabular numerals for resource metrics.
 - Use thin dividers between list rows and panels. Reserve a filled button for the primary action in a view or dialog.
 
@@ -39,8 +39,8 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 
 ### Motion
 
-- Use 120–200 ms for ordinary transitions. Keep the initial response independent of the animation and network timing. Animate specific properties such as opacity, color, or an indicator transform. Use a grid transition when the interaction resizes a panel.
-- **Main destinations.** Keep link and icon positions fixed, including in compact windows. Show the active marker immediately and let it settle with the incoming page's 150 ms fade. Swap the page as soon as navigation commits and allow another destination to interrupt the fade from its current state. Apply in-page changes such as host filtering, Monitoring selection, and Settings sections immediately.
+- Use 100–240 ms for ordinary transitions via shared `--motion-*` tokens. Keep the initial response independent of animation and network timing. Drive active pill and bar indicators across navigation links, Settings sections, session tabs, `TabsList`, and `SegmentedControl` with the interruptible jelly liquid spring (`useLiquidIndicator`), switching the compact horizontal navigation bar to a bottom bar. Use `grid-template-columns` transitions when resizing or toggling panels.
+- **Main destinations.** Keep link and icon positions fixed with constant font weight, including in compact windows. Show the active selection immediately, glide the liquid pill/marker smoothly, and fade the incoming `<main>` view over 150 ms. Allow another destination to interrupt mid-flight from its current state. Apply Settings section changes immediately without fading `<main>`.
 - **Sidebar.** Ease desktop width changes over 190 ms when expanding and 150 ms when collapsing. Fade labels while their icons stay anchored. Keep the page position steady when compact navigation changes between labels and icons.
 - **Keychains.** Ease the desktop panel width and opacity over 200 ms. Scroll the compact panel into view when needed while keeping the Home toolbar available.
 - Fit the terminal once its viewport settles. Preserve active sessions, scrollback, and selection through shell changes.
