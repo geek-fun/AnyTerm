@@ -24,6 +24,7 @@ use std::time::Duration;
 mod account;
 mod agent;
 mod agent_provider;
+mod ai_permissions;
 mod device_identity;
 mod entitlement;
 mod host_transfer;
@@ -779,10 +780,26 @@ fn main() {
             agent::assistant_terminal_excerpt,
             agent::run_agent_loop,
             agent::cancel_agent_loop,
+            agent::confirm_assistant_tool_call,
+            agent::run_assistant_command_direct,
             agent::get_agent_context_usage,
             agent::compact_agent_session,
             agent::clear_assistant_history,
             agent::validate_assistant_suggestion,
+            agent::list_assistant_sessions,
+            agent::create_assistant_session,
+            agent::get_assistant_session_messages,
+            agent::rename_assistant_session,
+            agent::set_assistant_session_mode,
+            agent::pin_assistant_session,
+            agent::archive_assistant_session,
+            agent::delete_assistant_session,
+            agent::rewind_assistant_session,
+            agent::export_assistant_session_markdown,
+            agent::list_assistant_confirmation_rules,
+            agent::delete_assistant_confirmation_rule,
+            agent::list_ai_audit_log,
+            agent::export_ai_audit_log,
             agent_provider::get_assistant_provider,
             agent_provider::save_assistant_provider,
             agent_provider::clear_assistant_provider,

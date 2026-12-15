@@ -1,4 +1,7 @@
-use crate::{agent, hosts, terminal_context, SshSessions};
+use crate::{
+    agent, agent_provider, ai_permissions, hosts, monitoring, port_forwarding, sftp,
+    terminal_context, SshSessions,
+};
 use axum::{
     extract::{Request, State as HttpState},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -11,9 +14,8 @@ use data_studio_agent::mcp_bridge_auth::{
     self, clear_discovery_file, constant_time_eq, generate_token, is_valid_loopback_host,
     write_discovery_file,
 };
-use data_studio_agent::net::russh;
 use data_studio_agent::storage::db::AgentDb;
-use russh::ChannelMsg;
+use data_studio_agent::traits::AuditLogEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -37,6 +39,11 @@ const LIST: &str = "anyterm__list_connections";
 const OPEN: &str = "anyterm__open_session";
 const READ: &str = "anyterm__read_terminal_output";
 const RUN: &str = "anyterm__run_command";
+const SFTP_LIST: &str = "anyterm__sftp_list";
+const SFTP_READ: &str = "anyterm__sftp_read";
+const SFTP_WRITE: &str = "anyterm__sftp_write";
+const HOST_RESOURCES: &str = "anyterm__host_resources";
+const LIST_FORWARDING: &str = "anyterm__list_forwarding_rules";
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,9 +65,9 @@ impl Access {
             return false;
         }
         self.hosts.get(id).is_some_and(|grant| match name {
-            READ => grant.read_output,
+            READ | SFTP_LIST | SFTP_READ | HOST_RESOURCES | LIST_FORWARDING => grant.read_output,
             OPEN => grant.open_session,
-            RUN => grant.run_command,
+            RUN | SFTP_WRITE => grant.run_command,
             LIST => grant.read_output || grant.open_session || grant.run_command,
             _ => false,
         })
@@ -224,17 +231,62 @@ fn grants_request(inner: &Inner, headers: &HeaderMap, tool: &str, host_id: &str)
 }
 
 pub(crate) fn catalog() -> Vec<Value> {
-    [
-        (LIST, "List approved saved SSH hosts and their opaque connection IDs.", "safe", &[][..]),
-        (OPEN, "Open a terminal for an approved host. Waits for approval in AnyTerm.", "elevated", &["connection_id"][..]),
-        (READ, "Read recent redacted output from a terminal explicitly shared in AnyTerm.", "safe", &["connection_id", "session_id"][..]),
-        (RUN, "Request execution of one command in an active SSH connection. An operator must approve the exact command in AnyTerm.", "destructive", &["connection_id", "session_id", "command"][..]),
+    vec![
+        json!({
+            "name": LIST,
+            "description": "List approved saved SSH hosts and their opaque connection IDs.",
+            "metadata": {"riskLevel": "safe"},
+            "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
+        }),
+        json!({
+            "name": OPEN,
+            "description": "Open a terminal for an approved host. Waits for approval in AnyTerm.",
+            "metadata": {"riskLevel": "elevated"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}}, "required": ["connection_id"], "additionalProperties": false}
+        }),
+        json!({
+            "name": READ,
+            "description": "Read recent redacted output from a terminal explicitly shared in AnyTerm.",
+            "metadata": {"riskLevel": "safe"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}}, "required": ["connection_id", "session_id"], "additionalProperties": false}
+        }),
+        json!({
+            "name": RUN,
+            "description": "Request execution of one command in an active SSH connection. An operator must approve the exact command in AnyTerm.",
+            "metadata": {"riskLevel": "destructive"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "command": {"type": "string"}}, "required": ["connection_id", "session_id", "command"], "additionalProperties": false}
+        }),
+        json!({
+            "name": SFTP_LIST,
+            "description": "List files and directories over SFTP for an active approved SSH session.",
+            "metadata": {"riskLevel": "safe"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "path": {"type": "string"}}, "required": ["connection_id", "session_id"], "additionalProperties": false}
+        }),
+        json!({
+            "name": SFTP_READ,
+            "description": "Read a bounded redacted UTF-8 text file over SFTP for an active approved SSH session.",
+            "metadata": {"riskLevel": "safe"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "path": {"type": "string"}}, "required": ["connection_id", "session_id", "path"], "additionalProperties": false}
+        }),
+        json!({
+            "name": SFTP_WRITE,
+            "description": "Write a UTF-8 text file over SFTP for an active approved SSH session. Requires operator approval in AnyTerm.",
+            "metadata": {"riskLevel": "elevated"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}, "revision": {"type": "string"}}, "required": ["connection_id", "session_id", "path", "content"], "additionalProperties": false}
+        }),
+        json!({
+            "name": HOST_RESOURCES,
+            "description": "Sample CPU, memory, disk, uptime, latency, and network telemetry on an active approved SSH session.",
+            "metadata": {"riskLevel": "safe"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}}, "required": ["connection_id", "session_id"], "additionalProperties": false}
+        }),
+        json!({
+            "name": LIST_FORWARDING,
+            "description": "List saved and active port-forwarding rules for an approved host.",
+            "metadata": {"riskLevel": "safe"},
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}}, "required": ["connection_id"], "additionalProperties": false}
+        }),
     ]
-    .map(|(name, description, risk, fields)| {
-        let properties: BTreeMap<_, _> = fields.iter().map(|field| (*field, json!({"type":"string"}))).collect();
-        json!({"name": name, "description": description, "metadata":{"riskLevel":risk},
-          "inputSchema":{"type":"object","properties":properties,"required":fields,"additionalProperties":false}})
-    }).into()
 }
 
 async fn tools(
@@ -304,6 +356,74 @@ async fn invoke(
     if audit.finish(response.status).is_err() {
         log::error!("Could not record the AnyTerm MCP request outcome");
     }
+    // Mirror every MCP invocation into the unified immutable `agent_audit_log`.
+    let risk_level = match input.name.as_str() {
+        RUN => input
+            .args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|c| terminal_context::risk_level_str(terminal_context::classify_command_risk(c)))
+            .unwrap_or("destructive"),
+        OPEN | SFTP_WRITE => "elevated",
+        _ => "safe",
+    };
+    let summary = input
+        .args
+        .get("command")
+        .or_else(|| input.args.get("path"))
+        .and_then(Value::as_str)
+        .map(terminal_context::redact)
+        .unwrap_or_else(|| input.name.clone());
+    let target_label = input
+        .connection_id
+        .as_deref()
+        .and_then(|id| hosts::review_identity(&app, id).ok())
+        .map(|id| id.label());
+    let decision = if response.status == 200 {
+        "approved"
+    } else if response.status == 403 {
+        "denied"
+    } else {
+        "failed"
+    };
+    let exit_status = response
+        .data
+        .as_ref()
+        .and_then(|d| d.get("exit_status"))
+        .and_then(Value::as_i64);
+    let duration_ms = response
+        .data
+        .as_ref()
+        .and_then(|d| d.get("duration_ms"))
+        .and_then(Value::as_i64);
+    ai_permissions::record_audit(
+        &audit.db,
+        AuditLogEntry {
+            id: String::new(),
+            timestamp_ms: 0,
+            actor_kind: "mcp".into(),
+            actor_name: if client.is_empty() {
+                "External MCP Client".into()
+            } else {
+                client
+            },
+            target_id: input.connection_id.clone(),
+            target_label,
+            session_id: input
+                .args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            tool_name: input.name.clone(),
+            command_or_summary: summary,
+            risk_level: risk_level.into(),
+            decision: decision.into(),
+            exit_status,
+            duration_ms,
+            error: response.message.clone(),
+        },
+    )
+    .await;
     Json(response)
 }
 
@@ -335,7 +455,10 @@ async fn dispatch(
             Err(_) => Response::error(500, "Could not load the saved hosts."),
         };
     }
-    if !matches!(name, OPEN | READ | RUN) {
+    if !matches!(
+        name,
+        OPEN | READ | RUN | SFTP_LIST | SFTP_READ | SFTP_WRITE | HOST_RESOURCES | LIST_FORWARDING
+    ) {
         return Response::error(404, "Unknown AnyTerm capability.");
     }
     let Some(connection_id) = input.connection_id.as_deref() else {
@@ -357,6 +480,18 @@ async fn dispatch(
     };
     let still_same_host =
         || hosts::review_identity(app, connection_id).ok().as_ref() == Some(&target);
+
+    if name == LIST_FORWARDING {
+        let changes = app.state::<port_forwarding::RuleChanges>();
+        return match port_forwarding::list_rules_for_host(app, &changes, connection_id).await {
+            Ok(rules) if is_granted() && still_same_host() => {
+                Response::ok(json!({ "rules": rules }))
+            }
+            Ok(_) => Response::error(403, "Host access was revoked."),
+            Err(error) => Response::error(500, error),
+        };
+    }
+
     let session_id = input.args.get("session_id").and_then(Value::as_str);
     if name != OPEN {
         let Some(session_id) = session_id else {
@@ -389,6 +524,49 @@ async fn dispatch(
             }
             return Response::ok(json!({"output": excerpt}));
         }
+        if name == SFTP_LIST {
+            let path = input
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return match sftp::list_for_session(&sessions, connection_id, session_id, path).await {
+                Ok(dir) if is_granted() && still_same_host() => Response::ok(json!(dir)),
+                Ok(_) => Response::error(403, "Host access was revoked."),
+                Err(error) => Response::error(409, error),
+            };
+        }
+        if name == SFTP_READ {
+            let Some(path) = input.args.get("path").and_then(Value::as_str) else {
+                return Response::error(400, "path is required.");
+            };
+            return match sftp::read_text_for_session(&sessions, connection_id, session_id, path)
+                .await
+            {
+                Ok(doc) if is_granted() && still_same_host() => Response::ok(json!({
+                    "path": path,
+                    "text": terminal_context::redact(&doc.text),
+                    "revision": doc.revision,
+                })),
+                Ok(_) => Response::error(403, "Host access was revoked."),
+                Err(error) => Response::error(409, error),
+            };
+        }
+        if name == HOST_RESOURCES {
+            let (_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+            return match monitoring::sample_for_session(
+                &sessions,
+                connection_id,
+                session_id,
+                &mut cancel_rx,
+            )
+            .await
+            {
+                Ok(sample) if is_granted() && still_same_host() => Response::ok(json!(sample)),
+                Ok(_) => Response::error(403, "Host access was revoked."),
+                Err(error) => Response::error(409, error),
+            };
+        }
     }
 
     let command = input.args.get("command").and_then(Value::as_str);
@@ -396,6 +574,17 @@ async fn dispatch(
     if name == RUN && command.is_none_or(|command| command_policy.validate(command).is_err()) {
         return Response::error(400, "The command is invalid or blocked by AnyTerm.");
     }
+    let write_summary = if name == SFTP_WRITE {
+        let Some(path) = input.args.get("path").and_then(Value::as_str) else {
+            return Response::error(400, "path is required.");
+        };
+        if input.args.get("content").and_then(Value::as_str).is_none() {
+            return Response::error(400, "content is required.");
+        }
+        Some(format!("sftp_write {path}"))
+    } else {
+        command.map(str::to_owned)
+    };
     // Request review presents the actual endpoint. A saved host can be edited
     // while a confirmation is open, so its identity is checked again afterward.
     let request = RequestView {
@@ -405,7 +594,7 @@ async fn dispatch(
         connection_id: connection_id.into(),
         host_label: target.label(),
         session_id: session_id.map(str::to_owned),
-        command: command.map(str::to_owned),
+        command: write_summary,
     };
     let approved_id = match request_review(app, state, headers, request, audit).await {
         Ok(approved_id) => approved_id,
@@ -448,6 +637,37 @@ async fn dispatch(
     }
     if session_id != Some(approved_id.as_str()) {
         return Response::error(400, "The approved terminal does not match the request.");
+    }
+    if name == SFTP_WRITE {
+        let path = input
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let content = input
+            .args
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let revision = input
+            .args
+            .get("revision")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        return match sftp::write_text_for_session(
+            &sessions,
+            connection_id,
+            &approved_id,
+            path,
+            content,
+            revision,
+        )
+        .await
+        {
+            Ok(doc) => Response::ok(json!({ "path": path, "revision": doc.revision })),
+            Err(error) => Response::error(409, error),
+        };
     }
     let Some(command) = command else {
         return Response::error(400, "A command is required.");
@@ -520,50 +740,11 @@ async fn exec_approved(
     session_id: &str,
     command: &str,
 ) -> Result<Value, String> {
-    let handle = {
-        let map = sessions.0.lock().await;
-        map.get(session_id)
-            .filter(|s| is_target(s))
-            .map(|s| s.handle.clone())
-            .ok_or("The terminal is no longer connected.")?
-    };
-    let mut channel = tokio::time::timeout(Duration::from_secs(5), handle.channel_open_session())
-        .await
-        .map_err(|_| "Opening an SSH execution channel timed out.")?
-        .map_err(|_| "Could not open an SSH execution channel.")?;
-    if !is_allowed() {
-        let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
-        return Err("Host access was revoked.".into());
-    }
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        channel
-            .exec(true, command)
-            .await
-            .map_err(|_| "SSH rejected the approved command.")?;
-        channel
-            .eof()
-            .await
-            .map_err(|_| "SSH execution channel closed.")?;
-        let output = terminal_context::Output::default();
-        let mut status = None;
-        while let Some(message) = channel.wait().await {
-            match message {
-                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    output.append(&data)
-                }
-                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                ChannelMsg::Failure => return Err("The host declined the command."),
-                ChannelMsg::Close => break,
-                _ => {}
-            }
-        }
-        Ok(json!({"output":output.excerpt(), "exit_status":status}))
-    })
-    .await;
-    let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
-    result
-        .map_err(|_| "The SSH execution channel timed out.")?
-        .map_err(str::to_owned)
+    let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    ai_permissions::exec_ssh_command(
+        sessions, is_target, is_allowed, session_id, command, &cancel_rx, 10, true,
+    )
+    .await
 }
 
 async fn start(app: &AppHandle) -> Result<Server, String> {
@@ -635,7 +816,7 @@ pub(crate) fn restore(app: AppHandle) {
         if state.inner.lock().unwrap().server.is_some() {
             return;
         }
-        let access: Access = app
+        let mut access: Access = app
             .store_builder(ACCESS_STORE)
             .disable_auto_save()
             .build()
@@ -643,6 +824,12 @@ pub(crate) fn restore(app: AppHandle) {
             .and_then(|store| store.get("access"))
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
+        let config = agent_provider::load_config(&app).await.unwrap_or_default();
+        access.hosts = ai_permissions::migrate_and_load_mcp_grants(
+            &app,
+            &access.hosts,
+            &config.permission_defaults,
+        );
         let mut server = if access.enabled && crate::account::require(&app).await.is_ok() {
             start(&app).await.ok()
         } else {
@@ -708,58 +895,95 @@ pub(crate) async fn save_mcp_access(
     } else {
         None
     };
-    let mut inner = runtime.inner.lock().unwrap();
-    if access.enabled && !crate::account::check_current(&app) {
-        if let Some(server) = started {
-            discard_server(&app, server);
-        }
-        return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
-    }
-    let save = (|| {
-        let store = app
-            .store_builder(ACCESS_STORE)
-            .disable_auto_save()
-            .build()
-            .map_err(|_| "MCP_SAVE_FAILED")?;
-        let previous = store.get("access");
-        store.set(
-            "access",
-            serde_json::to_value(&access).map_err(|_| "MCP_SAVE_FAILED")?,
-        );
-        if store.save().is_err() {
-            if let Some(previous) = previous {
-                store.set("access", previous);
-            } else {
-                store.delete("access");
+    let grants_snapshot = {
+        let mut inner = runtime.inner.lock().unwrap();
+        if access.enabled && !crate::account::check_current(&app) {
+            if let Some(server) = started {
+                discard_server(&app, server);
             }
-            return Err("MCP_SAVE_FAILED");
+            return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
         }
-        Ok(())
-    })();
-    if let Err(error) = save {
+        let save = (|| {
+            let store = app
+                .store_builder(ACCESS_STORE)
+                .disable_auto_save()
+                .build()
+                .map_err(|_| "MCP_SAVE_FAILED")?;
+            let previous = store.get("access");
+            store.set(
+                "access",
+                serde_json::to_value(&access).map_err(|_| "MCP_SAVE_FAILED")?,
+            );
+            if store.save().is_err() {
+                if let Some(previous) = previous {
+                    store.set("access", previous);
+                } else {
+                    store.delete("access");
+                }
+                return Err("MCP_SAVE_FAILED");
+            }
+            Ok(())
+        })();
+        if let Err(error) = save {
+            if let Some(server) = started {
+                discard_server(&app, server);
+            }
+            return Err(error.into());
+        }
         if let Some(server) = started {
-            discard_server(&app, server);
+            inner.server = Some(server);
         }
-        return Err(error.into());
-    }
-    if let Some(server) = started {
-        inner.server = Some(server);
-    }
-    if !access.enabled {
-        if let Some(server) = inner.server.take() {
-            discard_server(&app, server);
+        if !access.enabled {
+            if let Some(server) = inner.server.take() {
+                discard_server(&app, server);
+            }
         }
-    }
-    inner
-        .pending
-        .retain(|_, request| access.allows(&request.view.name, &request.view.connection_id));
-    inner
-        .shared
-        .retain(|_, connection_id| access.allows(READ, connection_id));
-    inner.access = access;
-    drop(inner);
+        inner
+            .pending
+            .retain(|_, request| access.allows(&request.view.name, &request.view.connection_id));
+        inner
+            .shared
+            .retain(|_, connection_id| access.allows(READ, connection_id));
+        let grants_snapshot = access.hosts.clone();
+        inner.access = access;
+        grants_snapshot
+    };
+    let config = agent_provider::load_config(&app).await.unwrap_or_default();
+    ai_permissions::sync_mcp_grants_to_hosts(&app, &grants_snapshot, &config.permission_defaults);
     changed(&app);
     Ok(status(&runtime))
+}
+
+/// Sync updated per-host `ai_permissions` (saved in Host Settings or Permission Review)
+/// directly into the live MCP runtime grants so both views stay unified.
+pub(crate) fn sync_host_policy_from_storage(
+    app: &AppHandle,
+    host_id: &str,
+    ai_permissions_raw: Option<&str>,
+) {
+    let Some(policy) = ai_permissions_raw
+        .and_then(|raw| serde_json::from_str::<terminal_context::AiPermissionPolicy>(raw).ok())
+        .map(terminal_context::AiPermissionPolicy::normalized)
+    else {
+        return;
+    };
+    let grant = Grant {
+        read_output: policy.mcp_read_output && policy.assistant_enabled(),
+        open_session: policy.mcp_open_session && policy.assistant_enabled(),
+        run_command: policy.mcp_run_command && policy.assistant_enabled(),
+    };
+    let state = app.state::<Runtime>();
+    let mut inner = state.inner.lock().unwrap();
+    inner.access.hosts.insert(host_id.to_owned(), grant);
+    let access_snapshot = inner.access.clone();
+    inner.pending.retain(|_, request| {
+        access_snapshot.allows(&request.view.name, &request.view.connection_id)
+    });
+    inner
+        .shared
+        .retain(|_, connection_id| access_snapshot.allows(READ, connection_id));
+    drop(inner);
+    changed(app);
 }
 
 #[tauri::command]
@@ -823,7 +1047,8 @@ pub(crate) async fn resolve_mcp_request(
         if approved_session_id.is_some() {
             let view = &pending.view;
             if !inner.access.allows(&view.name, &view.connection_id)
-                || (view.name == RUN && view.session_id != approved_session_id)
+                || (matches!(view.name.as_str(), RUN | SFTP_WRITE)
+                    && view.session_id != approved_session_id)
             {
                 return Err("MCP_REQUEST_EXPIRED".into());
             }
@@ -1003,6 +1228,7 @@ fn read_audit(db: &AgentDb) -> Result<Vec<AuditRow>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_studio_agent::net::russh::ChannelMsg;
 
     #[test]
     fn audit_migration_preserves_history_and_records_decisions_independently() {

@@ -1,14 +1,40 @@
 <template>
-  <div
-    ref="container"
-    class="terminal-container"
-    data-terminal-input
-    :style="{ backgroundColor: theme.background }"
-    @focusin="emit('focus')"
-    @pointerdown="emit('focus')"
-    @paste.capture.stop.prevent="pasteFromMenu"
-    @copy.capture.stop.prevent="copyFromMenu"
-  ></div>
+  <div class="terminal-pane-root" @contextmenu="handleContextMenu">
+    <div
+      ref="container"
+      class="terminal-container"
+      data-terminal-input
+      :style="{ backgroundColor: theme.background }"
+      @focusin="emit('focus')"
+      @pointerdown="handlePointerDown"
+      @paste.capture.stop.prevent="pasteFromMenu"
+      @copy.capture.stop.prevent="copyFromMenu"
+    ></div>
+    <div
+      v-if="contextMenu"
+      class="terminal-context-menu"
+      role="menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      @keydown.esc.stop.prevent="closeContextMenu"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        class="terminal-context-item ui-pressable"
+        @click="copyFromContextMenu"
+      >
+        {{ $t('assistant.copy') }}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="terminal-context-item ui-pressable"
+        @click="askAiAboutSelection"
+      >
+        {{ $t('assistant.askAboutSelection') }}
+      </button>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -39,6 +65,7 @@ const emit = defineEmits<{
   focus: [];
   paste: [text: string];
   broadcast: [data: string];
+  askAi: [text: string];
 }>();
 const { t, te } = useLang();
 const store = useSessionStore();
@@ -253,6 +280,49 @@ const pasteIntoPane = (command: string) => {
 };
 
 const selection = () => terminal.getSelection();
+const contextMenu = ref<{ x: number; y: number; text: string } | null>(null);
+
+const closeContextMenu = () => {
+  contextMenu.value = null;
+  terminal.focus();
+};
+
+const handlePointerDown = () => {
+  contextMenu.value = null;
+  emit('focus');
+};
+
+const handleContextMenu = (event: MouseEvent) => {
+  const selected = selection().trim();
+  if (!selected) {
+    contextMenu.value = null;
+    return;
+  }
+  event.preventDefault();
+  const rect = container.value?.getBoundingClientRect();
+  const x = Math.max(8, Math.min(event.clientX - (rect?.left ?? 0), (rect?.width ?? 240) - 180));
+  const y = Math.max(8, Math.min(event.clientY - (rect?.top ?? 0), (rect?.height ?? 160) - 80));
+  contextMenu.value = { x, y, text: selected };
+};
+
+const copyFromContextMenu = async () => {
+  const text = contextMenu.value?.text ?? '';
+  closeContextMenu();
+  if (!text) return;
+  try {
+    if (isTauri()) await invoke('write_terminal_clipboard', { text });
+    else await navigator.clipboard.writeText(text);
+  } catch {
+    // Ignore clipboard rejection.
+  }
+};
+
+const askAiAboutSelection = () => {
+  const text = contextMenu.value?.text ?? '';
+  contextMenu.value = null;
+  if (text) emit('askAi', text);
+};
+
 const pasteFromMenu = (event: ClipboardEvent) => {
   const text = event.clipboardData?.getData('text/plain');
   if (text) emit('paste', text);
@@ -340,13 +410,15 @@ const releaseChannel = () => {
 };
 
 const insertSuggestion = async (command: string) => {
-  const connectionId = props.session.kind === 'ssh' ? props.session.connection.id : undefined;
+  const connectionId = props.session.kind === 'ssh' ? props.session.connection.id : 'local';
   if (!connectionId || !props.focused || props.session.status !== 'connected')
     throw new Error('SSH_SESSION_NOT_FOUND');
-  if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
+  if (props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
+    throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
   await invoke('validate_assistant_suggestion', { connectionId, sessionId, command });
   if (disposed || disconnected || !props.focused) throw new Error('SSH_SESSION_NOT_FOUND');
-  if (!terminal.modes.bracketedPasteMode) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
+  if (props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
+    throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
   pasteIntoPane(command);
 };
 
@@ -503,11 +575,52 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.terminal-pane-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
 .terminal-container {
   width: 100%;
   height: 100%;
   padding: 8px 10px;
   overflow: hidden;
   box-sizing: border-box;
+}
+
+.terminal-context-menu {
+  position: absolute;
+  z-index: 20;
+  display: grid;
+  min-width: 164px;
+  gap: 2px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 7px;
+  background: hsl(var(--card));
+  padding: 4px;
+  box-shadow: 0 6px 20px hsl(0 0% 0% / 0.22);
+}
+
+.terminal-context-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  padding: 6px 8px;
+  text-align: start;
+  font-size: 12px;
+  color: hsl(var(--foreground));
+  cursor: pointer;
+}
+
+.terminal-context-item:hover {
+  background: var(--list-hover-bg);
+}
+
+.terminal-context-item:focus-visible {
+  outline: 2px solid hsl(var(--ring));
 }
 </style>
