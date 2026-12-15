@@ -153,6 +153,7 @@ async fn shutdown_waits_for_sessions_to_exit() {
         master: Mutex::new(Some(pair.master)),
         writer: Mutex::new(Some(writer)),
         stop,
+        output: crate::terminal_context::Output::default(),
         recorder: Arc::new(Recorder::default()),
         closed,
     });

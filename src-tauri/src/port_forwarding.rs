@@ -248,15 +248,14 @@ pub(crate) struct RuleRow {
     status: LiveStatus,
 }
 
-#[tauri::command]
-pub(crate) async fn list_forwarding_rules(
-    app: AppHandle,
-    changes: State<'_, RuleChanges>,
-    connection_id: String,
+pub(crate) async fn list_rules_for_host(
+    app: &AppHandle,
+    changes: &RuleChanges,
+    connection_id: &str,
 ) -> Result<Vec<RuleRow>, String> {
-    let rules = rules(&app, &connection_id).await?;
+    let rules = rules(app, connection_id).await?;
     let hosts = changes.0.lock().await;
-    let host = hosts.get(&connection_id);
+    let host = hosts.get(connection_id);
     Ok(rules
         .into_iter()
         .map(|rule| {
@@ -264,6 +263,15 @@ pub(crate) async fn list_forwarding_rules(
             RuleRow { rule, status }
         })
         .collect())
+}
+
+#[tauri::command]
+pub(crate) async fn list_forwarding_rules(
+    app: AppHandle,
+    changes: State<'_, RuleChanges>,
+    connection_id: String,
+) -> Result<Vec<RuleRow>, String> {
+    list_rules_for_host(&app, &changes, &connection_id).await
 }
 
 #[tauri::command]

@@ -9,6 +9,8 @@
       />
     </Teleport>
     <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
+    <p v-if="exportNotice" class="page-notice" role="status">{{ $t(exportNotice) }}</p>
+
     <div v-if="view === 'activity'" class="agents-columns">
       <section class="agent-pane" aria-labelledby="requests-title">
         <h2 id="requests-title">{{ $t('agents.requests') }}</h2>
@@ -27,34 +29,90 @@
             </Button>
           </li>
         </ul>
-        <h2 class="audit-title">{{ $t('mcp.audit') }}</h2>
-        <p v-if="!audit.length" class="subtle">{{ $t('mcp.noAudit') }}</p>
+
+        <!-- Unified AI & MCP Activity Audit Trail -->
+        <div class="audit-header">
+          <h2 class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
+          <div class="audit-export-actions">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-7 px-2 text-xs"
+              :disabled="!filteredAuditRows.length"
+              @click="exportAudit('json')"
+            >
+              {{ $t('agents.exportJson') }}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-7 px-2 text-xs"
+              :disabled="!filteredAuditRows.length"
+              @click="exportAudit('csv')"
+            >
+              {{ $t('agents.exportCsv') }}
+            </Button>
+          </div>
+        </div>
+
+        <div class="audit-filters" role="group" :aria-label="$t('agents.auditFilters')">
+          <div class="actor-filter-pills" role="group" :aria-label="$t('agents.filterByActor')">
+            <button
+              v-for="option in actorFilterOptions"
+              :key="option.id"
+              type="button"
+              class="actor-filter-pill ui-pressable"
+              :aria-pressed="actorFilter === option.id"
+              @click="actorFilter = option.id as 'all' | 'assistant' | 'mcp'"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <select
+            v-model="riskFilter"
+            class="audit-select ui-field"
+            :aria-label="$t('agents.filterByRisk')"
+          >
+            <option value="">{{ $t('agents.allRisks') }}</option>
+            <option value="safe">{{ $t('assistant.riskSafeShort') }}</option>
+            <option value="elevated">{{ $t('assistant.riskElevatedShort') }}</option>
+            <option value="destructive">{{ $t('assistant.riskDestructiveShort') }}</option>
+          </select>
+        </div>
+
+        <p v-if="!filteredAuditRows.length" class="subtle">{{ $t('mcp.noAudit') }}</p>
         <ul class="audit-list">
-          <li v-for="(row, index) in audit" :key="`${row.time}-${index}`">
-            <div>
-              <span>{{ $t(mcpOperationKey(row.operation)) }}</span>
-              <small>{{ row.client || $t('mcp.localClient') }}</small>
-            </div>
-            <div>
-              <small v-if="row.decision !== 'not_required' && row.decision !== 'unrecorded'">
-                {{ $t(`mcp.reviewDecision.${row.decision}`) }}
+          <li v-for="row in filteredAuditRows" :key="row.key">
+            <div class="audit-row-main">
+              <div class="audit-row-top">
+                <Badge :variant="row.actorKind === 'assistant' ? 'secondary' : 'outline'">
+                  {{
+                    $t(row.actorKind === 'assistant' ? 'agents.actorAssistant' : 'agents.actorMcp')
+                  }}
+                </Badge>
+                <span class="audit-op">{{ $t(mcpOperationKey(row.toolName)) }}</span>
+                <Badge v-if="row.riskLevel" :variant="riskBadgeVariant(row.riskLevel)">
+                  {{ $t(riskLabelKey(row.riskLevel)) }}
+                </Badge>
+              </div>
+              <code v-if="row.commandPreview" class="audit-command">{{ row.commandPreview }}</code>
+              <small>
+                {{ row.actorName }}
+                <template v-if="row.targetLabel"> · {{ row.targetLabel }}</template>
               </small>
-              <span>
-                {{
-                  $t(
-                    row.status === 200
-                      ? 'mcp.completed'
-                      : row.status === 0
-                        ? 'mcp.processing'
-                        : 'mcp.notCompleted',
-                  )
-                }}
-              </span>
-              <small>{{ new Date(row.time).toLocaleString() }}</small>
+            </div>
+            <div class="audit-row-meta">
+              <small v-if="row.decisionLabel">{{ row.decisionLabel }}</small>
+              <span class="audit-outcome">{{ row.outcomeLabel }}</span>
+              <small v-if="row.durationMs">{{ row.durationMs }}ms</small>
+              <small>{{ new Date(row.timestampMs).toLocaleString() }}</small>
             </div>
           </li>
         </ul>
       </section>
+
       <section class="agent-pane agent-detail" aria-labelledby="review-title">
         <h2 id="review-title">{{ $t('agents.review') }}</h2>
         <template v-if="active">
@@ -87,6 +145,7 @@
         </template>
       </section>
     </div>
+
     <section v-else class="agent-pane client-access" aria-labelledby="client-title">
       <div class="section-heading">
         <h2 id="client-title">{{ $t('agents.localClients') }}</h2>
@@ -115,9 +174,15 @@
       <template v-if="mcpState.access.enabled">
         <p class="subtle">{{ $t('mcp.clientSetup') }} <code>AnyTerm mcp-serve</code></p>
         <h3>{{ $t('mcp.hostAccess') }}</h3>
+        <p class="subtle">{{ $t('agents.unifiedHostPolicyHint') }}</p>
         <p v-if="!hosts.length" class="subtle">{{ $t('mcp.noHosts') }}</p>
         <fieldset v-for="host in hosts" :key="host.id" class="host-grants">
-          <legend>{{ host.name }}</legend>
+          <legend class="host-grant-legend">
+            <span>{{ host.name }}</span>
+            <Badge variant="outline" class="ms-2 text-[11px]">
+              {{ $t(hostPolicyLabelKey(host)) }}
+            </Badge>
+          </legend>
           <label v-for="item in grants" :key="item.id" class="access-toggle">
             <input
               type="checkbox"
@@ -149,10 +214,18 @@
 <script setup lang="ts">
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useRouteActive } from '@/composables';
 import { accountStatus, refreshAccount } from '@/common/account';
+import {
+  assistantConfig,
+  exportAiAuditLog,
+  listAiAuditLog,
+  type AiAccessLevel,
+  type AuditLogEntry,
+} from '@/common/assistant';
 import {
   applyMcpState,
   mcpOperationKey,
@@ -171,13 +244,26 @@ import {
   type Connection,
   type SshSession,
 } from '@/store';
-
 import { useLang } from '@/lang';
+
+type UnifiedAuditDisplayRow = {
+  key: string;
+  timestampMs: number;
+  actorKind: 'assistant' | 'mcp';
+  actorName: string;
+  targetLabel: string;
+  toolName: string;
+  commandPreview: string;
+  riskLevel: string;
+  decisionLabel: string;
+  outcomeLabel: string;
+  durationMs?: number | null;
+};
 
 const route = useRoute();
 const router = useRouter();
 const isPageActive = useRouteActive();
-const { t } = useLang();
+const { t, te } = useLang();
 const hostStore = useConnectionStore();
 const sessionStore = useSessionStore();
 const view = computed(() => (route.query.view === 'access' ? 'access' : 'activity'));
@@ -201,22 +287,157 @@ const shareable = computed(() =>
       mcpState.value.access.hosts[tab.connection.id ?? '']?.readOutput,
   ),
 );
+
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref('');
-const audit = ref<McpAudit[]>([]);
+const exportNotice = ref('');
+const legacyAudit = ref<McpAudit[]>([]);
+const unifiedAudit = ref<AuditLogEntry[]>([]);
+const actorFilter = ref<'all' | 'assistant' | 'mcp'>('all');
+const riskFilter = ref('');
 const selected = ref('');
+
+const actorFilterOptions = computed(() => [
+  { id: 'all', label: t('agents.filterAll') },
+  { id: 'assistant', label: t('agents.actorAssistant') },
+  { id: 'mcp', label: t('agents.actorMcp') },
+]);
+
 const active = computed(
   () =>
     mcpState.value.requests.find(request => request.id === selected.value) ??
     mcpState.value.requests[0],
 );
+
+const riskBadgeVariant = (risk: string) => {
+  const lower = risk.toLowerCase();
+  if (lower === 'destructive') return 'destructive';
+  if (lower === 'elevated') return 'warning';
+  return 'success';
+};
+
+const riskLabelKey = (risk: string) => {
+  const lower = risk.toLowerCase();
+  if (lower === 'destructive') return 'assistant.riskDestructiveShort';
+  if (lower === 'elevated') return 'assistant.riskElevatedShort';
+  return 'assistant.riskSafeShort';
+};
+
+const hostPolicyLabelKey = (host: Connection) => {
+  let level: AiAccessLevel = assistantConfig.value.permissionDefaults.accessLevel ?? 'read_modify';
+  if (host.aiPermissions) {
+    try {
+      const parsed = JSON.parse(host.aiPermissions) as { accessLevel?: AiAccessLevel };
+      if (parsed.accessLevel) level = parsed.accessLevel;
+    } catch {
+      // Fall back to global default.
+    }
+  }
+  const map: Record<AiAccessLevel, string> = {
+    no_access: 'assistant.accessNoAccess',
+    read_only: 'assistant.accessReadOnly',
+    read_modify: 'assistant.accessReadModify',
+    full_access: 'assistant.accessFullAccess',
+    custom: 'assistant.accessCustom',
+  };
+  return map[level] ?? 'assistant.accessReadModify';
+};
+
+const decisionLabel = (decision: string) => {
+  const key = `mcp.reviewDecision.${decision}`;
+  if (te(key)) return t(key);
+  if (decision === 'auto_approved') return t('agents.decisionAutoApproved');
+  if (decision === 'allow_once' || decision === 'allow_always')
+    return t('mcp.reviewDecision.approved');
+  if (decision === 'insert_instead') return t('assistant.insertInstead');
+  if (decision === 'deny' || decision === 'deny_always') return t('mcp.reviewDecision.denied');
+  return '';
+};
+
+const displayRows = computed<UnifiedAuditDisplayRow[]>(() => {
+  const fromUnified: UnifiedAuditDisplayRow[] = unifiedAudit.value.map(entry => ({
+    key: `u-${entry.id}`,
+    timestampMs: entry.timestampMs,
+    actorKind: entry.actorKind === 'assistant' ? 'assistant' : 'mcp',
+    actorName: entry.actorName || t('mcp.localClient'),
+    targetLabel: entry.targetLabel || entry.targetId || '',
+    toolName: entry.toolName,
+    commandPreview:
+      entry.commandOrSummary && entry.commandOrSummary !== entry.toolName
+        ? entry.commandOrSummary
+        : '',
+    riskLevel: entry.riskLevel || 'safe',
+    decisionLabel: decisionLabel(entry.decision),
+    outcomeLabel:
+      entry.decision === 'denied' || entry.decision === 'failed' || entry.error
+        ? t('mcp.notCompleted')
+        : t('mcp.completed'),
+    durationMs: entry.durationMs,
+  }));
+
+  // Include legacy MCP audit entries (e.g. historical rows or minimal test fixtures) when unified list has no MCP rows.
+  const hasUnifiedMcp = fromUnified.some(row => row.actorKind === 'mcp');
+  const fromLegacy: UnifiedAuditDisplayRow[] = hasUnifiedMcp
+    ? []
+    : legacyAudit.value.map((row, idx) => ({
+        key: `l-${row.time}-${idx}`,
+        timestampMs: row.time,
+        actorKind: 'mcp',
+        actorName: row.client || t('mcp.localClient'),
+        targetLabel: row.connectionId ?? '',
+        toolName: row.operation,
+        commandPreview: '',
+        riskLevel: '',
+        decisionLabel:
+          row.decision !== 'not_required' && row.decision !== 'unrecorded'
+            ? t(`mcp.reviewDecision.${row.decision}`)
+            : '',
+        outcomeLabel: t(
+          row.status === 200
+            ? 'mcp.completed'
+            : row.status === 0
+              ? 'mcp.processing'
+              : 'mcp.notCompleted',
+        ),
+      }));
+
+  return [...fromUnified, ...fromLegacy].sort((a, b) => b.timestampMs - a.timestampMs);
+});
+
+const filteredAuditRows = computed(() =>
+  displayRows.value.filter(row => {
+    if (actorFilter.value !== 'all' && row.actorKind !== actorFilter.value) return false;
+    if (riskFilter.value && row.riskLevel.toLowerCase() !== riskFilter.value) return false;
+    return true;
+  }),
+);
+
 let auditTimer: ReturnType<typeof setInterval> | undefined;
 let disposed = false;
 
 const loadAudit = async () => {
   if (view.value !== 'activity') return;
-  audit.value = await invoke<McpAudit[]>('get_mcp_audit').catch(() => audit.value);
+  const [unified, legacy] = await Promise.all([
+    listAiAuditLog({ limit: 200 }).catch(() => null),
+    invoke<McpAudit[]>('get_mcp_audit').catch(() => null),
+  ]);
+  if (Array.isArray(unified)) unifiedAudit.value = [...unified];
+  if (Array.isArray(legacy)) legacyAudit.value = [...legacy];
+};
+
+const exportAudit = async (format: 'json' | 'csv') => {
+  exportNotice.value = '';
+  try {
+    const payload = await exportAiAuditLog(format, {
+      actorKind: actorFilter.value === 'all' ? null : actorFilter.value,
+      riskLevel: riskFilter.value || null,
+    });
+    await navigator.clipboard.writeText(payload);
+    exportNotice.value = format === 'csv' ? 'agents.exportedAuditCsv' : 'agents.exportedAuditJson';
+  } catch {
+    error.value = 'assistant.copyFailed';
+  }
 };
 
 onMounted(async () => {
@@ -286,11 +507,13 @@ const resolve = (request: McpRequest, allowed: boolean) =>
   perform('mcp.reviewFailed', async () => {
     if (!allowed) {
       await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: null });
+      await loadAudit();
       return;
     }
     if (request.name !== 'anyterm__open_session') {
       if (!request.sessionId) throw new Error();
       await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: request.sessionId });
+      await loadAudit();
       return;
     }
     await hostStore.fetchConnections();
@@ -316,7 +539,7 @@ const resolve = (request: McpRequest, allowed: boolean) =>
 }
 .agents-columns {
   display: grid;
-  grid-template-columns: minmax(195px, 0.8fr) minmax(0, 1.45fr);
+  grid-template-columns: minmax(260px, 1.1fr) minmax(0, 1.15fr);
   flex: 1;
 }
 .agent-pane {
@@ -334,9 +557,71 @@ const resolve = (request: McpRequest, allowed: boolean) =>
   width: 100%;
   max-width: 660px;
 }
-.client-access h3,
-.audit-title {
+.client-access h3 {
   margin-block: 20px 8px;
+}
+.audit-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block: 20px 8px;
+}
+.audit-title {
+  margin: 0;
+}
+.audit-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.actor-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 7px;
+  background: hsl(var(--surface));
+  padding: 2px;
+}
+.actor-filter-pill {
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  padding: 0 8px;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+}
+.actor-filter-pill:hover {
+  color: hsl(var(--foreground));
+}
+.actor-filter-pill[aria-pressed='true'] {
+  background: var(--tabs-pill-bg, hsl(var(--card)));
+  color: hsl(var(--foreground));
+  font-weight: 500;
+}
+.actor-filter-pill:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 1px;
+}
+.audit-select {
+  height: 28px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--background));
+  padding: 0 8px;
+  font-size: 12px;
+  color: hsl(var(--foreground));
 }
 .access-toggle {
   display: flex;
@@ -353,7 +638,9 @@ const resolve = (request: McpRequest, allowed: boolean) =>
   padding: 8px 0;
   border-block-end: 1px solid hsl(var(--border));
 }
-.host-grants legend {
+.host-grant-legend {
+  display: flex;
+  align-items: center;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -414,12 +701,49 @@ const resolve = (request: McpRequest, allowed: boolean) =>
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 6px;
+  gap: 6px 10px;
   padding-block: 8px;
   border-block-end: 1px solid hsl(var(--border));
   overflow-wrap: anywhere;
 }
-@media (max-width: 580px) {
+.audit-row-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.audit-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.audit-op {
+  font-weight: 500;
+  font-size: 13px;
+}
+.audit-command {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 4px;
+  background: hsl(var(--surface));
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.audit-row-meta {
+  display: grid;
+  justify-items: end;
+  align-content: start;
+  gap: 2px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.audit-outcome {
+  font-weight: 500;
+}
+@media (max-width: 680px) {
   .agents-columns {
     grid-template-columns: minmax(0, 1fr);
   }

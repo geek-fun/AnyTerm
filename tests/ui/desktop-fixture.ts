@@ -6,6 +6,10 @@ type Fixture = {
   defer: (_command: string) => void;
   settle: (_command: string, _failure?: string) => void;
   requestCommand: () => void;
+  configureAssistantTurn: (_cfg: {
+    confirmTool?: { toolName: string; command: string; riskLevel: string; explanation: string };
+    markdown?: string;
+  }) => void;
   lockVault: () => void;
   setLocalShells: (_shells: { id: string; name: string; wsl?: boolean }[]) => void;
   setClipboard: (_text: string) => void;
@@ -378,6 +382,33 @@ export const installDesktopFixture = ({
   let revision = 0;
   let requests: unknown[] = [];
   const audit: unknown[] = [];
+  const aiAuditLog: Record<string, unknown>[] = [];
+  const assistantSessions = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      status: string;
+      scopeId: string | null;
+      permissionsMode: string;
+      modelId: string | null;
+      pinnedAt: number | null;
+      archivedAt: number | null;
+      titleCustomized: boolean;
+      createdAt: number;
+      updatedAt: number;
+      messageCount: number;
+    }
+  >();
+  const assistantMessages = new Map<string, Record<string, unknown>[]>();
+  let pendingToolConfirmResolver: ((_decision: string) => void) | null = null;
+  let confirmNextToolCall: {
+    toolName: string;
+    command: string;
+    riskLevel: string;
+    explanation: string;
+  } | null = null;
+  let streamMarkdownResponse: string | null = null;
   const announceMcp = () => {
     revision++;
     listeners.get('mcp-state-changed')?.forEach(id => callbacks.get(id)?.({ payload: null }));
@@ -448,6 +479,13 @@ export const installDesktopFixture = ({
         },
       ];
       announceMcp();
+    },
+    configureAssistantTurn: (cfg: {
+      confirmTool?: { toolName: string; command: string; riskLevel: string; explanation: string };
+      markdown?: string;
+    }) => {
+      confirmNextToolCall = cfg.confirmTool ?? null;
+      streamMarkdownResponse = cfg.markdown ?? null;
     },
   };
 
@@ -1099,31 +1137,255 @@ export const installDesktopFixture = ({
             return { usedTokens, capacity: 4000 };
           case 'run_agent_loop': {
             if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
+            const req = (args.request ?? {}) as Record<string, unknown>;
+            const threadId = String(req.threadId ?? req.sessionId ?? 'default');
+            const scopeId = String(req.connectionId ?? 'host-1');
+            const now = Date.now();
+            const existing = assistantSessions.get(threadId);
+            const userText = String(req.message ?? '');
+            const summary = existing ?? {
+              id: threadId,
+              title: userText.slice(0, 48) || 'New chat',
+              status: 'idle',
+              scopeId,
+              permissionsMode: String(req.approvalMode ?? 'Ask'),
+              modelId: activeProfile()?.selectedModel ?? null,
+              pinnedAt: null,
+              archivedAt: null,
+              titleCustomized: false,
+              createdAt: now,
+              updatedAt: now,
+              messageCount: 0,
+            };
+            summary.updatedAt = now;
+            summary.messageCount += 2;
+            assistantSessions.set(threadId, summary);
+
             const stream = callbacks.get(args.onEvent!.id);
             usedTokens = 120;
-            stream?.({
-              index: 0,
-              message: { kind: 'thinking', content: 'Checking directory inspection command.' },
-            });
-            stream?.({ index: 1, message: { kind: 'delta', content: 'Here is a suggestion.' } });
-            stream?.({
-              index: 2,
-              message: {
-                kind: 'suggestion',
-                suggestion: {
-                  command: 'pwd',
-                  explanation: 'Show the current directory.',
-                  riskLevel: 'safe',
-                },
+            let idx = 0;
+            const emitEv = (message: unknown) => stream?.({ index: idx++, message });
+            emitEv({ kind: 'thinking', content: 'Checking directory inspection command.' });
+
+            if (confirmNextToolCall) {
+              const cfg = confirmNextToolCall;
+              confirmNextToolCall = null;
+              const toolCallId = `tc-${now}`;
+              const needsConfirm =
+                cfg.riskLevel === 'destructive' ||
+                (cfg.riskLevel === 'elevated' && req.approvalMode !== 'Auto');
+              emitEv({
+                kind: 'toolCall',
+                toolCallId,
+                toolName: cfg.toolName,
+                arguments: { command: cfg.command, explanation: cfg.explanation },
+                riskLevel: cfg.riskLevel,
+                requiresConfirmation: needsConfirm,
+                allowAlwaysEligible: needsConfirm && cfg.riskLevel === 'elevated',
+                targetLabel: scopeId === 'local' ? 'Local terminal' : 'ops@ssh.example.test:22',
+                explanation: cfg.explanation,
+              });
+              let decision = 'auto_approved';
+              if (needsConfirm) {
+                decision = await new Promise<string>(resolve => {
+                  pendingToolConfirmResolver = resolve;
+                });
+              }
+              const approved =
+                decision === 'auto_approved' ||
+                decision === 'allow_once' ||
+                decision === 'allow_always';
+              emitEv({
+                kind: 'toolResult',
+                toolCallId,
+                toolName: cfg.toolName,
+                summary: approved ? 'Service reloaded.' : `Action ${decision}.`,
+                fullResult: approved
+                  ? JSON.stringify({ output: 'nginx reloaded ok', exit_status: 0 })
+                  : null,
+                exitStatus: approved ? 0 : null,
+                durationMs: 42,
+                truncated: false,
+                error: !approved,
+                denied: !approved,
+                policySource: null,
+              });
+              aiAuditLog.unshift({
+                id: `audit-${now}`,
+                timestampMs: now,
+                actorKind: 'assistant',
+                actorName: 'Terminal Assistant',
+                targetId: scopeId,
+                targetLabel: scopeId === 'local' ? 'Local terminal' : 'ops@ssh.example.test:22',
+                sessionId: threadId,
+                toolName: cfg.toolName,
+                commandOrSummary: cfg.command,
+                riskLevel: cfg.riskLevel,
+                decision,
+                exitStatus: approved ? 0 : null,
+                durationMs: 42,
+                error: approved ? null : 'Denied by operator',
+              });
+            }
+
+            const replyText = streamMarkdownResponse ?? 'Here is a suggestion.';
+            streamMarkdownResponse = null;
+            emitEv({ kind: 'delta', content: replyText });
+            emitEv({
+              kind: 'suggestion',
+              suggestion: {
+                command: 'pwd',
+                explanation: 'Show the current directory.',
+                riskLevel: 'safe',
               },
             });
-            stream?.({
-              index: 3,
-              message: { kind: 'context', usage: { usedTokens, capacity: 4000 } },
-            });
-            stream?.({ index: 4, end: true });
+            emitEv({ kind: 'context', usage: { usedTokens, capacity: 4000 } });
+            stream?.({ index: idx++, end: true });
+
+            const msgs = assistantMessages.get(threadId) ?? [];
+            msgs.push(
+              {
+                id: `u-${now}`,
+                sessionId: threadId,
+                role: 'user',
+                content: userText,
+                createdAt: now,
+                toolCalls: [],
+              },
+              {
+                id: `a-${now}`,
+                sessionId: threadId,
+                role: 'assistant',
+                content: replyText,
+                createdAt: now + 1,
+                toolCalls: [],
+              },
+            );
+            assistantMessages.set(threadId, msgs);
             return;
           }
+          case 'confirm_assistant_tool_call': {
+            const decision = String((args.args as Record<string, unknown>)?.decision ?? 'deny');
+            pendingToolConfirmResolver?.(decision);
+            pendingToolConfirmResolver = null;
+            return;
+          }
+          case 'run_assistant_command_direct': {
+            const payload = (args.args ?? {}) as Record<string, unknown>;
+            const cmd = String(payload.command ?? '');
+            const isElevated = /restart|reload|chmod/.test(cmd);
+            const targetLabel =
+              payload.connectionId === 'local' ? 'Local terminal' : 'ops@ssh.example.test:22';
+            if (isElevated && payload.approvalMode !== 'Auto' && !payload.confirmed) {
+              return {
+                status: 'needs_confirmation',
+                riskLevel: 'elevated',
+                output: null,
+                exitStatus: null,
+                durationMs: null,
+                reason: null,
+                policySource: null,
+                targetLabel,
+              };
+            }
+            aiAuditLog.unshift({
+              id: `audit-direct-${Date.now()}`,
+              timestampMs: Date.now(),
+              actorKind: 'assistant',
+              actorName: 'Terminal Assistant',
+              targetId: String(payload.connectionId ?? 'host-1'),
+              targetLabel,
+              sessionId: payload.threadId ? String(payload.threadId) : null,
+              toolName: 'anyterm__run_command',
+              commandOrSummary: cmd,
+              riskLevel: isElevated ? 'elevated' : 'safe',
+              decision: payload.confirmed ? 'approved' : 'auto_approved',
+              exitStatus: 0,
+              durationMs: 18,
+              error: null,
+            });
+            return {
+              status: 'completed',
+              riskLevel: isElevated ? 'elevated' : 'safe',
+              output: `ran: ${cmd}`,
+              exitStatus: 0,
+              durationMs: 18,
+              reason: null,
+              policySource: null,
+              targetLabel,
+            };
+          }
+          case 'list_assistant_sessions': {
+            const scope = args.scopeId ? String(args.scopeId) : null;
+            const includeArchived = Boolean(args.includeArchived);
+            return Array.from(assistantSessions.values())
+              .filter(s => (!scope || s.scopeId === scope) && (includeArchived || !s.archivedAt))
+              .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt)
+              .map(s => ({ ...s }));
+          }
+          case 'create_assistant_session': {
+            const id = `thread-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const now = Date.now();
+            const created = {
+              id,
+              title: String(args.title ?? 'New chat'),
+              status: 'idle',
+              scopeId: args.scopeId ? String(args.scopeId) : null,
+              permissionsMode: String(args.permissionsMode ?? 'Ask'),
+              modelId: args.modelId ? String(args.modelId) : null,
+              pinnedAt: null,
+              archivedAt: null,
+              titleCustomized: false,
+              createdAt: now,
+              updatedAt: now,
+              messageCount: 0,
+            };
+            assistantSessions.set(id, created);
+            return { ...created };
+          }
+          case 'get_assistant_session_messages':
+            return [...(assistantMessages.get(String(args.threadId ?? '')) ?? [])];
+          case 'rename_assistant_session': {
+            const item = assistantSessions.get(String(args.threadId ?? ''));
+            if (item) {
+              item.title = String(args.title ?? item.title);
+              item.titleCustomized = true;
+            }
+            return item ? { ...item } : null;
+          }
+          case 'set_assistant_session_mode': {
+            const item = assistantSessions.get(String(args.threadId ?? ''));
+            if (item) item.permissionsMode = String(args.permissionsMode ?? 'Ask');
+            return item ? { ...item } : null;
+          }
+          case 'pin_assistant_session': {
+            const item = assistantSessions.get(String(args.threadId ?? ''));
+            if (item) item.pinnedAt = args.pinned ? Date.now() : null;
+            return item ? { ...item } : null;
+          }
+          case 'archive_assistant_session': {
+            const item = assistantSessions.get(String(args.threadId ?? ''));
+            if (item) item.archivedAt = args.archived ? Date.now() : null;
+            return item ? { ...item } : null;
+          }
+          case 'delete_assistant_session':
+            assistantSessions.delete(String(args.threadId ?? ''));
+            assistantMessages.delete(String(args.threadId ?? ''));
+            return;
+          case 'rewind_assistant_session':
+            return 1;
+          case 'export_assistant_session_markdown':
+            return '# Exported Thread\n\n## Operator\n\nTest\n';
+          case 'list_assistant_confirmation_rules':
+            return [];
+          case 'delete_assistant_confirmation_rule':
+            return;
+          case 'list_ai_audit_log':
+            return aiAuditLog.map(row => ({ ...row }));
+          case 'export_ai_audit_log':
+            return args.format === 'csv'
+              ? 'id,actorKind,toolName\n1,assistant,anyterm__run_command\n'
+              : JSON.stringify(aiAuditLog, null, 2);
           case 'get_mcp_state':
             return mcpStatus();
           case 'save_mcp_access':
@@ -1131,7 +1393,7 @@ export const installDesktopFixture = ({
             revision++;
             return mcpStatus();
           case 'get_mcp_audit':
-            return audit;
+            return [...audit];
           case 'resolve_mcp_request':
             requests = [];
             audit.unshift({

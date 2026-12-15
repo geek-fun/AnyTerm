@@ -202,6 +202,23 @@ async fn sample_resources(
     parse_sample(&result?, latency_ms)
 }
 
+pub(crate) async fn sample_for_session(
+    sessions: &SshSessions,
+    connection_id: &str,
+    session_id: &str,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<ResourceSample, String> {
+    let handle = {
+        let map = sessions.0.lock().await;
+        map.get(session_id)
+            .filter(|s| s.connection_id == connection_id)
+            .map(|s| Arc::clone(&s.handle))
+            .ok_or("SSH_SESSION_NOT_FOUND")?
+    };
+    let (sample, _) = sample_resources(&handle, cancel).await?;
+    Ok(sample)
+}
+
 type SshHandle = client::Handle<ForwardingHandler>;
 
 #[derive(Default)]

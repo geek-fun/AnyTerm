@@ -48,6 +48,13 @@ export const mcpOperationKey = (operation: string) => {
     anyterm__open_session: 'mcp.openSession',
     anyterm__read_terminal_output: 'mcp.readOutput',
     anyterm__run_command: 'mcp.runCommand',
+    anyterm__suggest_command: 'assistant.toolSuggestCommand',
+    anyterm__read_tool_output: 'assistant.toolReadToolOutput',
+    anyterm__sftp_list: 'assistant.toolSftpList',
+    anyterm__sftp_read: 'assistant.toolSftpRead',
+    anyterm__sftp_write: 'assistant.toolSftpWrite',
+    anyterm__host_resources: 'assistant.toolHostResources',
+    anyterm__list_forwarding_rules: 'assistant.toolListForwarding',
   };
   return keys[operation] ?? 'mcp.unknownOperation';
 };

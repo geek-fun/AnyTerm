@@ -345,3 +345,122 @@ test('legacy assistant keychain cleanup retry works in compact dark Simplified C
     'vault_retry_keychain_cleanup',
   );
 });
+
+test('assistant dock collapses, resizes by keyboard, and works on local terminals with Enter-to-send', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'zsh', exact: true }).click();
+
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText('Explain recent output')).toBeVisible();
+
+  // Keyboard resize splitter widens the dock cleanly.
+  const splitter = page.getByRole('separator', { name: 'Resize Assistant panel' });
+  const beforeWidth = Number(await splitter.getAttribute('aria-valuenow'));
+  await splitter.focus();
+  await splitter.press('ArrowLeft');
+  const afterWidth = Number(await splitter.getAttribute('aria-valuenow'));
+  expect(afterWidth).toBeGreaterThan(beforeWidth);
+
+  // Collapse and reopen the dock via the toolbar toggle.
+  await page.getByRole('button', { name: 'Hide Assistant panel' }).click();
+  await expect(panel).toBeHidden();
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await expect(panel).toBeVisible();
+
+  // Enter sends message to the local terminal scope.
+  const box = panel.getByRole('textbox', { name: 'Message' });
+  await box.fill('Check local node version');
+  await box.press('Enter');
+  await expect(panel.getByText('Here is a suggestion.')).toBeVisible();
+
+  const agentCall = await page.evaluate(() =>
+    window.anytermFixture.arguments.find(([cmd]) => cmd === 'run_agent_loop'),
+  );
+  const req = (agentCall?.[1] as { request: Record<string, unknown> }).request;
+  expect(req.connectionId).toBe('local');
+  expect(req.message).toBe('Check local node version');
+});
+
+test('docked confirmation card gates elevated and destructive runs, supports Markdown code actions, thread history, and unified audit log', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({
+      confirmTool: {
+        toolName: 'anyterm__run_command',
+        command: 'systemctl reload nginx',
+        riskLevel: 'elevated',
+        explanation: 'Reload Nginx configuration safely.',
+      },
+      markdown: 'Reload complete.\n\n```bash\nnginx -t\n```',
+    }),
+  );
+
+  await panel.getByRole('textbox', { name: 'Message' }).fill('Reload nginx');
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+
+  // Docked confirmation card appears for Elevated command in Ask mode.
+  const confirmCard = panel.getByRole('region', { name: 'Approval required' });
+  await expect(confirmCard).toBeVisible();
+  await expect(confirmCard.getByText('ops@ssh.example.test:22')).toBeVisible();
+  await expect(confirmCard.getByText('systemctl reload nginx')).toBeVisible();
+  await expect(confirmCard.getByRole('button', { name: 'Allow always (session)' })).toBeVisible();
+  await confirmCard.getByRole('button', { name: 'Allow once' }).click();
+
+  await expect(confirmCard).toBeHidden();
+  await expect(panel.getByText('exit 0')).toBeVisible();
+  await expect(panel.getByText('Reload complete.')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Run command from code block' })).toBeVisible();
+  await expect(
+    panel.getByRole('button', { name: 'Insert code block into terminal' }),
+  ).toBeVisible();
+
+  // Switch to Auto mode and verify Destructive still requires Allow once (never Allow always).
+  await panel.getByRole('button', { name: /Approval mode: Ask/ }).click();
+  await expect(panel.getByRole('button', { name: /Approval mode: Auto/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({
+      confirmTool: {
+        toolName: 'anyterm__run_command',
+        command: 'rm /tmp/stale.log',
+        riskLevel: 'destructive',
+        explanation: 'Remove stale temporary log.',
+      },
+    }),
+  );
+  await panel.getByRole('textbox', { name: 'Message' }).fill('Clean stale log');
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(confirmCard).toBeVisible();
+  await expect(confirmCard.getByRole('button', { name: 'Allow always (session)' })).toBeHidden();
+  await confirmCard.getByRole('button', { name: 'Insert instead' }).click();
+  await expect(confirmCard).toBeHidden();
+
+  // Thread history switcher & New chat.
+  await panel.getByRole('button', { name: 'New chat' }).click();
+  await expect(panel.getByText('Explain recent output')).toBeVisible();
+  await panel.getByRole('button', { name: 'Chat history' }).click();
+  await page.getByRole('option', { name: /Reload nginx/ }).click();
+  await expect(panel.getByText('Reload complete.')).toBeVisible();
+
+  // Unified AI & MCP Activity log shows the Assistant executions and exports cleanly.
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click();
+  await expect(page.getByText('systemctl reload nginx')).toBeVisible();
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('export_ai_audit_log');
+});

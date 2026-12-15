@@ -1,7 +1,7 @@
 use data_studio_agent::capabilities::types::RiskLevel;
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_store::StoreExt;
@@ -129,6 +129,9 @@ pub(crate) struct AiPermissionPolicy {
     pub mcp_open_session: bool,
     #[serde(default)]
     pub mcp_run_command: bool,
+    /// Optional additive per-capability or per-domain overrides ("allow" | "ask" | "deny").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capability_overrides: BTreeMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -152,6 +155,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: false,
                 mcp_open_session: false,
                 mcp_run_command: false,
+                capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::ReadOnly => Self {
                 access_level: level,
@@ -161,6 +165,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: false,
                 mcp_run_command: false,
+                capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::ReadModify => Self {
                 access_level: level,
@@ -170,6 +175,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: true,
                 mcp_run_command: false,
+                capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::FullAccess => Self {
                 access_level: level,
@@ -179,6 +185,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: true,
                 mcp_run_command: true,
+                capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::Custom => Self {
                 access_level: AiAccessLevel::Custom,
@@ -188,6 +195,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: true,
                 mcp_run_command: false,
+                capability_overrides: BTreeMap::new(),
             },
         }
     }
@@ -195,8 +203,22 @@ impl AiPermissionPolicy {
     pub(crate) fn normalized(self) -> Self {
         match self.access_level {
             AiAccessLevel::Custom => self,
-            preset => Self::from_level(preset),
+            preset => {
+                let mut base = Self::from_level(preset);
+                base.capability_overrides = self.capability_overrides;
+                base
+            }
         }
+    }
+
+    pub(crate) fn capability_override(&self, tool_name: &str) -> Option<&str> {
+        if let Some(exact) = self.capability_overrides.get(tool_name) {
+            return Some(exact.as_str());
+        }
+        let domain = tool_name
+            .strip_prefix("anyterm__")
+            .and_then(|rest| rest.split('_').next());
+        domain.and_then(|d| self.capability_overrides.get(d).map(String::as_str))
     }
 
     pub(crate) fn assistant_enabled(&self) -> bool {
@@ -385,6 +407,67 @@ fn segment_has_output_redirect(segment: &str) -> bool {
     false
 }
 
+fn has_unquoted_subshell_or_substitution(command: &str) -> bool {
+    let bytes = command.as_bytes();
+    let mut in_single = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && !in_single && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if !in_single {
+            if b == b'`' || b == b'\n' || b == b'\r' {
+                return true;
+            }
+            if matches!(bytes.get(i..i + 2), Some(b"$(") | Some(b"<(") | Some(b">(")) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    // Unclosed single quote or unquoted subshell grouping is ambiguous -> fail closed.
+    if in_single {
+        return true;
+    }
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && !in_single && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+        } else if b == b'"' && !in_single {
+            in_double = !in_double;
+        } else if !in_single && !in_double && matches!(b, b'(' | b')' | b'&') {
+            if b == b'&' {
+                if bytes.get(i..i + 2) == Some(b"&&") {
+                    i += 2;
+                    continue;
+                }
+                // Allow `2>&1`
+                if i >= 2 && bytes.get(i - 2..=i + 1) == Some(b"2>&1") {
+                    i += 1;
+                    continue;
+                }
+            }
+            return true;
+        }
+        i += 1;
+    }
+    in_double
+}
+
 fn classify_segment(segment: &str) -> RiskLevel {
     if segment.is_empty() {
         return RiskLevel::Safe;
@@ -421,13 +504,31 @@ fn classify_segment(segment: &str) -> RiskLevel {
             }
         }
         "sed" => {
-            if rest.iter().any(|arg| *arg == "-i" || arg.starts_with("-i")) {
+            let mutating = rest.iter().any(|arg| {
+                *arg == "-i"
+                    || arg.starts_with("-i")
+                    || arg.contains("e;")
+                    || arg.ends_with("/e")
+                    || arg.contains("w ")
+            });
+            if mutating {
                 RiskLevel::Elevated
             } else {
                 RiskLevel::Safe
             }
         }
-        "awk" | "gawk" => RiskLevel::Safe,
+        "awk" | "gawk" => {
+            let lower = segment.to_ascii_lowercase();
+            if lower.contains("system(")
+                || lower.contains("getline")
+                || lower.contains('|')
+                || lower.contains('>')
+            {
+                RiskLevel::Elevated
+            } else {
+                RiskLevel::Safe
+            }
+        }
         "ip" => {
             if matches!(
                 sub,
@@ -531,7 +632,7 @@ fn classify_segment(segment: &str) -> RiskLevel {
             if rest
                 .iter()
                 .any(|a| *a == "-t" || *a == "-T" || *a == "-v" || *a == "-V")
-                && !rest.iter().any(|a| *a == "-s")
+                && !rest.contains(&"-s")
             {
                 RiskLevel::Safe
             } else {
@@ -578,13 +679,18 @@ fn max_risk(a: RiskLevel, b: RiskLevel) -> RiskLevel {
 }
 
 /// Pure-Rust lexical risk classifier aligned with `data-studio-agent::RiskLevel`.
+/// Fail-closed: only strictly whitelisted read-only segments without output
+/// redirection, command substitution, subshells, or interpreter pipes are `Safe`.
 pub(crate) fn classify_command_risk(command: &str) -> RiskLevel {
     if DENIED_COMMANDS.is_match(command) || DESTRUCTIVE_PATTERNS.is_match(command) {
         return RiskLevel::Destructive;
     }
+    if has_unquoted_subshell_or_substitution(command) {
+        return RiskLevel::Elevated;
+    }
     let segments = split_shell_segments(command);
     if segments.is_empty() {
-        return RiskLevel::Safe;
+        return RiskLevel::Elevated;
     }
     segments
         .into_iter()
@@ -776,5 +882,46 @@ mod tests {
         let none = AiPermissionPolicy::from_level(AiAccessLevel::NoAccess);
         assert!(!none.assistant_enabled());
         assert!(!none.allows_risk(RiskLevel::Safe));
+    }
+
+    #[test]
+    fn fail_closed_safe_classifier_rejects_substitutions_pipes_and_awk_exec() {
+        assert_eq!(classify_command_risk("echo $(id)"), RiskLevel::Elevated);
+        assert_eq!(classify_command_risk("echo `whoami`"), RiskLevel::Elevated);
+        assert_eq!(classify_command_risk("ls -la | sh"), RiskLevel::Elevated);
+        assert_eq!(
+            classify_command_risk("cat /etc/hosts | tee /tmp/out"),
+            RiskLevel::Elevated
+        );
+        assert_eq!(
+            classify_command_risk("awk 'BEGIN{system(\"id\")}'"),
+            RiskLevel::Elevated
+        );
+        assert_eq!(classify_command_risk("(ls -la)"), RiskLevel::Elevated);
+        assert_eq!(classify_command_risk("ls -la &"), RiskLevel::Elevated);
+        // Plain read-only awk stays safe.
+        assert_eq!(
+            classify_command_risk("ps aux | awk '{print $1, $2}'"),
+            RiskLevel::Safe
+        );
+    }
+
+    #[test]
+    fn capability_overrides_deserialize_backward_compatibly() {
+        let legacy_json = r#"{"accessLevel":"read_modify","allowSafe":true,"allowElevated":true,"allowDestructive":false}"#;
+        let parsed: AiPermissionPolicy = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.capability_overrides.is_empty());
+
+        let with_overrides = r#"{"accessLevel":"read_modify","capabilityOverrides":{"sftp":"deny","anyterm__sftp_read":"allow"}}"#;
+        let parsed: AiPermissionPolicy = serde_json::from_str(with_overrides).unwrap();
+        assert_eq!(
+            parsed.capability_override("anyterm__sftp_read"),
+            Some("allow")
+        );
+        assert_eq!(
+            parsed.capability_override("anyterm__sftp_write"),
+            Some("deny")
+        );
+        assert_eq!(parsed.capability_override("anyterm__host_resources"), None);
     }
 }

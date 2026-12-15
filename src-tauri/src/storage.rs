@@ -538,6 +538,24 @@ impl Storage {
         self.write_hosts(vec![host])
     }
 
+    pub(crate) fn update_host_ai_permissions(
+        &mut self,
+        host_id: &str,
+        ai_permissions: Option<&str>,
+    ) -> Result<()> {
+        if let Some(raw) = ai_permissions {
+            serde_json::from_str::<crate::terminal_context::AiPermissionPolicy>(raw)
+                .map_err(|_| "SSH_HOST_INVALID")?;
+        }
+        self.db
+            .execute(
+                "UPDATE hosts SET ai_permissions = ?1 WHERE id = ?2",
+                params![ai_permissions, host_id],
+            )
+            .map_err(|_| DB_ERROR)?;
+        Ok(())
+    }
+
     pub(crate) fn write_hosts(&mut self, hosts: Vec<Host>) -> Result<()> {
         let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
         for host in hosts {
@@ -1260,7 +1278,11 @@ pub(crate) async fn list_hosts(app: AppHandle) -> std::result::Result<Vec<Host>,
 
 #[tauri::command]
 pub(crate) async fn save_host(app: AppHandle, host: Host) -> std::result::Result<(), String> {
-    blocking(app, move |storage| storage.save_host(host)).await
+    let host_id = host.id.clone();
+    let ai_permissions = host.details.ai_permissions.clone();
+    blocking(app.clone(), move |storage| storage.save_host(host)).await?;
+    crate::mcp_bridge::sync_host_policy_from_storage(&app, &host_id, ai_permissions.as_deref());
+    Ok(())
 }
 
 #[tauri::command]

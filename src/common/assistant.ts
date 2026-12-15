@@ -11,6 +11,7 @@ export type ProxyMode = 'none' | 'system' | 'manual';
 export type ReasoningEffort = 'auto' | 'off' | 'low' | 'medium' | 'high' | 'max';
 export type CommandRiskLevel = 'safe' | 'elevated' | 'destructive';
 export type AiAccessLevel = 'no_access' | 'read_only' | 'read_modify' | 'full_access' | 'custom';
+export type ApprovalMode = 'Ask' | 'Auto';
 
 export type ProviderPreset = {
   kind: string;
@@ -328,7 +329,9 @@ export type ErrorCategory =
   | 'not_found'
   | 'rate_limit'
   | 'server'
-  | 'invalid_config';
+  | 'context_length'
+  | 'invalid_config'
+  | 'unknown';
 
 export type ConnectionTestResult = {
   valid: boolean;
@@ -354,6 +357,7 @@ export type AiPermissionPolicy = {
   mcpReadOutput: boolean;
   mcpOpenSession: boolean;
   mcpRunCommand: boolean;
+  capabilityOverrides?: Record<string, string>;
 };
 
 export type AssistantConfig = {
@@ -373,12 +377,161 @@ export type Suggestion = {
   explanation: string;
   riskLevel?: CommandRiskLevel;
 };
-export type ContextUsage = { usedTokens: number; capacity: number };
+
+export type ContextUsage = {
+  usedTokens: number;
+  capacity: number;
+  modelWindow?: number;
+  triggerAt?: number;
+  autoCompact?: boolean;
+  usagePercent?: number;
+};
+
 export type AssistantEvent =
   | { kind: 'delta'; content: string }
   | { kind: 'thinking'; content: string }
   | { kind: 'suggestion'; suggestion: Suggestion }
-  | { kind: 'context'; usage: ContextUsage };
+  | {
+      kind: 'toolCall';
+      toolCallId: string;
+      toolName: string;
+      arguments: Record<string, unknown>;
+      riskLevel: CommandRiskLevel;
+      requiresConfirmation: boolean;
+      allowAlwaysEligible: boolean;
+      targetLabel: string;
+      explanation?: string | null;
+    }
+  | {
+      kind: 'toolRetry';
+      toolCallId: string;
+      toolName: string;
+      attempt: number;
+      maxAttempts: number;
+      error: string;
+    }
+  | {
+      kind: 'toolResult';
+      toolCallId: string;
+      toolName: string;
+      summary: string;
+      fullResult?: string | null;
+      exitStatus?: number | null;
+      durationMs: number;
+      truncated: boolean;
+      error: boolean;
+      denied: boolean;
+      policySource?: string | null;
+    }
+  | { kind: 'context'; usage: ContextUsage }
+  | {
+      kind: 'compacting';
+      phase: string;
+      preTokens?: number | null;
+      postTokens?: number | null;
+      summary?: string | null;
+    }
+  | {
+      kind: 'summaryInjected';
+      summary: string;
+      preTokens?: number | null;
+      postTokens?: number | null;
+    }
+  | {
+      kind: 'usage';
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens?: number | null;
+      reasoningTokens?: number | null;
+    }
+  | { kind: 'outputTruncated'; finishReason: string }
+  | { kind: 'iteration'; iteration: number; maxIterations: number }
+  | { kind: 'waitingLlm'; iteration: number }
+  | { kind: 'stepDone'; iteration: number; hasToolCalls: boolean }
+  | { kind: 'warning'; code: string; message: string }
+  | {
+      kind: 'stopped';
+      reason: string;
+      message: string;
+      iterations?: number | null;
+      elapsedSecs?: number | null;
+      tokensUsed?: number | null;
+    }
+  | { kind: 'error'; message: string; category: string }
+  | { kind: 'done' };
+
+export type AssistantSessionSummary = {
+  id: string;
+  title: string;
+  status: string;
+  scopeId?: string | null;
+  permissionsMode: string;
+  modelId?: string | null;
+  pinnedAt?: number | null;
+  archivedAt?: number | null;
+  titleCustomized: boolean;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+};
+
+export type HydratedToolCall = {
+  id: string;
+  messageId: string;
+  toolName: string;
+  arguments: string;
+  status: string;
+  fullResult?: string | null;
+  createdAt: number;
+};
+
+export type HydratedMessage = {
+  id: string;
+  sessionId: string;
+  role: string;
+  content: string;
+  createdAt: number;
+  toolCalls: HydratedToolCall[];
+};
+
+export type ConfirmationRule = {
+  id: string;
+  sessionId: string;
+  toolName: string;
+  action: string;
+  createdAt: number;
+};
+
+export type ConfirmationDecision =
+  'allow_once' | 'allow_always' | 'insert_instead' | 'deny' | 'deny_always' | 'cancel';
+
+export type DirectRunResult = {
+  status: 'completed' | 'needs_confirmation' | 'denied' | 'error';
+  riskLevel: CommandRiskLevel;
+  output?: string | null;
+  exitStatus?: number | null;
+  durationMs?: number | null;
+  reason?: string | null;
+  policySource?: string | null;
+  targetLabel: string;
+};
+
+export type AuditLogEntry = {
+  id: string;
+  timestampMs: number;
+  actorKind: string;
+  actorName: string;
+  targetId?: string | null;
+  targetLabel?: string | null;
+  sessionId?: string | null;
+  toolName: string;
+  commandOrSummary: string;
+  riskLevel: string;
+  decision: string;
+  exitStatus?: number | null;
+  durationMs?: number | null;
+  error?: string | null;
+};
 
 export const permissionPolicyForLevel = (level: AiAccessLevel): AiPermissionPolicy => {
   switch (level) {
@@ -752,8 +905,121 @@ export const saveAssistantConfig = async (config: AssistantConfig) => {
 
 export const clearAssistantHistory = () => invoke<void>('clear_assistant_history');
 
-export const errorCategoryKey = (category?: ErrorCategory | null) => {
-  const map: Record<ErrorCategory, string> = {
+export const listAssistantSessions = (scopeId?: string | null, includeArchived = false) =>
+  invoke<AssistantSessionSummary[]>('list_assistant_sessions', {
+    scopeId: scopeId ?? null,
+    includeArchived,
+  });
+
+export const createAssistantSession = (params: {
+  scopeId?: string | null;
+  title?: string;
+  permissionsMode?: ApprovalMode;
+  modelId?: string | null;
+}) =>
+  invoke<AssistantSessionSummary>('create_assistant_session', {
+    scopeId: params.scopeId ?? null,
+    title: params.title ?? null,
+    permissionsMode: params.permissionsMode ?? 'Ask',
+    modelId: params.modelId ?? null,
+  });
+
+export const getAssistantSessionMessages = (threadId: string) =>
+  invoke<HydratedMessage[]>('get_assistant_session_messages', { threadId });
+
+export const renameAssistantSession = (threadId: string, title: string) =>
+  invoke<AssistantSessionSummary | null>('rename_assistant_session', { threadId, title });
+
+export const setAssistantSessionMode = (threadId: string, permissionsMode: ApprovalMode) =>
+  invoke<AssistantSessionSummary | null>('set_assistant_session_mode', {
+    threadId,
+    permissionsMode,
+  });
+
+export const pinAssistantSession = (threadId: string, pinned: boolean) =>
+  invoke<AssistantSessionSummary | null>('pin_assistant_session', { threadId, pinned });
+
+export const archiveAssistantSession = (threadId: string, archived: boolean) =>
+  invoke<AssistantSessionSummary | null>('archive_assistant_session', { threadId, archived });
+
+export const deleteAssistantSession = (threadId: string) =>
+  invoke<void>('delete_assistant_session', { threadId });
+
+export const rewindAssistantSession = (threadId: string, messageId: string) =>
+  invoke<number>('rewind_assistant_session', { threadId, messageId });
+
+export const exportAssistantSessionMarkdown = (threadId: string) =>
+  invoke<string>('export_assistant_session_markdown', { threadId });
+
+export const confirmAssistantToolCall = (args: {
+  toolCallId: string;
+  threadId: string;
+  toolName: string;
+  riskLevel?: string;
+  decision: ConfirmationDecision;
+}) => invoke<void>('confirm_assistant_tool_call', { args });
+
+export const runAssistantCommandDirect = (args: {
+  connectionId: string;
+  sessionId: string;
+  threadId?: string | null;
+  command: string;
+  approvalMode?: ApprovalMode;
+  confirmed?: boolean;
+}) => invoke<DirectRunResult>('run_assistant_command_direct', { args });
+
+export const listAssistantConfirmationRules = (threadId: string) =>
+  invoke<ConfirmationRule[]>('list_assistant_confirmation_rules', { threadId });
+
+export const deleteAssistantConfirmationRule = (threadId: string, toolName: string) =>
+  invoke<void>('delete_assistant_confirmation_rule', { threadId, toolName });
+
+export const listAiAuditLog = (filters?: {
+  actorKind?: string | null;
+  targetId?: string | null;
+  riskLevel?: string | null;
+  limit?: number;
+}) =>
+  invoke<AuditLogEntry[]>('list_ai_audit_log', {
+    actorKind: filters?.actorKind ?? null,
+    targetId: filters?.targetId ?? null,
+    riskLevel: filters?.riskLevel ?? null,
+    limit: filters?.limit ?? 200,
+  });
+
+export const exportAiAuditLog = (
+  format: 'json' | 'csv',
+  filters?: {
+    actorKind?: string | null;
+    targetId?: string | null;
+    riskLevel?: string | null;
+  },
+) =>
+  invoke<string>('export_ai_audit_log', {
+    format,
+    actorKind: filters?.actorKind ?? null,
+    targetId: filters?.targetId ?? null,
+    riskLevel: filters?.riskLevel ?? null,
+  });
+
+export type StagedTerminalSelection = {
+  sessionId: string;
+  text: string;
+  seq: number;
+};
+
+let selectionSeq = 0;
+export const stagedTerminalSelection = ref<StagedTerminalSelection | null>(null);
+
+export const stageTerminalSelection = (sessionId: string, text: string) => {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  selectionSeq += 1;
+  stagedTerminalSelection.value = { sessionId, text: trimmed, seq: selectionSeq };
+};
+
+export const errorCategoryKey = (category?: ErrorCategory | string | null) => {
+  const map: Record<string, string> = {
     auth: 'assistant.errorAuth',
     tls: 'assistant.errorTls',
     proxy: 'assistant.errorProxy',
@@ -762,9 +1028,11 @@ export const errorCategoryKey = (category?: ErrorCategory | null) => {
     not_found: 'assistant.errorNotFound',
     rate_limit: 'assistant.errorRateLimit',
     server: 'assistant.errorServer',
+    context_length: 'assistant.errorContextLength',
     invalid_config: 'assistant.errorInvalidConfig',
+    unknown: 'assistant.requestFailed',
   };
-  return category ? map[category] : 'assistant.requestFailed';
+  return category && map[category] ? map[category] : 'assistant.requestFailed';
 };
 
 export const assistantErrorKey = (error: unknown) => {

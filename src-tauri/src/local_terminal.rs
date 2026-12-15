@@ -15,7 +15,7 @@ use std::{
 };
 use tauri::{async_runtime::spawn_blocking, ipc::Channel, AppHandle, State};
 
-use crate::terminal_recording::Recorder;
+use crate::{terminal_context, terminal_recording::Recorder};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -35,6 +35,7 @@ struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     stop: mpsc::Sender<()>,
+    output: terminal_context::Output,
     recorder: Arc<Recorder>,
     closed: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -78,6 +79,12 @@ impl Sessions {
 
     pub(crate) fn recorder(&self, id: &str) -> Option<Arc<Recorder>> {
         self.get(id).map(|session| Arc::clone(&session.recorder))
+    }
+
+    pub(crate) fn output(&self, id: &str) -> Result<terminal_context::Output, String> {
+        self.get(id)
+            .map(|session| session.output.clone())
+            .ok_or_else(|| NOT_FOUND.into())
     }
 
     pub(crate) fn shutdown(&self) {
@@ -300,10 +307,12 @@ fn open(
     let (stop, stop_signal) = mpsc::channel();
     let closed = Arc::new((Mutex::new(false), Condvar::new()));
     let close_signal = CloseSignal(Arc::clone(&closed));
+    let output = terminal_context::Output::default();
     let session = Arc::new(Session {
         master: Mutex::new(None),
         writer: Mutex::new(None),
         stop,
+        output: output.clone(),
         recorder: Arc::new(Recorder::default()),
         closed,
     });
@@ -330,10 +339,12 @@ fn open(
         let id = id.clone();
         let channel = channel.clone();
         let recorder = Arc::clone(&session.recorder);
+        let output = session.output.clone();
         let stop = session.stop.clone();
         move || {
             let mut channel_open = true;
             read_output(reader, wake_rx, &exited, |data| {
+                output.append(data);
                 recorder.output(&app, &id, data);
                 if channel_open && channel.send(Some(STANDARD.encode(data))).is_err() {
                     channel_open = false;
@@ -416,12 +427,79 @@ pub(crate) async fn local_resize(
 #[tauri::command]
 pub(crate) async fn local_disconnect(
     sessions: State<'_, Sessions>,
+    runtime: State<'_, crate::agent::Runtime>,
     session_id: String,
 ) -> Result<(), String> {
+    runtime.cancel(&session_id);
     if let Some(session) = sessions.get(&session_id) {
         let _ = session.stop.send(());
     }
     Ok(())
+}
+
+/// Execute a single non-interactive command in an isolated local subprocess,
+/// honoring cooperative cancellation, timeout, bounded output, and redaction.
+pub(crate) async fn exec_local_command(
+    command: &str,
+    cancel: &tokio::sync::watch::Receiver<bool>,
+    timeout_secs: u64,
+    redact_secrets: bool,
+) -> Result<(String, Option<u32>, u64), String> {
+    if *cancel.borrow() {
+        return Err("cancelled".into());
+    }
+    let started = Instant::now();
+    let mut cmd = {
+        #[cfg(windows)]
+        {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", command]);
+            c
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = tokio::process::Command::new("/bin/sh");
+            c.args(["-c", command]);
+            c
+        }
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn local shell command: {e}"))?;
+    let mut cancel_rx = cancel.clone();
+    let deadline = Duration::from_secs(timeout_secs.clamp(5, 120));
+
+    let output_res = tokio::select! {
+        biased;
+        _ = cancel_rx.wait_for(|v| *v) => Err("cancelled".to_string()),
+        res = tokio::time::timeout(deadline, child.wait_with_output()) => {
+            match res {
+                Ok(Ok(out)) => Ok(out),
+                Ok(Err(e)) => Err(format!("Local command I/O error: {e}")),
+                Err(_) => Err(format!("Local command timed out after {}s", deadline.as_secs())),
+            }
+        }
+    }?;
+
+    let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let buf = terminal_context::Output::default();
+    if !output_res.stdout.is_empty() {
+        buf.append(&output_res.stdout);
+    }
+    if !output_res.stderr.is_empty() {
+        if !output_res.stdout.is_empty() {
+            buf.append(b"\n");
+        }
+        buf.append(&output_res.stderr);
+    }
+    let text = buf.excerpt_with_options(None, redact_secrets);
+    let code = output_res.status.code().map(|c| c as u32);
+    Ok((text, code, elapsed_ms))
 }
 
 #[cfg(test)]

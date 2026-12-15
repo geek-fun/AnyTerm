@@ -137,6 +137,117 @@ async fn regular(sftp: &SftpSession, path: &str) -> Result<FileAttributes, Strin
     Ok(attrs)
 }
 
+async fn live_host_verified(
+    sessions: &SshSessions,
+    connection_id: &str,
+    session_id: &str,
+) -> Result<Host, String> {
+    let sessions = sessions.0.lock().await;
+    let session = sessions
+        .get(session_id)
+        .filter(|s| s.connection_id == connection_id)
+        .ok_or("SFTP_SESSION_CLOSED")?;
+    Ok(Host {
+        id: session.connection_id.clone(),
+        label: session.host_identity.label(),
+        transport: session.files.clone().ok_or("SFTP_SESSION_CLOSED")?,
+    })
+}
+
+pub(crate) async fn list_for_session(
+    sessions: &SshSessions,
+    connection_id: &str,
+    session_id: &str,
+    path: Option<String>,
+) -> Result<Directory, String> {
+    let host = live_host_verified(sessions, connection_id, session_id).await?;
+    let sftp = connect(&host).await?;
+    let path = match path {
+        Some(path) if !path.trim().is_empty() => checked_path(path.trim())?.to_owned(),
+        _ => sftp.canonicalize(".").await.map_err(detail)?.to_string(),
+    };
+    checked_path(&path)?;
+    let mut entries = Vec::new();
+    for entry in sftp.read_dir(path.as_str()).await.map_err(detail)? {
+        let name = entry.file_name().to_string();
+        if !valid_name(&name) || name.starts_with(".anyterm-part-") {
+            continue;
+        }
+        let attrs = entry.metadata();
+        let kind = if attrs.is_dir() {
+            "directory"
+        } else if attrs.is_regular() {
+            "file"
+        } else if attrs.is_symlink() {
+            "link"
+        } else {
+            "other"
+        };
+        entries.push(Entry {
+            name,
+            kind,
+            size: attrs.size,
+            mode: attrs.permissions.map(|mode| mode & 0o7777),
+            modified: attrs.mtime,
+        });
+        if entries.len() >= 200 {
+            break;
+        }
+    }
+    Ok(Directory { path, entries })
+}
+
+pub(crate) async fn read_text_for_session(
+    sessions: &SshSessions,
+    connection_id: &str,
+    session_id: &str,
+    path: &str,
+) -> Result<Document, String> {
+    let host = live_host_verified(sessions, connection_id, session_id).await?;
+    copy::read_document(&host, checked_path(path.trim())?).await
+}
+
+pub(crate) async fn write_text_for_session(
+    sessions: &SshSessions,
+    connection_id: &str,
+    session_id: &str,
+    path: &str,
+    text: String,
+    expected_revision: Option<String>,
+) -> Result<Document, String> {
+    let host = live_host_verified(sessions, connection_id, session_id).await?;
+    let path = checked_path(path.trim())?;
+    if let Some(revision) = expected_revision.filter(|r| !r.is_empty()) {
+        return copy::save_document(&host, path, text, revision).await;
+    }
+    // If file already exists, read its current revision and perform an atomic save;
+    // otherwise reject symlinks and create a new regular file via SFTP.
+    let sftp = connect(&host).await?;
+    match sftp.symlink_metadata(path).await {
+        Ok(attrs) => {
+            if !attrs.is_regular() {
+                return Err("SFTP_REGULAR_FILE_REQUIRED".into());
+            }
+            let current = copy::read_document(&host, path).await?;
+            copy::save_document(&host, path, text, current.revision).await
+        }
+        Err(err) if missing(&err) => {
+            if text.len() > 1024 * 1024 {
+                return Err("SFTP_EDITOR_TOO_LARGE".into());
+            }
+            if text.contains('\0') {
+                return Err("SFTP_EDITOR_UTF8".into());
+            }
+            use tokio::io::AsyncWriteExt;
+            let mut file = sftp.create(path).await.map_err(detail)?;
+            file.write_all(text.as_bytes()).await.map_err(detail)?;
+            file.shutdown().await.map_err(detail)?;
+            copy::read_document(&host, path).await
+        }
+        Err(err) => Err(detail(err)),
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn sftp_attach(
     runtime: State<'_, Runtime>,
@@ -275,8 +386,8 @@ pub(crate) async fn sftp_change(
 
 #[derive(Serialize)]
 pub(crate) struct Document {
-    text: String,
-    revision: String,
+    pub(crate) text: String,
+    pub(crate) revision: String,
 }
 
 #[tauri::command]

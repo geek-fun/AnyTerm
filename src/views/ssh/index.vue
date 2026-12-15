@@ -62,6 +62,24 @@
           <TooltipContent side="bottom">{{ $t('files.open') }}</TooltipContent>
         </Tooltip>
         <TransferPopover />
+        <Tooltip v-if="activeSession && !activeFilesId">
+          <TooltipTrigger as-child>
+            <Button
+              id="terminal-assistant-toggle"
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              class="h-7 w-7 text-muted-foreground hover:text-foreground"
+              :aria-label="$t('assistant.toggleDock')"
+              :aria-expanded="dockOpen"
+              :aria-pressed="dockOpen"
+              @click="toggleDock"
+            >
+              <PanelRight :size="15" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ $t('assistant.toggleDock') }}</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger as-child>
             <Button
@@ -218,7 +236,7 @@
     <div
       v-else
       class="terminal-columns"
-      :data-single-column="!!activeFilesId || activeSession?.kind === 'local' || !compactDock"
+      :data-single-column="!!activeFilesId || !activeSession || !compactDock || !dockOpen"
     >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
         <template v-if="activeSession && !activeFilesId">
@@ -486,6 +504,7 @@
                     @focus="sessionStore.activate(pane.session.id)"
                     @paste="text => pasteTerminal(pane.session.id, text)"
                     @broadcast="data => broadcast(pane.session.id, data)"
+                    @ask-ai="text => askAiFromSelection(pane.session.id, text)"
                   />
                   <Transition name="search-slide">
                     <div
@@ -559,10 +578,23 @@
 
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-show="isPageActive && !compactDock && !activeFilesId && activeSshSession"
+          v-show="isPageActive && !compactDock && !activeFilesId && activeSession && dockOpen"
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
+          <div
+            class="dock-resize-handle"
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            :aria-label="$t('assistant.resizeDock')"
+            :aria-valuemin="DOCK_MIN_WIDTH"
+            :aria-valuemax="DOCK_MAX_WIDTH"
+            :aria-valuenow="dockWidth"
+            @pointerdown="startDockResize"
+            @dblclick="resetDockWidth"
+            @keydown="handleDockResizeKeydown"
+          />
           <header
             class="terminal-dock-header"
             :class="{ 'terminal-dock-header--controls': rightPane?.showWindowControlsInPane.value }"
@@ -574,17 +606,37 @@
               :aria-label="$t('sessions.tools')"
               @update:model-value="tool = $event as 'assistant' | 'activity'"
             />
-            <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
+            <div class="flex items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    class="h-7 w-7 text-muted-foreground hover:text-foreground"
+                    :aria-label="$t('assistant.collapseDock')"
+                    @click="closeDock"
+                  >
+                    <X :size="14" aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{{ $t('assistant.collapseDock') }}</TooltipContent>
+              </Tooltip>
+              <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
+            </div>
           </header>
           <div class="terminal-dock-body">
             <template v-if="assistantProvider">
               <TerminalAssistant
-                v-for="session in sshSessions"
+                v-for="session in sessions"
                 v-show="activeTool === 'assistant' && session.id === activeId"
                 :key="session.id"
                 :session="session"
                 :visible="
-                  activeTool === 'assistant' && session.id === activeId && route.name === 'Terminal'
+                  activeTool === 'assistant' &&
+                  session.id === activeId &&
+                  route.name === 'Terminal' &&
+                  dockOpen
                 "
                 :insert-command="insertSuggestion"
               />
@@ -618,8 +670,8 @@
 
       <aside
         v-if="compactDock"
-        v-show="!activeFilesId && activeSshSession"
-        class="terminal-dock"
+        v-show="!activeFilesId && activeSession && dockOpen"
+        class="terminal-dock terminal-dock--compact"
         :aria-label="$t('sessions.tools')"
       >
         <div class="terminal-dock-compact-bar">
@@ -629,41 +681,56 @@
             :aria-label="$t('sessions.tools')"
             @update:model-value="tool = $event as 'assistant' | 'activity'"
           />
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            class="h-7 w-7 text-muted-foreground hover:text-foreground"
+            :aria-label="$t('assistant.collapseDock')"
+            @click="closeDock"
+          >
+            <X :size="14" aria-hidden="true" />
+          </Button>
         </div>
-        <template v-if="assistantProvider">
-          <TerminalAssistant
-            v-for="session in sshSessions"
-            v-show="activeTool === 'assistant' && session.id === activeId"
-            :key="session.id"
-            :session="session"
-            :visible="
-              activeTool === 'assistant' && session.id === activeId && route.name === 'Terminal'
-            "
-            :insert-command="insertSuggestion"
-          />
-        </template>
-        <div v-if="activeTool === 'activity'" class="terminal-dock-content">
-          <p>{{ $t('agents.sessionActivityEmpty') }}</p>
-          <Button as-child variant="outline" size="sm">
-            <RouterLink
-              :to="{
-                name: 'Agents',
-                query: { view: 'activity' },
-              }"
-            >
-              {{ $t('agents.open') }}
-            </RouterLink>
-          </Button>
-          <Button v-if="!accountStatus?.ultimate" as-child variant="ghost" size="sm">
-            <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
-              {{ $t('account.manageAccess') }}
-            </RouterLink>
-          </Button>
-          <Button v-else-if="!assistantProvider" as-child variant="ghost" size="sm">
-            <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
-              {{ $t('assistant.configure') }}
-            </RouterLink>
-          </Button>
+        <div class="terminal-dock-body">
+          <template v-if="assistantProvider">
+            <TerminalAssistant
+              v-for="session in sessions"
+              v-show="activeTool === 'assistant' && session.id === activeId"
+              :key="session.id"
+              :session="session"
+              :visible="
+                activeTool === 'assistant' &&
+                session.id === activeId &&
+                route.name === 'Terminal' &&
+                dockOpen
+              "
+              :insert-command="insertSuggestion"
+            />
+          </template>
+          <div v-if="activeTool === 'activity'" class="terminal-dock-content">
+            <p>{{ $t('agents.sessionActivityEmpty') }}</p>
+            <Button as-child variant="outline" size="sm">
+              <RouterLink
+                :to="{
+                  name: 'Agents',
+                  query: { view: 'activity' },
+                }"
+              >
+                {{ $t('agents.open') }}
+              </RouterLink>
+            </Button>
+            <Button v-if="!accountStatus?.ultimate" as-child variant="ghost" size="sm">
+              <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
+                {{ $t('account.manageAccess') }}
+              </RouterLink>
+            </Button>
+            <Button v-else-if="!assistantProvider" as-child variant="ghost" size="sm">
+              <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
+                {{ $t('assistant.configure') }}
+              </RouterLink>
+            </Button>
+          </div>
         </div>
       </aside>
     </div>
@@ -706,6 +773,7 @@ import {
   Circle,
   Folder,
   Keyboard,
+  PanelRight,
   PanelsLeftRight,
   PanelsTopBottom,
   Plus,
@@ -781,14 +849,18 @@ import FileBrowser from './components/file-browser.vue';
 import TransferPopover from './components/transfer-popover.vue';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
-import { assistantProvider, loadAssistantProvider } from '@/common/assistant';
+import {
+  assistantProvider,
+  loadAssistantProvider,
+  stageTerminalSelection,
+} from '@/common/assistant';
 import { accountStatus, refreshAccount } from '@/common/account';
 
 defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
 const hostStore = useConnectionStore();
-const { sessions, sshSessions, tabs, activeId, activeSession, activeTab, activeFilesId } =
+const { sessions, tabs, activeId, activeSession, activeTab, activeFilesId } =
   storeToRefs(sessionStore);
 const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
@@ -796,8 +868,113 @@ const activeSshSession = computed(() =>
 const isPageActive = useRouteActive();
 const compactDock = useMediaQuery('(max-width: 820px)');
 const rightPane = useShellRightPane();
+
+const DOCK_OPEN_KEY = 'anyterm.terminalDock.open';
+const DOCK_WIDTH_KEY = 'anyterm.terminalDock.width';
+const DOCK_MIN_WIDTH = 280;
+const DOCK_MAX_WIDTH = 560;
+const DOCK_DEFAULT_WIDTH = 360;
+
+const readSavedDockOpen = () => {
+  try {
+    const raw = localStorage.getItem(DOCK_OPEN_KEY);
+    return raw === null ? true : raw !== 'false';
+  } catch {
+    return true;
+  }
+};
+const readSavedDockWidth = () => {
+  try {
+    const raw = Number(localStorage.getItem(DOCK_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= DOCK_MIN_WIDTH && raw <= DOCK_MAX_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return DOCK_DEFAULT_WIDTH;
+};
+
+const dockOpen = ref(readSavedDockOpen());
+const dockWidth = ref(readSavedDockWidth());
+const resizingDock = ref(false);
+
+const persistDockState = () => {
+  try {
+    localStorage.setItem(DOCK_OPEN_KEY, String(dockOpen.value));
+    localStorage.setItem(DOCK_WIDTH_KEY, String(dockWidth.value));
+  } catch {
+    // Ignore storage quota restrictions.
+  }
+};
+
+const setDockWidth = (next: number) => {
+  dockWidth.value = Math.max(DOCK_MIN_WIDTH, Math.min(DOCK_MAX_WIDTH, Math.round(next)));
+  persistDockState();
+};
+
+const toggleDock = () => {
+  dockOpen.value = !dockOpen.value;
+  persistDockState();
+};
+
+const closeDock = async () => {
+  dockOpen.value = false;
+  persistDockState();
+  await nextTick();
+  document.getElementById('terminal-assistant-toggle')?.focus();
+};
+
+const resetDockWidth = () => setDockWidth(DOCK_DEFAULT_WIDTH);
+
+const startDockResize = (event: PointerEvent) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startWidth = dockWidth.value;
+  resizingDock.value = true;
+  const onMove = (moveEvent: PointerEvent) => {
+    setDockWidth(startWidth + (startX - moveEvent.clientX));
+  };
+  const onUp = () => {
+    resizingDock.value = false;
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+};
+
+const handleDockResizeKeydown = (event: KeyboardEvent) => {
+  const step = event.shiftKey ? 40 : 16;
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    setDockWidth(dockWidth.value + step);
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    setDockWidth(dockWidth.value - step);
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    setDockWidth(DOCK_MIN_WIDTH);
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    setDockWidth(DOCK_MAX_WIDTH);
+  }
+};
+
+const askAiFromSelection = (sessionId: string, selectedText: string) => {
+  const clean = selectedText.trim();
+  if (!clean) return;
+  dockOpen.value = true;
+  tool.value = 'assistant';
+  persistDockState();
+  stageTerminalSelection(sessionId, clean);
+};
+
 const showDockInRightPane = computed(
-  () => !compactDock.value && !activeFilesId.value && Boolean(activeSshSession.value),
+  () => !compactDock.value && !activeFilesId.value && Boolean(activeSession.value),
 );
 const syncTerminalRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
@@ -807,16 +984,22 @@ const syncTerminalRightPane = () => {
   }
   rightPane.setConfig({
     owner: 'terminal',
-    open: true,
-    widthCss: 'clamp(224px, 26vw, 340px)',
+    open: dockOpen.value,
+    widthCss: `min(${dockWidth.value}px, max(224px, calc(100vw - 676px)))`,
     gapPx: 4,
-    trackClass: 'terminal-dock-columns',
+    trackClass: resizingDock.value
+      ? 'terminal-dock-columns app-main-track--instant'
+      : 'terminal-dock-columns',
   });
 };
-watch([isPageActive, showDockInRightPane], syncTerminalRightPane, {
-  immediate: true,
-  flush: 'sync',
-});
+watch(
+  [isPageActive, showDockInRightPane, dockOpen, dockWidth, resizingDock],
+  syncTerminalRightPane,
+  {
+    immediate: true,
+    flush: 'sync',
+  },
+);
 onDeactivated(() => rightPane?.resetConfig('terminal'));
 onBeforeUnmount(() => rightPane?.resetConfig('terminal'));
 const route = useRoute();
@@ -1295,6 +1478,19 @@ watchEffect(() => {
     shortcut('history', () => library.value?.toggle('history')),
     shortcut('copy-terminal', copyTerminal),
     shortcut('paste-terminal', () => pasteTerminal(activeId.value)),
+    action(
+      'toggle-assistant',
+      dockOpen.value ? 'assistant.collapseDock' : 'assistant.toggleDock',
+      toggleDock,
+    ),
+    ...(activeTerminal.value?.selection().trim()
+      ? [
+          action('ask-ai-selection', 'assistant.askAboutSelection', () => {
+            const selected = activeTerminal.value?.selection() ?? '';
+            if (selected.trim()) askAiFromSelection(session.id, selected);
+          }),
+        ]
+      : []),
     ...(session.kind === 'ssh' && session.status === 'connected'
       ? [
           action(
@@ -1715,11 +1911,34 @@ function reconnect() {
 }
 
 .terminal-dock--shell {
+  position: relative;
   display: flex;
   height: 100%;
   flex-direction: column;
   overflow: hidden;
   border-inline-start: 0;
+}
+
+.terminal-dock--compact {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dock-resize-handle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 10;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.dock-resize-handle:hover,
+.dock-resize-handle:focus-visible {
+  background: hsl(var(--ring) / 0.45);
+  outline: none;
 }
 
 .terminal-dock-header {
@@ -1747,12 +1966,18 @@ function reconnect() {
 }
 
 .terminal-dock-body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .terminal-dock-compact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   padding: 6px 10px;
 }
