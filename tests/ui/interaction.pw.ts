@@ -505,7 +505,13 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   const assistantLink = page.getByRole('link', { name: 'Assistant', exact: true });
   await expectPointer(assistantLink);
   await assistantLink.click();
-  await expectPointer(page.locator('#assistant-provider'));
+  await expectPointer(page.getByRole('tab', { name: 'Behavior & Permissions', exact: true }));
+  const addProvider = page.getByRole('button', { name: 'Add provider' }).first();
+  await expectPointer(addProvider);
+  await addProvider.click();
+  const providerDialog = page.getByRole('dialog');
+  await expectPointer(providerDialog.locator('#provider-preset'));
+  await providerDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
   const aboutLink = page.getByRole('link', { name: 'About', exact: true });
   await expectPointer(aboutLink);

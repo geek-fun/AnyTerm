@@ -1,8 +1,6 @@
 //! AnyTerm's SQLite metadata and the routes that bind it to the credential vault.
 use crate::{
-    agent_provider::{
-        validate_fields, LegacyKeychain, OsLegacyKeychain, Provider, ProviderKind, ProviderSettings,
-    },
+    agent_provider::OsLegacyKeychain,
     secrets::{self, Mode, SecretBroker, SecretInput, SecretKind, SecretRef, Status},
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -20,11 +18,12 @@ use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub(crate) mod assistant_data;
 pub(crate) mod terminal_data;
 
 pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 8;
+const DB_VERSION: u32 = 9;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -42,7 +41,8 @@ CREATE TABLE hosts (
     secret_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
     auth_method TEXT NOT NULL, identity_file TEXT, agent_socket TEXT, agent_identity TEXT,
     group_id TEXT REFERENCES host_groups(id) ON DELETE SET NULL,
-    color TEXT, icon TEXT, keepalive_seconds INTEGER, ssh_options TEXT NOT NULL DEFAULT '[]'
+    color TEXT, icon TEXT, keepalive_seconds INTEGER, ssh_options TEXT NOT NULL DEFAULT '[]',
+    ai_prompt TEXT, ai_permissions TEXT
 );
 CREATE INDEX hosts_keychain ON hosts(secret_id);
 CREATE TABLE route_hops (
@@ -67,15 +67,6 @@ CREATE TABLE forwarding_rules (
 CREATE TABLE connection_history (
     id INTEGER PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
     connected_at INTEGER NOT NULL DEFAULT (unixepoch())
-);
-CREATE TABLE assistant_provider (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    kind TEXT NOT NULL CHECK (kind IN ('openai', 'anthropic', 'deepseek', 'ollama')),
-    model TEXT NOT NULL,
-    secret_id TEXT,
-    secret_created_at INTEGER,
-    legacy_cleanup_pending INTEGER NOT NULL DEFAULT 0,
-    CHECK ((secret_id IS NULL) = (secret_created_at IS NULL))
 );";
 // Keep the IDs and all relationships to hosts when lifting the required keychain constraint.
 const MIGRATE_V1: &str = "
@@ -236,6 +227,10 @@ pub(crate) struct HostDetails {
     pub icon: Option<String>,
     #[serde(default)]
     pub ssh_options: Vec<String>,
+    #[serde(default)]
+    pub ai_prompt: Option<String>,
+    #[serde(default)]
+    pub ai_permissions: Option<String>,
 }
 
 const HOST_COLUMNS: &str =
@@ -243,7 +238,7 @@ const HOST_COLUMNS: &str =
      (SELECT name FROM host_groups WHERE id = hosts.group_id),
      (SELECT json_group_array(tags.name ORDER BY tags.name)
         FROM host_tags JOIN tags ON tags.id = host_tags.tag_id WHERE host_id = hosts.id),
-     color, icon, keepalive_seconds, ssh_options";
+     color, icon, keepalive_seconds, ssh_options, ai_prompt, ai_permissions";
 
 fn read_json_array(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
     serde_json::from_str(row.get_ref(column)?.as_str()?).map_err(|_| rusqlite::Error::InvalidQuery)
@@ -285,6 +280,8 @@ fn kind_name(kind: SecretKind) -> &'static str {
         SecretKind::KeyPassphrase => "KEY_PASSPHRASE",
         SecretKind::OtpSeed => "OTP_SEED",
         SecretKind::ApiKey => "API_KEY",
+        SecretKind::ProxyPassword => "PROXY_PASSWORD",
+        SecretKind::CustomHeaders => "CUSTOM_HEADERS",
     }
 }
 
@@ -328,6 +325,8 @@ fn read_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
             color: row.get(12)?,
             icon: row.get(13)?,
             ssh_options: read_json_array(row, 15)?,
+            ai_prompt: row.get(16)?,
+            ai_permissions: row.get(17)?,
         },
     })
 }
@@ -417,6 +416,14 @@ fn open_db(path: &Path) -> Result<Connection> {
     if tables == 0 || version <= 7 {
         tx.execute_batch(crate::sftp::SCHEMA)
             .map_err(|_| DB_ERROR)?;
+    }
+    if tables == 0 {
+        tx.execute_batch(assistant_data::SCHEMA)
+            .map_err(|_| DB_ERROR)?;
+    } else if version <= 8 {
+        assistant_data::migrate_v8(&tx)?;
+    }
+    if tables == 0 || version < DB_VERSION {
         tx.execute(
             "UPDATE schema_version SET version = ?1 WHERE id = 1",
             [DB_VERSION],
@@ -429,34 +436,15 @@ fn open_db(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-struct AssistantProviderRow {
-    kind: ProviderKind,
-    model: String,
-    secret_ref: Option<SecretRef>,
-    legacy_cleanup_pending: bool,
-}
-
-impl AssistantProviderRow {
-    fn into_settings(self) -> ProviderSettings {
-        ProviderSettings {
-            kind: self.kind,
-            model: self.model,
-            endpoint: self.kind.endpoint(),
-            has_key: self.secret_ref.is_some(),
-            legacy_keychain_cleanup_pending: self.legacy_cleanup_pending,
-        }
-    }
-}
-
-enum LegacyMigration {
-    Migrated(AssistantProviderRow, Zeroizing<String>),
-    Deferred(ProviderSettings),
-}
-
 fn has_vault_credentials(db: &Connection) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM secret_refs)
-             OR EXISTS(SELECT 1 FROM assistant_provider WHERE secret_id IS NOT NULL)",
+             OR EXISTS(
+                 SELECT 1 FROM assistant_providers
+                 WHERE secret_id IS NOT NULL
+                    OR proxy_secret_id IS NOT NULL
+                    OR headers_secret_id IS NOT NULL
+             )",
         [],
         |row| row.get(0),
     )
@@ -582,21 +570,40 @@ impl Storage {
             .map_err(|_| DB_ERROR)?;
         }
         let ssh_options = serde_json::to_string(&details.ssh_options).map_err(|_| DB_ERROR)?;
+        let ai_prompt = details
+            .ai_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if ai_prompt.is_some_and(|s| s.chars().count() > 4_000) {
+            return Err("SSH_HOST_INVALID");
+        }
+        let ai_permissions = details
+            .ai_permissions
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(raw_perm) = ai_permissions {
+            serde_json::from_str::<crate::terminal_context::AiPermissionPolicy>(raw_perm)
+                .map_err(|_| "SSH_HOST_INVALID")?;
+        }
         tx.execute(
             "INSERT INTO hosts (id, name, host, port, username, secret_id, auth_method, identity_file,
-                agent_socket, agent_identity, group_id, color, icon, keepalive_seconds, ssh_options)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                agent_socket, agent_identity, group_id, color, icon, keepalive_seconds, ssh_options,
+                ai_prompt, ai_permissions)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT (id) DO UPDATE SET name = excluded.name, host = excluded.host,
             port = excluded.port, username = excluded.username, secret_id = excluded.secret_id,
             auth_method = excluded.auth_method, identity_file = excluded.identity_file,
             agent_socket = excluded.agent_socket, agent_identity = excluded.agent_identity,
             group_id = excluded.group_id, color = excluded.color, icon = excluded.icon,
-            keepalive_seconds = excluded.keepalive_seconds, ssh_options = excluded.ssh_options",
+            keepalive_seconds = excluded.keepalive_seconds, ssh_options = excluded.ssh_options,
+            ai_prompt = excluded.ai_prompt, ai_permissions = excluded.ai_permissions",
             params![
                 host.id, host.name, target.host, target.port, target.username, target.secret_id,
                 target.auth_method.name(), target.identity_file, target.agent_socket,
                 target.agent_identity, group, details.color, details.icon, target.keepalive_seconds,
-                ssh_options
+                ssh_options, ai_prompt, ai_permissions
             ],
         )
         .map_err(|_| DB_ERROR)?;
@@ -759,7 +766,13 @@ impl Storage {
     fn save_keychain(&mut self, input: SaveKeychain) -> Result<Keychain> {
         if input.id.is_empty()
             || input.name.trim().is_empty()
-            || input.kind == SecretKind::ApiKey
+            || !matches!(
+                input.kind,
+                SecretKind::Password
+                    | SecretKind::SshKey
+                    | SecretKind::KeyPassphrase
+                    | SecretKind::OtpSeed
+            )
             || (input.kind == SecretKind::Password && input.username.trim().is_empty())
         {
             return Err(secrets::INVALID_SECRET);
@@ -857,13 +870,17 @@ impl Storage {
         Ok(())
     }
 
-    fn prune(&mut self) -> Result<()> {
+    pub(crate) fn prune(&mut self) -> Result<()> {
         let mut statement = self
             .db
             .prepare(
                 "SELECT id FROM secret_refs
                  UNION
-                 SELECT secret_id FROM assistant_provider WHERE secret_id IS NOT NULL",
+                 SELECT secret_id FROM assistant_providers WHERE secret_id IS NOT NULL
+                 UNION
+                 SELECT proxy_secret_id FROM assistant_providers WHERE proxy_secret_id IS NOT NULL
+                 UNION
+                 SELECT headers_secret_id FROM assistant_providers WHERE headers_secret_id IS NOT NULL",
             )
             .map_err(|_| DB_ERROR)?;
         let ids = statement
@@ -874,328 +891,6 @@ impl Storage {
             keep.insert(Uuid::parse_str(&id.map_err(|_| DB_ERROR)?).map_err(|_| DB_ERROR)?);
         }
         self.broker.prune(|id| keep.contains(&id))
-    }
-
-    fn read_assistant_provider_row(&self) -> Result<Option<AssistantProviderRow>> {
-        self.db
-            .query_row(
-                "SELECT kind, model, secret_id, secret_created_at, legacy_cleanup_pending
-                 FROM assistant_provider WHERE id = 1",
-                [],
-                |row| {
-                    let kind = ProviderKind::from_str(row.get_ref(0)?.as_str()?)
-                        .ok_or(rusqlite::Error::InvalidQuery)?;
-                    let secret_id: Option<String> = row.get(2)?;
-                    let created_at: Option<i64> = row.get(3)?;
-                    let secret_ref = match (secret_id, created_at) {
-                        (Some(id), Some(created_at)) => Some(SecretRef {
-                            id: Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                            kind: SecretKind::ApiKey,
-                            created_at,
-                        }),
-                        (None, None) => None,
-                        _ => return Err(rusqlite::Error::InvalidQuery),
-                    };
-                    Ok(AssistantProviderRow {
-                        kind,
-                        model: row.get(1)?,
-                        secret_ref,
-                        legacy_cleanup_pending: row.get(4)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| DB_ERROR)
-    }
-
-    fn write_assistant_provider_row(
-        &self,
-        kind: ProviderKind,
-        model: &str,
-        secret_ref: Option<&SecretRef>,
-        legacy_cleanup_pending: bool,
-    ) -> Result<()> {
-        self.db
-            .execute(
-                "INSERT INTO assistant_provider
-                    (id, kind, model, secret_id, secret_created_at, legacy_cleanup_pending)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (id) DO UPDATE SET
-                    kind = excluded.kind,
-                    model = excluded.model,
-                    secret_id = excluded.secret_id,
-                    secret_created_at = excluded.secret_created_at,
-                    legacy_cleanup_pending = excluded.legacy_cleanup_pending",
-                params![
-                    kind.as_str(),
-                    model,
-                    secret_ref.map(|reference| reference.id.to_string()),
-                    secret_ref.map(|reference| reference.created_at),
-                    legacy_cleanup_pending,
-                ],
-            )
-            .map_err(|_| DB_ERROR)?;
-        Ok(())
-    }
-
-    fn finish_legacy_cleanup(&mut self, legacy: &dyn LegacyKeychain) -> bool {
-        if legacy.remove().is_err() {
-            return true;
-        }
-        let updated = self
-            .db
-            .execute(
-                "UPDATE assistant_provider SET legacy_cleanup_pending = 0 WHERE id = 1",
-                [],
-            )
-            .is_ok();
-        if updated {
-            self.legacy_provider_absent = true;
-        }
-        !updated
-    }
-
-    fn retry_legacy_provider_cleanup(&mut self, legacy: &dyn LegacyKeychain) -> Result<()> {
-        if self
-            .read_assistant_provider_row()?
-            .is_some_and(|row| row.legacy_cleanup_pending)
-        {
-            legacy.remove()?;
-            self.db
-                .execute(
-                    "UPDATE assistant_provider SET legacy_cleanup_pending = 0 WHERE id = 1",
-                    [],
-                )
-                .map_err(|_| DB_ERROR)?;
-            self.legacy_provider_absent = true;
-        }
-        Ok(())
-    }
-
-    fn try_migrate_legacy_provider(
-        &mut self,
-        legacy: &dyn LegacyKeychain,
-        require_secret: bool,
-    ) -> Result<Option<LegacyMigration>> {
-        if self.legacy_provider_absent {
-            return Ok(None);
-        }
-        let legacy_provider = match legacy.get() {
-            Ok(Some(provider)) => provider,
-            Ok(None) => {
-                self.legacy_provider_absent = true;
-                return Ok(None);
-            }
-            Err(_) if self.broker.status().mode == Mode::Hardened => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let (model, api_key) = validate_fields(&legacy_provider.model, &legacy_provider.api_key)?;
-        if legacy_provider.kind == ProviderKind::Ollama {
-            self.write_assistant_provider_row(ProviderKind::Ollama, &model, None, true)?;
-            let legacy_cleanup_pending = self.finish_legacy_cleanup(legacy);
-            return Ok(Some(LegacyMigration::Migrated(
-                AssistantProviderRow {
-                    kind: ProviderKind::Ollama,
-                    model,
-                    secret_ref: None,
-                    legacy_cleanup_pending,
-                },
-                Zeroizing::new(String::new()),
-            )));
-        }
-        if api_key.is_empty() {
-            return Err("ASSISTANT_PROVIDER_INVALID");
-        }
-        match self.broker.require_unlocked() {
-            Ok(()) => {}
-            Err(secrets::LOCKED) if !require_secret => {
-                return Ok(Some(LegacyMigration::Deferred(ProviderSettings {
-                    kind: legacy_provider.kind,
-                    model,
-                    endpoint: legacy_provider.kind.endpoint(),
-                    has_key: true,
-                    legacy_keychain_cleanup_pending: false,
-                })));
-            }
-            Err(error) => return Err(error),
-        }
-        // Publish the vault record before SQLite points at it and before deleting the legacy entry.
-        let reference = self.broker.insert(SecretInput::ApiKey {
-            api_key: api_key.clone(),
-        })?;
-        self.write_assistant_provider_row(legacy_provider.kind, &model, Some(&reference), true)?;
-        let legacy_cleanup_pending = self.finish_legacy_cleanup(legacy);
-        Ok(Some(LegacyMigration::Migrated(
-            AssistantProviderRow {
-                kind: legacy_provider.kind,
-                model,
-                secret_ref: Some(reference),
-                legacy_cleanup_pending,
-            },
-            api_key,
-        )))
-    }
-
-    fn migrate_legacy_assistant_provider(&mut self, legacy: &dyn LegacyKeychain) -> Result<()> {
-        if let Some(row) = self.read_assistant_provider_row()? {
-            if row.legacy_cleanup_pending {
-                let _ = self.finish_legacy_cleanup(legacy);
-            }
-            return Ok(());
-        }
-        let _ = self.try_migrate_legacy_provider(legacy, false)?;
-        Ok(())
-    }
-
-    pub(crate) fn assistant_provider_settings(
-        &mut self,
-        legacy: &dyn LegacyKeychain,
-    ) -> Result<Option<ProviderSettings>> {
-        if let Some(mut row) = self.read_assistant_provider_row()? {
-            if row.legacy_cleanup_pending {
-                row.legacy_cleanup_pending = self.finish_legacy_cleanup(legacy);
-            }
-            return Ok(Some(row.into_settings()));
-        }
-        Ok(match self.try_migrate_legacy_provider(legacy, false)? {
-            Some(LegacyMigration::Migrated(row, _)) => Some(row.into_settings()),
-            Some(LegacyMigration::Deferred(settings)) => Some(settings),
-            None => None,
-        })
-    }
-
-    pub(crate) fn load_assistant_provider(
-        &mut self,
-        legacy: &dyn LegacyKeychain,
-    ) -> Result<Option<Provider>> {
-        if let Some(row) = self.read_assistant_provider_row()? {
-            if row.legacy_cleanup_pending {
-                let _ = self.finish_legacy_cleanup(legacy);
-            }
-            let api_key = match row.kind {
-                ProviderKind::Ollama => Zeroizing::new(String::new()),
-                _ => {
-                    let reference = row.secret_ref.ok_or(secrets::MISSING)?;
-                    self.broker.read_text(&reference)?
-                }
-            };
-            return Ok(Some(Provider {
-                kind: row.kind,
-                model: row.model,
-                api_key,
-            }));
-        }
-        Ok(match self.try_migrate_legacy_provider(legacy, true)? {
-            Some(LegacyMigration::Migrated(row, api_key)) => Some(Provider {
-                kind: row.kind,
-                model: row.model,
-                api_key,
-            }),
-            Some(LegacyMigration::Deferred(_)) => return Err(secrets::LOCKED),
-            None => None,
-        })
-    }
-
-    pub(crate) fn save_assistant_provider(
-        &mut self,
-        kind: ProviderKind,
-        model: String,
-        api_key: Zeroizing<String>,
-        legacy: &dyn LegacyKeychain,
-    ) -> Result<ProviderSettings> {
-        let (model, api_key) = validate_fields(&model, &api_key)?;
-        let mut existing = self.read_assistant_provider_row()?;
-        let mut legacy_present = existing
-            .as_ref()
-            .is_some_and(|row| row.legacy_cleanup_pending);
-        if existing.is_none() && !self.legacy_provider_absent {
-            if kind != ProviderKind::Ollama && api_key.is_empty() {
-                let _ = self.try_migrate_legacy_provider(legacy, true)?;
-                existing = self.read_assistant_provider_row()?;
-                legacy_present = existing
-                    .as_ref()
-                    .is_some_and(|row| row.legacy_cleanup_pending);
-            } else {
-                match legacy.get() {
-                    Ok(Some(_)) => legacy_present = true,
-                    Ok(None) => self.legacy_provider_absent = true,
-                    Err(_) => {}
-                }
-            }
-        }
-        let had_secret = existing
-            .as_ref()
-            .is_some_and(|row| row.secret_ref.is_some());
-        let needs_vault = kind != ProviderKind::Ollama || had_secret;
-        if needs_vault {
-            self.broker.require_unlocked()?;
-        }
-        let secret_ref = if kind == ProviderKind::Ollama {
-            None
-        } else if api_key.is_empty() {
-            let reference = existing
-                .as_ref()
-                .filter(|row| row.kind == kind)
-                .and_then(|row| row.secret_ref.clone())
-                .ok_or("ASSISTANT_KEY_REQUIRED")?;
-            let _ = self.broker.read_text(&reference)?;
-            Some(reference)
-        } else {
-            Some(self.broker.insert(SecretInput::ApiKey { api_key })?)
-        };
-        let replaced_or_removed = had_secret
-            && existing
-                .as_ref()
-                .and_then(|row| row.secret_ref.as_ref().map(|r| r.id))
-                != secret_ref.as_ref().map(|r| r.id);
-        self.write_assistant_provider_row(kind, &model, secret_ref.as_ref(), legacy_present)?;
-        if replaced_or_removed {
-            let _ = self.prune();
-        }
-        let legacy_keychain_cleanup_pending = if legacy_present {
-            self.finish_legacy_cleanup(legacy)
-        } else {
-            false
-        };
-        Ok(ProviderSettings {
-            kind,
-            model,
-            endpoint: kind.endpoint(),
-            has_key: secret_ref.is_some(),
-            legacy_keychain_cleanup_pending,
-        })
-    }
-
-    pub(crate) fn clear_assistant_provider(&mut self, legacy: &dyn LegacyKeychain) -> Result<()> {
-        let existing = self.read_assistant_provider_row()?;
-        let had_secret = existing
-            .as_ref()
-            .is_some_and(|row| row.secret_ref.is_some());
-        if had_secret {
-            self.broker.require_unlocked()?;
-        }
-        if existing
-            .as_ref()
-            .is_some_and(|row| row.legacy_cleanup_pending)
-        {
-            legacy.remove()?;
-            self.legacy_provider_absent = true;
-        } else if existing.is_none() && !self.legacy_provider_absent {
-            match legacy.remove() {
-                Ok(()) => self.legacy_provider_absent = true,
-                Err(error) if self.broker.status().mode == Mode::Standard => return Err(error),
-                Err(_) => {}
-            }
-        }
-        if existing.is_some() {
-            self.db
-                .execute("DELETE FROM assistant_provider WHERE id = 1", [])
-                .map_err(|_| DB_ERROR)?;
-            if had_secret {
-                let _ = self.prune();
-            }
-        }
-        Ok(())
     }
 
     fn reference(&self, keychain_id: &str, kind: SecretKind) -> Result<Option<SecretRef>> {
@@ -1618,7 +1313,11 @@ pub(crate) async fn remove_keychain(app: AppHandle, id: String) -> std::result::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::tests::MemoryKeychain;
+    use crate::{
+        agent_provider::{LegacyKeychain, Provider, ProviderKind},
+        secrets::tests::MemoryKeychain,
+        storage::assistant_data::SaveAssistantProviderInput,
+    };
 
     const FIXTURE: &str = "plain-schema-regression-fixture";
 
@@ -1775,7 +1474,7 @@ mod tests {
             .unwrap();
         assert_eq!(migrated_version, DB_VERSION);
         let provider_rows: i64 = db
-            .query_row("SELECT count(*) FROM assistant_provider", [], |row| {
+            .query_row("SELECT count(*) FROM assistant_providers", [], |row| {
                 row.get(0)
             })
             .unwrap();
@@ -1823,6 +1522,13 @@ mod tests {
             color: Some("teal".to_owned()),
             icon: Some("cloud".to_owned()),
             ssh_options: vec!["FutureDirective preserved".to_owned()],
+            ai_prompt: Some("Ubuntu 24.04 web node".to_owned()),
+            ai_permissions: Some(
+                serde_json::to_string(&crate::terminal_context::AiPermissionPolicy::from_level(
+                    crate::terminal_context::AiAccessLevel::ReadOnly,
+                ))
+                .unwrap(),
+            ),
         };
         storage.save_host(target).unwrap();
         assert_eq!(
@@ -1858,6 +1564,11 @@ mod tests {
         assert_eq!(target.details.color.as_deref(), Some("teal"));
         assert_eq!(target.details.icon.as_deref(), Some("cloud"));
         assert_eq!(target.details.ssh_options, ["FutureDirective preserved"]);
+        assert_eq!(
+            target.details.ai_prompt.as_deref(),
+            Some("Ubuntu 24.04 web node")
+        );
+        assert!(target.details.ai_permissions.is_some());
         let target = storage.host("target").unwrap().target;
         let jumps = storage
             .jump_targets(Some("target"), &target.route_hops)
@@ -2111,7 +1822,7 @@ mod tests {
         assert!(!serde_json::to_string(&saved).unwrap().contains(FIRST_KEY));
         assert!(has_vault_credentials(&storage.db).unwrap());
         let first_ref = storage
-            .read_assistant_provider_row()
+            .read_default_provider_row()
             .unwrap()
             .unwrap()
             .secret_ref
@@ -2129,7 +1840,7 @@ mod tests {
         assert_eq!(renamed.model, "gpt-4.1-mini");
         assert_eq!(
             storage
-                .read_assistant_provider_row()
+                .read_default_provider_row()
                 .unwrap()
                 .unwrap()
                 .secret_ref
@@ -2185,7 +1896,7 @@ mod tests {
             )
             .unwrap();
         let second_ref = storage
-            .read_assistant_provider_row()
+            .read_default_provider_row()
             .unwrap()
             .unwrap()
             .secret_ref
@@ -2231,7 +1942,7 @@ mod tests {
             )
             .unwrap();
         let third_ref = storage
-            .read_assistant_provider_row()
+            .read_default_provider_row()
             .unwrap()
             .unwrap()
             .secret_ref
@@ -2424,7 +2135,7 @@ mod tests {
         assert_eq!(deferred.kind, ProviderKind::Deepseek);
         assert!(deferred.has_key);
         assert!(!legacy2.is_empty());
-        assert!(storage2.read_assistant_provider_row().unwrap().is_none());
+        assert!(storage2.read_default_provider_row().unwrap().is_none());
         assert_eq!(
             storage2.load_assistant_provider(&legacy2).err(),
             Some(secrets::LOCKED)
@@ -2447,7 +2158,7 @@ mod tests {
             .migrate_legacy_assistant_provider(&legacy2)
             .unwrap();
         assert!(legacy2.is_empty());
-        assert!(storage2.read_assistant_provider_row().unwrap().is_some());
+        assert!(storage2.read_default_provider_row().unwrap().is_some());
         assert_eq!(
             storage2
                 .load_assistant_provider(&legacy2)
@@ -2487,5 +2198,153 @@ mod tests {
                 &broken_legacy,
             )
             .is_ok());
+    }
+
+    #[test]
+    fn v9_multi_provider_vaults_proxy_password_and_headers_and_migrates_v8_rows() {
+        const API_KEY: &str = "sk-enterprise-gateway-secret";
+        const PROXY_PW: &str = "corp-socks5-proxy-secret";
+        const HEADER_VAL: &str = "tenant-auth-secret-token";
+
+        // 1. Verify v8 -> v9 lossless migration of assistant_provider.
+        let dir_mig = tempfile::tempdir().unwrap();
+        let path_mig = dir_mig.path().join(DB_FILENAME);
+        let db = Connection::open(&path_mig).unwrap();
+        db.execute_batch(
+            "CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
+             INSERT INTO schema_version VALUES (1, 8);
+             CREATE TABLE keychains (id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, kind TEXT NOT NULL);
+             CREATE TABLE secret_refs (id TEXT PRIMARY KEY, keychain_id TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL, otp_counter INTEGER);
+             CREATE TABLE host_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL, secret_id TEXT, auth_method TEXT NOT NULL, identity_file TEXT, agent_socket TEXT, agent_identity TEXT, group_id TEXT, color TEXT, icon TEXT, keepalive_seconds INTEGER, ssh_options TEXT NOT NULL DEFAULT '[]');
+             CREATE TABLE route_hops (owner_id TEXT NOT NULL, position INTEGER NOT NULL, hop_kind TEXT NOT NULL, ref_id TEXT, PRIMARY KEY (owner_id, position));
+             CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+             CREATE TABLE host_tags (host_id TEXT NOT NULL, tag_id TEXT NOT NULL, PRIMARY KEY (host_id, tag_id));
+             CREATE TABLE forwarding_rules (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, kind TEXT NOT NULL, protocol TEXT, bind_address TEXT NOT NULL, bind_port INTEGER NOT NULL, destination_address TEXT, destination_port INTEGER, auto_start INTEGER NOT NULL DEFAULT 0, allow_non_loopback INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE connection_history (id INTEGER PRIMARY KEY, host_id TEXT, connected_at INTEGER NOT NULL DEFAULT (unixepoch()));
+             CREATE TABLE assistant_provider (id INTEGER PRIMARY KEY CHECK (id = 1), kind TEXT NOT NULL, model TEXT NOT NULL, secret_id TEXT, secret_created_at INTEGER, legacy_cleanup_pending INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO assistant_provider VALUES (1, 'anthropic', 'claude-sonnet-4-6', '11111111-1111-4111-8111-111111111111', 1700000000, 0);",
+        )
+        .unwrap();
+        drop(db);
+
+        let migrated = open_db(&path_mig).unwrap();
+        let (kind, model, secret_id, model_count): (String, String, String, i64) = migrated
+            .query_row(
+                "SELECT p.kind, p.selected_model, p.secret_id,
+                        (SELECT count(*) FROM assistant_models m WHERE m.provider_id = p.id)
+                 FROM assistant_providers p WHERE p.id = 'default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "anthropic");
+        assert_eq!(model, "claude-sonnet-4-6");
+        assert_eq!(secret_id, "11111111-1111-4111-8111-111111111111");
+        assert_eq!(model_count, 1);
+
+        // 2. Verify multi-provider vaulted secrets + save_keychain allowlist.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let keychain = MemoryKeychain::default();
+        let legacy = MemoryLegacyKeychain::default();
+        let mut storage = Storage {
+            db: open_db(&path).unwrap(),
+            broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+
+        for forbidden in [
+            SecretKind::ApiKey,
+            SecretKind::ProxyPassword,
+            SecretKind::CustomHeaders,
+        ] {
+            assert_eq!(
+                storage
+                    .save_keychain(SaveKeychain {
+                        id: "bad".into(),
+                        name: "Bad".into(),
+                        kind: forbidden,
+                        username: String::new(),
+                        material: None,
+                        passphrase: None,
+                        clear_passphrase: None,
+                        otp: None,
+                        clear_otp: None,
+                    })
+                    .err(),
+                Some(secrets::INVALID_SECRET)
+            );
+        }
+
+        let mut custom_headers = std::collections::BTreeMap::new();
+        custom_headers.insert("X-Corp-Token".into(), HEADER_VAL.into());
+        custom_headers.insert("Host".into(), "evil.example.com".into());
+
+        let profile = storage
+            .save_assistant_provider_profile(
+                SaveAssistantProviderInput {
+                    id: None,
+                    name: "Corp Gateway".into(),
+                    kind: "custom-openai".into(),
+                    api_compatibility: Some("openai-compatible".into()),
+                    api_style: Some("responses".into()),
+                    auth_style: Some("bearer".into()),
+                    base_url: Some("https://llm.corp.internal/v1".into()),
+                    models_url: Some("https://llm.corp.internal/models".into()),
+                    proxy_mode: Some("manual".into()),
+                    proxy_url: Some(format!("socks5h://alice:{PROXY_PW}@proxy.corp:1080")),
+                    proxy_username: None,
+                    proxy_password: None,
+                    clear_proxy_password: false,
+                    skip_tls_verify: true,
+                    context_window_override: Some(256_000),
+                    max_output_tokens: Some(8_192),
+                    enabled: Some(true),
+                    is_default: Some(true),
+                    selected_model: Some("gpt-5.4".into()),
+                    api_key: Some(API_KEY.to_owned().into()),
+                    clear_api_key: false,
+                    custom_headers: Some(custom_headers),
+                },
+                &legacy,
+            )
+            .unwrap();
+
+        assert_eq!(
+            profile.proxy_url.as_deref(),
+            Some("socks5h://proxy.corp:1080")
+        );
+        assert_eq!(profile.proxy_username.as_deref(), Some("alice"));
+        assert!(profile.has_proxy_password);
+        assert!(profile.has_key);
+        assert_eq!(profile.header_names, vec!["X-Corp-Token"]);
+        assert!(has_vault_credentials(&storage.db).unwrap());
+
+        // Pruning must retain all 3 vaulted secrets for the provider.
+        storage.prune().unwrap();
+        let runtime = storage
+            .resolve_assistant_runtime(Some(&profile.id), None, Some("max"), &legacy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(runtime.api_key.as_str(), API_KEY);
+        assert_eq!(runtime.proxy_password.as_ref().unwrap().as_str(), PROXY_PW);
+        assert_eq!(
+            runtime
+                .custom_headers
+                .get("X-Corp-Token")
+                .map(String::as_str),
+            Some(HEADER_VAL)
+        );
+        assert_eq!(runtime.reasoning_effort, "max");
+
+        drop(storage);
+        for file in [DB_FILENAME, "vault.snap", "vault.meta.json"] {
+            let data = std::fs::read(dir.path().join(file)).unwrap();
+            let text = String::from_utf8_lossy(&data);
+            assert!(!text.contains(API_KEY));
+            assert!(!text.contains(PROXY_PW));
+            assert!(!text.contains(HEADER_VAL));
+        }
     }
 }

@@ -28,7 +28,7 @@ const META_VERSION: u32 = 1;
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum SecretKind {
     Password,
@@ -36,6 +36,8 @@ pub(crate) enum SecretKind {
     KeyPassphrase,
     OtpSeed,
     ApiKey,
+    ProxyPassword,
+    CustomHeaders,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -69,6 +71,12 @@ pub(crate) enum SecretInput {
     ApiKey {
         api_key: Zeroizing<String>,
     },
+    ProxyPassword {
+        password: Zeroizing<String>,
+    },
+    CustomHeaders {
+        headers_json: Zeroizing<String>,
+    },
 }
 
 impl SecretInput {
@@ -79,6 +87,8 @@ impl SecretInput {
             Self::KeyPassphrase { .. } => SecretKind::KeyPassphrase,
             Self::OtpSeed { .. } => SecretKind::OtpSeed,
             Self::ApiKey { .. } => SecretKind::ApiKey,
+            Self::ProxyPassword { .. } => SecretKind::ProxyPassword,
+            Self::CustomHeaders { .. } => SecretKind::CustomHeaders,
         }
     }
 
@@ -106,6 +116,12 @@ impl SecretInput {
             Self::OtpSeed { seed } if !seed.is_empty() => Ok((SecretKind::OtpSeed, bytes(seed))),
             Self::ApiKey { api_key } if !api_key.is_empty() => {
                 Ok((SecretKind::ApiKey, bytes(api_key)))
+            }
+            Self::ProxyPassword { password } if !password.is_empty() => {
+                Ok((SecretKind::ProxyPassword, bytes(password)))
+            }
+            Self::CustomHeaders { headers_json } if !headers_json.is_empty() => {
+                Ok((SecretKind::CustomHeaders, bytes(headers_json)))
             }
             _ => Err(INVALID_SECRET),
         }

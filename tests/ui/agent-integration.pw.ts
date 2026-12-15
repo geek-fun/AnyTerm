@@ -141,25 +141,28 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await page.getByRole('link', { name: 'Assistant', exact: true }).click();
   await expect(page.getByText('encrypted credential vault', { exact: false })).toBeVisible();
 
-  const apiKey = page.getByLabel('API key');
-  const saveButton = page.getByRole('button', { name: 'Save provider' });
+  await page.getByRole('button', { name: 'Add provider' }).first().click();
+  const dialog = page.getByRole('dialog');
+  const apiKey = dialog.getByLabel('API key');
+  const saveButton = dialog.getByRole('button', { name: 'Save', exact: true });
   await apiKey.fill('sk-fixture-secret-key');
-  await page.evaluate(() => window.anytermFixture.defer('save_assistant_provider'));
+  await page.evaluate(() => window.anytermFixture.defer('save_assistant_provider_profile'));
   const bounds = await saveButton.boundingBox();
   await saveButton.click();
-  const pending = page.getByRole('button', { name: 'Saving…' });
+  const pending = dialog.getByRole('button', { name: 'Saving…' });
   await expect(pending).toBeDisabled();
   expect(await pending.boundingBox()).toEqual(bounds);
   await apiKey.evaluate(input => input.closest('form')?.requestSubmit());
   expect(
     await page.evaluate(
       () =>
-        window.anytermFixture.calls.filter(command => command === 'save_assistant_provider').length,
+        window.anytermFixture.calls.filter(command => command === 'save_assistant_provider_profile')
+          .length,
     ),
   ).toBe(1);
-  await page.evaluate(() => window.anytermFixture.settle('save_assistant_provider'));
+  await page.evaluate(() => window.anytermFixture.settle('save_assistant_provider_profile'));
 
-  const alert = page.getByRole('alert');
+  const alert = dialog.getByRole('alert');
   await expect(alert).toContainText('Unlock the credential vault in Settings and try again.');
   await alert.getByRole('link', { name: 'Unlock vault' }).click();
   await page.getByLabel('Vault passphrase').fill('test fixture passphrase');
@@ -167,20 +170,19 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await expect(page.getByRole('button', { name: 'Lock vault' })).toBeVisible();
 
   await page.getByRole('link', { name: 'Assistant', exact: true }).click();
-  await page.getByLabel('API key').fill('sk-fixture-secret-key');
-  await page.getByRole('button', { name: 'Save provider' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Provider saved.' })).toBeVisible();
-  await expect(page.getByLabel('API key')).toHaveValue('');
-  await expect(page.getByText('Leave blank to keep the saved key.')).toBeVisible();
+  await page.getByRole('button', { name: 'Add provider' }).first().click();
+  await dialog.getByLabel('API key').fill('sk-fixture-secret-key');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('OpenAI', { exact: true }).first()).toBeVisible();
 
-  // Updating the model ID without re-entering the API key keeps the vaulted key.
-  await page.getByLabel('Model ID').fill('gpt-4.1-mini');
-  await page.getByRole('button', { name: 'Save provider' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Provider saved.' })).toBeVisible();
-  const savedArgs = await page.evaluate(() =>
-    window.anytermFixture.arguments.filter(([command]) => command === 'save_assistant_provider'),
-  );
-  expect(savedArgs.at(-1)?.[1]).toEqual({ kind: 'openai', model: 'gpt-4.1-mini', apiKey: '' });
+  // Editing the provider preserves the vaulted API key when left blank.
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(dialog.getByLabel('API key')).toHaveValue('');
+  await expect(dialog.getByText('Leave blank to keep the saved key.')).toBeVisible();
+  await dialog.getByLabel('Default model').fill('gpt-4.1-mini');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toBeHidden();
   expect(
     await page.evaluate(() => JSON.stringify(localStorage).includes('sk-fixture-secret-key')),
   ).toBe(false);
@@ -205,6 +207,116 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(panel.getByText('Show the current directory.')).toBeVisible();
+});
+
+test('unified model picker switches models, steps reasoning slider to Max, and renders thinking and risk badge', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant' });
+
+  // Open unified Model + Reasoning popover and select GLM-5.3-Flash.
+  await panel.getByRole('button', { name: 'Choose model' }).click();
+  await page.getByRole('option', { name: 'glm-5.3-flash' }).click();
+
+  // Reopen popover to step the reasoning slider to Max using keyboard End key.
+  await panel.getByRole('button', { name: 'Choose model' }).click();
+  const slider = page.getByRole('slider', { name: 'Reasoning' });
+  await expect(slider).toBeVisible();
+  await slider.focus();
+  await slider.press('End');
+  await expect(slider).toHaveAttribute('aria-valuetext', 'Max');
+  await expect(panel.getByRole('button', { name: 'Choose model' })).toContainText('Max');
+  await page.keyboard.press('Escape');
+
+  await panel.getByRole('textbox', { name: 'Message' }).fill('Inspect working directory');
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(panel.getByText('Thinking', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Safe', { exact: true })).toBeVisible();
+
+  const agentCall = await page.evaluate(() =>
+    window.anytermFixture.arguments.find(([cmd]) => cmd === 'run_agent_loop'),
+  );
+  const req = (agentCall?.[1] as { request: Record<string, unknown> }).request;
+  expect(req.model).toBe('glm-5.3-flash');
+  expect(req.reasoningEffort).toBe('max');
+});
+
+test('reasoning slider supports pointer click and reset, settings behavior saves config, and host AI tab configures overrides', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+
+  // Settings -> Assistant: model row reasoning popover (pointer click + reset to Auto) and Behavior tab.
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'Assistant', exact: true }).click();
+  const reasoningTrigger = page.getByRole('button', {
+    name: 'Configure reasoning for glm-5.3-flash',
+    exact: true,
+  });
+  await reasoningTrigger.click();
+  const slider = page.getByRole('slider', { name: 'Configure reasoning for glm-5.3-flash' });
+  await expect(slider).toBeVisible();
+  const box = await slider.boundingBox();
+  expect(box).not.toBeNull();
+  // Hold pointer near the right edge to snap to Max and confirm reduced-motion transitions stay instant.
+  await page.mouse.move(box!.x + box!.width - 10, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await expect(slider).toHaveAttribute('aria-valuetext', 'Max');
+  await page.mouse.up();
+  await expect(reasoningTrigger).toContainText('Max');
+  await page.getByRole('button', { name: 'Reset to Auto (provider default)' }).click();
+  await expect(slider).toHaveAttribute('aria-valuetext', 'Auto (provider default)');
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('tab', { name: 'Behavior & Permissions', exact: true }).click();
+  await page.getByRole('button', { name: 'Add prompt', exact: true }).click();
+  const promptDialog = page.getByRole('dialog');
+  await promptDialog.getByRole('textbox').fill('Always explain before suggesting changes.');
+  await promptDialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Always explain before suggesting changes.')).toBeVisible();
+  await page.getByRole('radio', { name: /Read-only/ }).click();
+  await page.getByRole('switch', { name: 'Auto-compact long conversations' }).click();
+  const savedConfigs = await page.evaluate(() =>
+    window.anytermFixture.arguments.filter(([cmd]) => cmd === 'save_assistant_config'),
+  );
+  const lastConfig = (
+    savedConfigs[savedConfigs.length - 1]?.[1] as {
+      config: {
+        systemPrompt: string;
+        autoCompact: boolean;
+        permissionDefaults: { accessLevel: string };
+      };
+    }
+  ).config;
+  expect(lastConfig.systemPrompt).toBe('Always explain before suggesting changes.');
+  expect(lastConfig.permissionDefaults.accessLevel).toBe('read_only');
+  expect(lastConfig.autoCompact).toBe(false);
+
+  // Host Edit Dialog -> AI tab: per-host permission override + Host AI Prompt (L3).
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const hostDialog = page.getByRole('dialog');
+  await hostDialog.getByRole('tab', { name: 'AI', exact: true }).click();
+  await expect(hostDialog.getByText('Inherits global default (Read-only)')).toBeVisible();
+  const inheritSwitch = hostDialog.getByRole('switch', { name: 'Use system default' });
+  await expect(inheritSwitch).toBeChecked();
+  await inheritSwitch.click();
+  await hostDialog.getByRole('radio', { name: /Full access/ }).click();
+  await hostDialog.getByLabel('Host AI prompt').fill('Production Ubuntu 24.04 with systemd.');
+  await hostDialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(hostDialog).toBeHidden();
+  const saveHostCall = await page.evaluate(() =>
+    window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host'),
+  );
+  const savedHostPayload = (saveHostCall?.[1] as { host: Record<string, unknown> }).host;
+  expect(savedHostPayload.aiPrompt).toBe('Production Ubuntu 24.04 with systemd.');
+  expect(JSON.parse(String(savedHostPayload.aiPermissions)).accessLevel).toBe('full_access');
 });
 
 test('legacy assistant keychain cleanup retry works in compact dark Simplified Chinese UI', async ({

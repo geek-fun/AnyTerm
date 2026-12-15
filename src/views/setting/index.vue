@@ -34,7 +34,11 @@
       </nav>
     </aside>
 
-    <section class="settings-panel" aria-labelledby="settings-section-heading">
+    <section
+      class="settings-panel"
+      :class="{ 'settings-panel--wide': activeSection.id === 'assistant' }"
+      aria-labelledby="settings-section-heading"
+    >
       <header class="settings-panel-header">
         <h2 id="settings-section-heading">{{ $t(activeSection.title) }}</h2>
         <p v-if="activeSection.showDescription">{{ $t(activeSection.description) }}</p>
@@ -306,6 +310,10 @@ const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
   min-width: 0;
   justify-self: center;
   padding: clamp(18px, 3vw, 28px) clamp(16px, 3vw, 32px);
+}
+
+.settings-panel--wide {
+  max-width: 840px;
 }
 
 .settings-panel-header {

@@ -32,6 +32,8 @@ export type Connection = {
   color?: string | null;
   icon?: string | null;
   sshOptions?: string[];
+  aiPrompt?: string | null;
+  aiPermissions?: string | null;
 };
 
 const dataSource = loadConnectionDataSource();

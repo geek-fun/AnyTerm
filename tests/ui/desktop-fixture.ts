@@ -184,35 +184,185 @@ export const installDesktopFixture = ({
   let hasUltimate = ultimate;
   let signingIn = false;
   let usedTokens = 30;
-  const providerEndpoints = {
-    openai: 'https://api.openai.com',
-    anthropic: 'https://api.anthropic.com',
-    deepseek: 'https://api.deepseek.com',
-    ollama: 'http://127.0.0.1:11434',
-  } as const;
-  let savedProvider: {
-    kind: keyof typeof providerEndpoints;
-    model: string;
-    endpoint: string;
+  const providerEndpoints: Record<string, string> = {
+    openai: 'https://api.openai.com/v1',
+    anthropic: 'https://api.anthropic.com/v1',
+    deepseek: 'https://api.deepseek.com/v1',
+    ollama: 'http://127.0.0.1:11434/v1',
+    zhipu: 'https://open.bigmodel.cn/api/paas/v4',
+    'custom-openai': 'https://llm.corp.internal/v1',
+  };
+  type FixtureModel = {
+    providerId: string;
+    name: string;
+    displayName: string | null;
+    enabled: boolean;
+    manual: boolean;
+    supportsReasoning: boolean | null;
+    reasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'max';
+    reasoningStops: ('off' | 'low' | 'medium' | 'high' | 'max')[];
+    contextWindowOverride: number | null;
+    maxOutputTokens: number | null;
+    lastProbeStatus: string | null;
+    lastProbeLatencyMs: number | null;
+    lastProbeError: string | null;
+    lastProbedAt: number | null;
+  };
+  type FixtureProviderProfile = {
+    id: string;
+    name: string;
+    kind: string;
+    apiCompatibility: string;
+    apiStyle: string;
+    authStyle: string;
+    baseUrl: string;
+    modelsUrl: string | null;
+    proxyMode: string;
+    proxyUrl: string | null;
+    proxyUsername: string | null;
+    hasProxyPassword: boolean;
+    skipTlsVerify: boolean;
+    contextWindowOverride: number | null;
+    maxOutputTokens: number | null;
+    enabled: boolean;
+    isDefault: boolean;
+    selectedModel: string;
     hasKey: boolean;
+    headerNames: string[];
+    modelsRefreshedAt: number | null;
     legacyKeychainCleanupPending: boolean;
-  } | null = assistantConfig
-    ? {
-        kind: assistantConfig.kind,
-        model: assistantConfig.model,
-        endpoint: providerEndpoints[assistantConfig.kind],
-        hasKey: assistantConfig.hasKey ?? assistantConfig.kind !== 'ollama',
-        legacyKeychainCleanupPending: assistantConfig.legacyKeychainCleanupPending ?? false,
-      }
+    models: FixtureModel[];
+  };
+  const stopsForModel = (
+    name: string,
+    override?: boolean | null,
+  ): ('off' | 'low' | 'medium' | 'high' | 'max')[] => {
+    if (override === false) return [];
+    const lower = name.toLowerCase();
+    if (
+      lower.startsWith('gpt-5.4') ||
+      lower.startsWith('gpt-5.2') ||
+      lower.startsWith('claude-sonnet-4-6')
+    )
+      return ['off', 'low', 'medium', 'high', 'max'];
+    if (lower.startsWith('glm-5.3') || lower.startsWith('glm-5.4')) return ['low', 'high', 'max'];
+    if (lower.startsWith('o4') || lower.startsWith('o3')) return ['low', 'medium', 'max'];
+    return override === true ? ['off', 'low', 'medium', 'high', 'max'] : [];
+  };
+  const makeModel = (providerId: string, name: string, manual = true): FixtureModel => ({
+    providerId,
+    name,
+    displayName: null,
+    enabled: true,
+    manual,
+    supportsReasoning: null,
+    reasoningEffort: 'auto',
+    reasoningStops: stopsForModel(name),
+    contextWindowOverride: null,
+    maxOutputTokens: null,
+    lastProbeStatus: null,
+    lastProbeLatencyMs: null,
+    lastProbeError: null,
+    lastProbedAt: null,
+  });
+  let providerProfiles: FixtureProviderProfile[] = assistantConfig
+    ? [
+        {
+          id: 'default',
+          name: assistantConfig.kind === 'openai' ? 'OpenAI' : assistantConfig.kind,
+          kind: assistantConfig.kind,
+          apiCompatibility:
+            assistantConfig.kind === 'anthropic'
+              ? 'anthropic'
+              : assistantConfig.kind === 'ollama'
+                ? 'local'
+                : 'openai-compatible',
+          apiStyle: assistantConfig.kind === 'anthropic' ? 'anthropic-messages' : 'completions',
+          authStyle:
+            assistantConfig.kind === 'anthropic'
+              ? 'api-key'
+              : assistantConfig.kind === 'ollama'
+                ? 'none'
+                : 'bearer',
+          baseUrl: providerEndpoints[assistantConfig.kind] ?? 'https://api.openai.com/v1',
+          modelsUrl: null,
+          proxyMode: 'system',
+          proxyUrl: null,
+          proxyUsername: null,
+          hasProxyPassword: false,
+          skipTlsVerify: false,
+          contextWindowOverride: null,
+          maxOutputTokens: null,
+          enabled: true,
+          isDefault: true,
+          selectedModel: assistantConfig.model,
+          hasKey: assistantConfig.hasKey ?? assistantConfig.kind !== 'ollama',
+          headerNames: [],
+          modelsRefreshedAt: null,
+          legacyKeychainCleanupPending: assistantConfig.legacyKeychainCleanupPending ?? false,
+          models: assistantConfig.model ? [makeModel('default', assistantConfig.model)] : [],
+        },
+      ]
     : assistant
-      ? {
-          kind: 'ollama',
-          model: 'fixture',
-          endpoint: providerEndpoints.ollama,
-          hasKey: false,
-          legacyKeychainCleanupPending: false,
-        }
-      : null;
+      ? [
+          {
+            id: 'default',
+            name: 'Ollama',
+            kind: 'ollama',
+            apiCompatibility: 'local',
+            apiStyle: 'completions',
+            authStyle: 'none',
+            baseUrl: providerEndpoints.ollama,
+            modelsUrl: null,
+            proxyMode: 'system',
+            proxyUrl: null,
+            proxyUsername: null,
+            hasProxyPassword: false,
+            skipTlsVerify: false,
+            contextWindowOverride: null,
+            maxOutputTokens: null,
+            enabled: true,
+            isDefault: true,
+            selectedModel: 'fixture',
+            hasKey: false,
+            headerNames: [],
+            modelsRefreshedAt: null,
+            legacyKeychainCleanupPending: false,
+            models: [
+              makeModel('default', 'fixture'),
+              makeModel('default', 'glm-5.3-flash'),
+              makeModel('default', 'gpt-5.4'),
+            ],
+          },
+        ]
+      : [];
+  let assistantBehaviorConfig = {
+    autoCompact: true,
+    maxIterations: 8,
+    wallClockBudgetMin: 5,
+    tokenBudget: 120_000,
+    contextLines: 60,
+    redactSecrets: true,
+    archiveRetentionDays: 30,
+    permissionDefaults: {
+      accessLevel: 'read_modify',
+      allowSafe: true,
+      allowElevated: true,
+      allowDestructive: false,
+      mcpReadOutput: true,
+      mcpOpenSession: true,
+      mcpRunCommand: false,
+    },
+    systemPrompt: '',
+  };
+  const cloneProfile = (p: FixtureProviderProfile): FixtureProviderProfile => ({
+    ...p,
+    models: p.models.map(m => ({ ...m, reasoningStops: [...m.reasoningStops] })),
+  });
+  const activeProfile = () =>
+    providerProfiles.find(p => p.enabled && p.isDefault) ??
+    providerProfiles.find(p => p.enabled) ??
+    null;
   let commandRules: string[] = [];
   let vault = {
     mode: hardenedVault ? 'hardened' : 'standard',
@@ -343,9 +493,15 @@ export const installDesktopFixture = ({
           };
           mode?: string;
           passphrase?: string;
-          kind?: keyof typeof providerEndpoints;
+          kind?: string;
           model?: string;
           apiKey?: string;
+          providerId?: string;
+          enabled?: boolean;
+          name?: string;
+          displayName?: string | null;
+          input?: Record<string, unknown>;
+          config?: typeof assistantBehaviorConfig;
           patterns?: string[];
           diagnostics?: boolean;
           handler?: number;
@@ -448,9 +604,10 @@ export const installDesktopFixture = ({
             return vault;
           case 'vault_retry_keychain_cleanup':
             vault = { ...vault, keychainCleanupPending: false };
-            if (savedProvider) {
-              savedProvider = { ...savedProvider, legacyKeychainCleanupPending: false };
-            }
+            providerProfiles = providerProfiles.map(p => ({
+              ...p,
+              legacyKeychainCleanupPending: false,
+            }));
             return vault;
           case 'vault_change_mode':
             if (args.mode) {
@@ -685,29 +842,232 @@ export const installDesktopFixture = ({
             }
             return 'example';
           }
-          case 'get_assistant_provider':
-            return savedProvider;
+          case 'list_assistant_providers':
+            return providerProfiles.map(cloneProfile);
+          case 'save_assistant_provider_profile': {
+            const input = (args.input ?? {}) as Record<string, unknown>;
+            const kind = String(input.kind ?? 'openai');
+            const id = String(input.id || `provider-${providerProfiles.length + 1}`);
+            const existing = providerProfiles.find(p => p.id === id);
+            const key = String(input.apiKey ?? '').trim();
+            const authStyle = String(input.authStyle ?? (kind === 'ollama' ? 'none' : 'bearer'));
+            const requiresKey =
+              kind !== 'ollama' && kind !== 'lm-studio' && !kind.startsWith('custom-');
+            const needsVault = Boolean(key) || (requiresKey && authStyle !== 'none');
+            if (needsVault && vault.locked) throw new Error('VAULT_LOCKED');
+            if (requiresKey && authStyle !== 'none' && !key && !existing?.hasKey)
+              throw new Error('ASSISTANT_KEY_REQUIRED');
+            const selectedModel = String(
+              input.selectedModel ?? existing?.selectedModel ?? '',
+            ).trim();
+            const existingModels = existing?.models ?? [];
+            const models =
+              selectedModel && !existingModels.some(m => m.name === selectedModel)
+                ? [...existingModels, makeModel(id, selectedModel)]
+                : existingModels;
+            const isDefault =
+              typeof input.isDefault === 'boolean'
+                ? input.isDefault
+                : (existing?.isDefault ?? providerProfiles.length === 0);
+            const saved: FixtureProviderProfile = {
+              id,
+              name: String(input.name ?? existing?.name ?? kind),
+              kind,
+              apiCompatibility: String(input.apiCompatibility ?? 'openai-compatible'),
+              apiStyle: String(input.apiStyle ?? 'completions'),
+              authStyle,
+              baseUrl: String(
+                input.baseUrl ||
+                  existing?.baseUrl ||
+                  providerEndpoints[kind] ||
+                  'https://api.openai.com/v1',
+              ),
+              modelsUrl: (input.modelsUrl as string | null) ?? null,
+              proxyMode: String(input.proxyMode ?? 'system'),
+              proxyUrl: (input.proxyUrl as string | null) ?? null,
+              proxyUsername: (input.proxyUsername as string | null) ?? null,
+              hasProxyPassword:
+                Boolean(input.proxyPassword) ||
+                (!input.clearProxyPassword && Boolean(existing?.hasProxyPassword)),
+              skipTlsVerify: Boolean(input.skipTlsVerify),
+              contextWindowOverride: (input.contextWindowOverride as number | null) ?? null,
+              maxOutputTokens: (input.maxOutputTokens as number | null) ?? null,
+              enabled:
+                typeof input.enabled === 'boolean' ? input.enabled : (existing?.enabled ?? true),
+              isDefault,
+              selectedModel,
+              hasKey: Boolean(key) || Boolean(existing?.hasKey),
+              headerNames:
+                input.customHeaders && typeof input.customHeaders === 'object'
+                  ? Object.keys(input.customHeaders as Record<string, string>)
+                  : (existing?.headerNames ?? []),
+              modelsRefreshedAt: existing?.modelsRefreshedAt ?? null,
+              legacyKeychainCleanupPending: existing?.legacyKeychainCleanupPending ?? false,
+              models,
+            };
+            providerProfiles = isDefault
+              ? providerProfiles.map(p => ({ ...p, isDefault: false }))
+              : providerProfiles;
+            const idx = providerProfiles.findIndex(p => p.id === id);
+            if (idx < 0) providerProfiles.push(saved);
+            else providerProfiles[idx] = saved;
+            return cloneProfile(saved);
+          }
+          case 'delete_assistant_provider_profile': {
+            const target = providerProfiles.find(p => p.id === args.id);
+            if (target?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
+            providerProfiles = providerProfiles.filter(p => p.id !== args.id);
+            if (target?.isDefault && providerProfiles[0]) providerProfiles[0].isDefault = true;
+            return;
+          }
+          case 'set_active_assistant_provider': {
+            providerProfiles = providerProfiles.map(p => ({
+              ...p,
+              isDefault: p.id === args.providerId,
+              enabled: p.id === args.providerId ? true : p.enabled,
+              selectedModel: p.id === args.providerId && args.model ? args.model : p.selectedModel,
+            }));
+            const updated = providerProfiles.find(p => p.id === args.providerId);
+            return updated ? cloneProfile(updated) : undefined;
+          }
+          case 'toggle_assistant_provider_enabled': {
+            providerProfiles = providerProfiles.map(p =>
+              p.id === args.providerId ? { ...p, enabled: Boolean(args.enabled) } : p,
+            );
+            const updated = providerProfiles.find(p => p.id === args.providerId);
+            return updated ? cloneProfile(updated) : undefined;
+          }
+          case 'test_assistant_provider':
+            return { valid: true, latencyMs: 142, error: null, errorCategory: null, modelCount: 3 };
+          case 'sync_assistant_provider_models': {
+            const target = providerProfiles.find(p => p.id === args.providerId);
+            if (!target) throw new Error('ASSISTANT_PROVIDER_NOT_FOUND');
+            for (const name of ['gpt-5.4', 'glm-5.3-flash', 'gpt-4.1-mini']) {
+              if (!target.models.some(m => m.name === name))
+                target.models.push(makeModel(target.id, name, false));
+            }
+            if (!target.selectedModel) target.selectedModel = 'gpt-5.4';
+            target.modelsRefreshedAt = Math.floor(Date.now() / 1000);
+            return cloneProfile(target);
+          }
+          case 'add_assistant_model': {
+            const target = providerProfiles.find(p => p.id === args.providerId);
+            if (!target) throw new Error('ASSISTANT_PROVIDER_NOT_FOUND');
+            const name = String(args.name ?? '').trim();
+            if (name && !target.models.some(m => m.name === name))
+              target.models.push(makeModel(target.id, name, true));
+            if (!target.selectedModel) target.selectedModel = name;
+            return cloneProfile(target);
+          }
+          case 'delete_assistant_model': {
+            const target = providerProfiles.find(p => p.id === args.providerId);
+            if (!target) throw new Error('ASSISTANT_PROVIDER_NOT_FOUND');
+            target.models = target.models.filter(m => m.name !== args.name);
+            return cloneProfile(target);
+          }
+          case 'update_assistant_model': {
+            const input = (args.input ?? {}) as Record<string, unknown>;
+            const target = providerProfiles.find(p => p.id === input.providerId);
+            if (!target) throw new Error('ASSISTANT_PROVIDER_NOT_FOUND');
+            target.models = target.models.map(m => {
+              if (m.name !== input.name) return m;
+              const supportsReasoning =
+                input.supportsReasoning !== undefined
+                  ? (input.supportsReasoning as boolean | null)
+                  : m.supportsReasoning;
+              return {
+                ...m,
+                enabled: typeof input.enabled === 'boolean' ? input.enabled : m.enabled,
+                reasoningEffort:
+                  typeof input.reasoningEffort === 'string'
+                    ? (input.reasoningEffort as FixtureModel['reasoningEffort'])
+                    : m.reasoningEffort,
+                supportsReasoning,
+                reasoningStops: stopsForModel(m.name, supportsReasoning),
+              };
+            });
+            return cloneProfile(target);
+          }
+          case 'probe_assistant_model':
+            return {
+              model: args.model ?? '',
+              status: 'ok',
+              latencyMs: 240,
+              error: null,
+              errorCategory: null,
+            };
+          case 'get_assistant_config':
+            return assistantBehaviorConfig;
+          case 'save_assistant_config':
+            if (args.config) assistantBehaviorConfig = args.config;
+            return assistantBehaviorConfig;
+          case 'clear_assistant_history':
+            return;
+          case 'get_assistant_provider': {
+            const active = activeProfile();
+            return active
+              ? {
+                  kind: active.kind,
+                  model: active.selectedModel,
+                  endpoint: active.baseUrl,
+                  hasKey: active.hasKey,
+                  legacyKeychainCleanupPending: active.legacyKeychainCleanupPending,
+                }
+              : null;
+          }
           case 'save_assistant_provider': {
             const kind = args.kind ?? 'openai';
             const model = (args.model ?? '').trim();
             const key = (args.apiKey ?? '').trim();
             if (!model) throw new Error('ASSISTANT_PROVIDER_INVALID');
-            const needsVault = kind !== 'ollama' || Boolean(savedProvider?.hasKey);
+            const active = activeProfile();
+            const needsVault = kind !== 'ollama' || Boolean(active?.hasKey);
             if (needsVault && vault.locked) throw new Error('VAULT_LOCKED');
-            const keep = savedProvider?.kind === kind && savedProvider.hasKey;
+            const keep = active?.kind === kind && active.hasKey;
             if (kind !== 'ollama' && !key && !keep) throw new Error('ASSISTANT_KEY_REQUIRED');
-            savedProvider = {
+            providerProfiles = [
+              {
+                id: 'default',
+                name: kind,
+                kind,
+                apiCompatibility:
+                  kind === 'anthropic'
+                    ? 'anthropic'
+                    : kind === 'ollama'
+                      ? 'local'
+                      : 'openai-compatible',
+                apiStyle: kind === 'anthropic' ? 'anthropic-messages' : 'completions',
+                authStyle: kind === 'anthropic' ? 'api-key' : kind === 'ollama' ? 'none' : 'bearer',
+                baseUrl: providerEndpoints[kind] ?? 'https://api.openai.com/v1',
+                modelsUrl: null,
+                proxyMode: 'system',
+                proxyUrl: null,
+                proxyUsername: null,
+                hasProxyPassword: false,
+                skipTlsVerify: false,
+                contextWindowOverride: null,
+                maxOutputTokens: null,
+                enabled: true,
+                isDefault: true,
+                selectedModel: model,
+                hasKey: kind !== 'ollama',
+                headerNames: [],
+                modelsRefreshedAt: null,
+                legacyKeychainCleanupPending: active?.legacyKeychainCleanupPending ?? false,
+                models: [makeModel('default', model)],
+              },
+            ];
+            return {
               kind,
               model,
-              endpoint: providerEndpoints[kind],
+              endpoint: providerEndpoints[kind] ?? 'https://api.openai.com/v1',
               hasKey: kind !== 'ollama',
-              legacyKeychainCleanupPending: savedProvider?.legacyKeychainCleanupPending ?? false,
+              legacyKeychainCleanupPending: active?.legacyKeychainCleanupPending ?? false,
             };
-            return savedProvider;
           }
           case 'clear_assistant_provider':
-            if (savedProvider?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
-            savedProvider = null;
+            if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
+            providerProfiles = [];
             return;
           case 'get_assistant_command_rules':
             return commandRules;
@@ -734,26 +1094,34 @@ export const installDesktopFixture = ({
           case 'get_agent_context_usage':
             return { usedTokens, capacity: 4000 };
           case 'compact_agent_session':
-            if (savedProvider?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
+            if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             usedTokens = 45;
             return { usedTokens, capacity: 4000 };
           case 'run_agent_loop': {
-            if (savedProvider?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
+            if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             const stream = callbacks.get(args.onEvent!.id);
             usedTokens = 120;
-            stream?.({ index: 0, message: { kind: 'delta', content: 'Here is a suggestion.' } });
             stream?.({
-              index: 1,
+              index: 0,
+              message: { kind: 'thinking', content: 'Checking directory inspection command.' },
+            });
+            stream?.({ index: 1, message: { kind: 'delta', content: 'Here is a suggestion.' } });
+            stream?.({
+              index: 2,
               message: {
                 kind: 'suggestion',
-                suggestion: { command: 'pwd', explanation: 'Show the current directory.' },
+                suggestion: {
+                  command: 'pwd',
+                  explanation: 'Show the current directory.',
+                  riskLevel: 'safe',
+                },
               },
             });
             stream?.({
-              index: 2,
+              index: 3,
               message: { kind: 'context', usage: { usedTokens, capacity: 4000 } },
             });
-            stream?.({ index: 3, end: true });
+            stream?.({ index: 4, end: true });
             return;
           }
           case 'get_mcp_state':
