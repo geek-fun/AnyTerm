@@ -16,20 +16,25 @@
         >
           {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
         </Button>
-        <RouterLink
-          class="assistant-provider-link"
-          :to="{ name: 'Settings', query: { section: 'assistant' } }"
-        >
-          {{ providerName }}
-        </RouterLink>
       </div>
     </div>
     <ol v-if="turns.length" class="assistant-thread" :aria-label="$t('assistant.conversation')">
       <li v-for="(turn, index) in turns" :key="index">
         <p class="assistant-question">{{ turn.message }}</p>
+        <details v-if="turn.thinking" class="assistant-thinking">
+          <summary class="ui-pressable cursor-pointer text-xs font-medium text-muted-foreground">
+            {{ $t('assistant.thinkingBlock') }}
+          </summary>
+          <p class="assistant-thinking-body">{{ turn.thinking }}</p>
+        </details>
         <p v-if="turn.response" class="assistant-response">{{ turn.response }}</p>
         <div v-for="suggestion in turn.suggestions" :key="suggestion.command" class="suggestion">
-          <code>{{ suggestion.command }}</code>
+          <div class="flex items-start justify-between gap-2">
+            <code>{{ suggestion.command }}</code>
+            <Badge v-if="suggestion.riskLevel" :variant="riskBadgeVariant(suggestion.riskLevel)">
+              {{ $t(riskLabelKey(suggestion.riskLevel)) }}
+            </Badge>
+          </div>
           <p>{{ suggestion.explanation }}</p>
           <div class="assistant-actions">
             <Button
@@ -89,20 +94,31 @@
         </RouterLink>
       </p>
       <p v-if="status" role="status" class="assistant-status">{{ $t(status) }}</p>
-      <div class="assistant-actions">
-        <Button type="submit" size="sm" :disabled="!connected || busy || !message.trim()">
-          {{ $t(pending ? 'assistant.sending' : 'assistant.send') }}
-        </Button>
-        <Button
-          v-if="pending"
-          type="button"
-          size="sm"
-          variant="outline"
-          :disabled="stopping"
-          @click="stop"
-        >
-          {{ $t(stopping ? 'assistant.stopping' : 'assistant.stop') }}
-        </Button>
+      <div class="assistant-composer-bar">
+        <div class="assistant-actions">
+          <Button type="submit" size="sm" :disabled="!connected || busy || !message.trim()">
+            {{ $t(pending ? 'assistant.sending' : 'assistant.send') }}
+          </Button>
+          <Button
+            v-if="pending"
+            type="button"
+            size="sm"
+            variant="outline"
+            :disabled="stopping"
+            @click="stop"
+          >
+            {{ $t(stopping ? 'assistant.stopping' : 'assistant.stop') }}
+          </Button>
+        </div>
+        <ModelPickerPopover
+          v-if="assistantProvider"
+          :provider-id="activeProviderId"
+          :model="activeModelName"
+          :reasoning-effort="activeReasoningEffort"
+          :disabled="busy"
+          @select="onSelectModel"
+          @update:reasoning-effort="onSelectReasoning"
+        />
       </div>
     </form>
   </section>
@@ -110,13 +126,17 @@
 
 <script setup lang="ts">
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { ModelPickerPopover } from '@/components/assistant';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   assistantErrorKey,
   assistantProvider,
-  providerDefaults,
+  assistantProviders,
   type AssistantEvent,
+  type CommandRiskLevel,
   type ContextUsage,
+  type ReasoningEffort,
   type Suggestion,
 } from '@/common/assistant';
 import { useVaultStore } from '@/store/vaultStore';
@@ -139,13 +159,79 @@ const stopping = ref(false);
 const inserting = ref(false);
 const error = ref('');
 const status = ref('');
-const turns = ref<{ message: string; response: string; suggestions: Suggestion[] }[]>([]);
+const turns = ref<
+  { message: string; thinking: string; response: string; suggestions: Suggestion[] }[]
+>([]);
 const connected = computed(() => props.visible && props.session.status === 'connected');
-const providerName = computed(() => {
-  const provider = assistantProvider.value;
-  return provider ? providerDefaults[provider.kind].label : '';
+
+const overrideProviderId = ref<string>();
+const overrideModel = ref<string>();
+const overrideReasoning = ref<ReasoningEffort>();
+
+const activeProviderId = computed(
+  () => overrideProviderId.value ?? assistantProvider.value?.id ?? '',
+);
+const activeProviderObj = computed(
+  () =>
+    assistantProviders.value.find(p => p.id === activeProviderId.value) ?? assistantProvider.value,
+);
+const activeModelName = computed(
+  () => overrideModel.value ?? activeProviderObj.value?.selectedModel ?? '',
+);
+const activeModelDefaultReasoning = computed<ReasoningEffort>(() => {
+  const entry = activeProviderObj.value?.models.find(m => m.name === activeModelName.value);
+  return entry?.reasoningEffort ?? 'auto';
 });
-const target = () => ({ connectionId: props.session.connection.id, sessionId: props.session.id });
+const activeReasoningEffort = computed<ReasoningEffort>(
+  () => overrideReasoning.value ?? activeModelDefaultReasoning.value,
+);
+
+const onSelectModel = (payload: {
+  providerId: string;
+  model: string;
+  reasoningEffort: ReasoningEffort;
+}) => {
+  overrideProviderId.value = payload.providerId;
+  overrideModel.value = payload.model;
+  overrideReasoning.value = payload.reasoningEffort;
+};
+
+const onSelectReasoning = (effort: ReasoningEffort) => {
+  overrideReasoning.value = effort;
+};
+
+const hasModelOverride = () => {
+  const def = assistantProvider.value;
+  if (!def) return false;
+  return (
+    (overrideProviderId.value !== undefined && overrideProviderId.value !== def.id) ||
+    (overrideModel.value !== undefined && overrideModel.value !== def.selectedModel)
+  );
+};
+
+const target = () => {
+  const base: Record<string, unknown> = {
+    connectionId: props.session.connection.id,
+    sessionId: props.session.id,
+  };
+  if (hasModelOverride()) {
+    if (activeProviderId.value) base.providerId = activeProviderId.value;
+    if (activeModelName.value) base.model = activeModelName.value;
+  }
+  return base;
+};
+
+const riskBadgeVariant = (risk: CommandRiskLevel) => {
+  if (risk === 'destructive') return 'destructive';
+  if (risk === 'elevated') return 'warning';
+  return 'success';
+};
+
+const riskLabelKey = (risk: CommandRiskLevel) => {
+  if (risk === 'destructive') return 'assistant.riskDestructiveShort';
+  if (risk === 'elevated') return 'assistant.riskElevatedShort';
+  return 'assistant.riskSafeShort';
+};
 
 watchEffect(cleanup => {
   if (!connected.value || busy.value || !assistantProvider.value) return;
@@ -186,7 +272,10 @@ const preview = async () => {
   loadingExcerpt.value = true;
   error.value = '';
   try {
-    excerpt.value = await invoke<string>('assistant_terminal_excerpt', target());
+    excerpt.value = await invoke<string>('assistant_terminal_excerpt', {
+      connectionId: props.session.connection.id,
+      sessionId: props.session.id,
+    });
   } catch (failure) {
     error.value = assistantErrorKey(failure);
   } finally {
@@ -197,16 +286,29 @@ const preview = async () => {
 const send = async () => {
   const text = message.value.trim();
   if (!connected.value || busy.value || loadingExcerpt.value || !text) return;
-  const turn = reactive({ message: text, response: '', suggestions: [] as Suggestion[] });
+  const turn = reactive({
+    message: text,
+    thinking: '',
+    response: '',
+    suggestions: [] as Suggestion[],
+  });
   const onEvent = new Channel<AssistantEvent>();
   onEvent.onmessage = event => {
     if (event.kind === 'delta') turn.response += event.content;
+    else if (event.kind === 'thinking') turn.thinking += event.content;
     else if (event.kind === 'context') usage.value = event.usage;
     else if (!turn.suggestions.some(suggestion => suggestion.command === event.suggestion.command))
       turn.suggestions.push(event.suggestion);
   };
   turns.value.push(turn);
-  const request = { ...target(), message: text, excerpt: excerpt.value };
+  const request: Record<string, unknown> = {
+    ...target(),
+    message: text,
+    excerpt: excerpt.value,
+  };
+  if (overrideReasoning.value !== undefined) {
+    request.reasoningEffort = overrideReasoning.value;
+  }
   message.value = '';
   excerpt.value = undefined;
   error.value = '';
@@ -216,10 +318,10 @@ const send = async () => {
     await invoke('run_agent_loop', { request, onEvent });
   } catch (failure) {
     error.value = assistantErrorKey(failure);
-    if (!turn.response && !turn.suggestions.length) {
+    if (!turn.response && !turn.suggestions.length && !turn.thinking) {
       turns.value.pop();
       message.value = text;
-      excerpt.value = request.excerpt;
+      excerpt.value = request.excerpt as string | undefined;
     }
   } finally {
     onEvent.onmessage = () => {};
@@ -313,6 +415,21 @@ const copy = async (command: string) => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.assistant-thinking {
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  padding: 6px 8px;
+}
+.assistant-thinking-body {
+  margin-top: 6px;
+  max-height: 10rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
 .assistant-empty,
 .assistant-status {
   color: hsl(var(--muted-foreground));
@@ -324,6 +441,13 @@ const copy = async (command: string) => {
   border-radius: 6px;
   background: hsl(var(--background));
   padding: 8px;
+}
+.assistant-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .assistant-excerpt pre {
   max-height: 12rem;

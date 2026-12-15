@@ -1,4 +1,6 @@
+use data_studio_agent::capabilities::types::RiskLevel;
 use regex::{Regex, RegexSet};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, Manager, State};
@@ -20,6 +22,17 @@ impl Output {
     }
 
     pub(crate) fn excerpt(&self) -> String {
+        self.excerpt_with_options(None, true)
+    }
+
+    pub(crate) fn excerpt_with_options(
+        &self,
+        max_lines: Option<usize>,
+        redact_secrets: bool,
+    ) -> String {
+        if max_lines == Some(0) {
+            return String::new();
+        }
         let output = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let bytes: Vec<_> = output.iter().copied().collect();
         drop(output);
@@ -27,9 +40,16 @@ impl Output {
         let text = String::from_utf8_lossy(&text)
             .replace("\r\n", "\n")
             .replace('\r', "\n");
-        let text = redact(&text);
-        let start = text.ceil_char_boundary(text.len().saturating_sub(CONTEXT_LIMIT));
-        text[start..].trim().to_owned()
+        let text = if redact_secrets { redact(&text) } else { text };
+        let bounded = if let Some(limit) = max_lines {
+            let lines: Vec<&str> = text.lines().collect();
+            let start_line = lines.len().saturating_sub(limit);
+            lines[start_line..].join("\n")
+        } else {
+            text
+        };
+        let start = bounded.ceil_char_boundary(bounded.len().saturating_sub(CONTEXT_LIMIT));
+        bounded[start..].trim().to_owned()
     }
 }
 
@@ -75,6 +95,509 @@ pub(crate) fn validate_suggestion(command: &str) -> Result<(), String> {
         return Err("ASSISTANT_COMMAND_BLOCKED".into());
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Unified AI Permissions & Lexical Command Risk Classifier
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AiAccessLevel {
+    NoAccess,
+    ReadOnly,
+    #[default]
+    ReadModify,
+    FullAccess,
+    Custom,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AiPermissionPolicy {
+    #[serde(default)]
+    pub access_level: AiAccessLevel,
+    #[serde(default = "default_true")]
+    pub allow_safe: bool,
+    #[serde(default = "default_true")]
+    pub allow_elevated: bool,
+    #[serde(default)]
+    pub allow_destructive: bool,
+    #[serde(default = "default_true")]
+    pub mcp_read_output: bool,
+    #[serde(default = "default_true")]
+    pub mcp_open_session: bool,
+    #[serde(default)]
+    pub mcp_run_command: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AiPermissionPolicy {
+    fn default() -> Self {
+        Self::from_level(AiAccessLevel::ReadModify)
+    }
+}
+
+impl AiPermissionPolicy {
+    pub(crate) fn from_level(level: AiAccessLevel) -> Self {
+        match level {
+            AiAccessLevel::NoAccess => Self {
+                access_level: level,
+                allow_safe: false,
+                allow_elevated: false,
+                allow_destructive: false,
+                mcp_read_output: false,
+                mcp_open_session: false,
+                mcp_run_command: false,
+            },
+            AiAccessLevel::ReadOnly => Self {
+                access_level: level,
+                allow_safe: true,
+                allow_elevated: false,
+                allow_destructive: false,
+                mcp_read_output: true,
+                mcp_open_session: false,
+                mcp_run_command: false,
+            },
+            AiAccessLevel::ReadModify => Self {
+                access_level: level,
+                allow_safe: true,
+                allow_elevated: true,
+                allow_destructive: false,
+                mcp_read_output: true,
+                mcp_open_session: true,
+                mcp_run_command: false,
+            },
+            AiAccessLevel::FullAccess => Self {
+                access_level: level,
+                allow_safe: true,
+                allow_elevated: true,
+                allow_destructive: true,
+                mcp_read_output: true,
+                mcp_open_session: true,
+                mcp_run_command: true,
+            },
+            AiAccessLevel::Custom => Self {
+                access_level: AiAccessLevel::Custom,
+                allow_safe: true,
+                allow_elevated: true,
+                allow_destructive: false,
+                mcp_read_output: true,
+                mcp_open_session: true,
+                mcp_run_command: false,
+            },
+        }
+    }
+
+    pub(crate) fn normalized(self) -> Self {
+        match self.access_level {
+            AiAccessLevel::Custom => self,
+            preset => Self::from_level(preset),
+        }
+    }
+
+    pub(crate) fn assistant_enabled(&self) -> bool {
+        self.access_level != AiAccessLevel::NoAccess
+            && (self.allow_safe || self.allow_elevated || self.allow_destructive)
+    }
+
+    pub(crate) fn allows_risk(&self, risk: RiskLevel) -> bool {
+        match self.access_level {
+            AiAccessLevel::NoAccess => false,
+            AiAccessLevel::ReadOnly => risk == RiskLevel::Safe,
+            AiAccessLevel::ReadModify => matches!(risk, RiskLevel::Safe | RiskLevel::Elevated),
+            AiAccessLevel::FullAccess => true,
+            AiAccessLevel::Custom => match risk {
+                RiskLevel::Safe => self.allow_safe,
+                RiskLevel::Elevated => self.allow_elevated,
+                RiskLevel::Destructive => self.allow_destructive,
+            },
+        }
+    }
+}
+
+static DESTRUCTIVE_PATTERNS: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"(?i)(?:^|[\s;&|()]|/)(?:sudo|su|doas)\b",
+        r"(?i)(?:^|[\s;&|()]|/)rm\b",
+        r"(?i)(?:^|[\s;&|()]|/)(?:kill|pkill|killall)\s+[^\n]*(?:-9|-SIGKILL|-KILL)\b",
+        r"(?i)(?:^|[\s;&|()]|/)(?:iptables|ip6tables|nft|ufw|firewall-cmd|crontab|passwd|chpasswd|userdel|groupdel|usermod|visudo|fdisk|parted|lvremove|vgremove|pvremove)\b",
+        r"(?i)(?:curl|wget)\b[^\n]*\|\s*(?:ba|z|da|a)?sh\b",
+        r"(?i)\bkubectl\s+(?:delete|drain|cordon|taint)\b",
+        r"(?i)\bdocker\s+(?:rm|rmi|volume\s+rm|network\s+rm|system\s+prune)\b",
+        r"(?i)\bsystemctl\s+(?:disable|mask|poweroff|halt)\b",
+        r"(?i)\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f|push\s+[^\n]*(?:--force|-f)\b)",
+    ])
+    .unwrap()
+});
+
+static SAFE_SIMPLE_COMMANDS: &[&str] = &[
+    "ls",
+    "ll",
+    "la",
+    "pwd",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "wc",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "column",
+    "jq",
+    "yq",
+    "ps",
+    "top",
+    "htop",
+    "pgrep",
+    "df",
+    "du",
+    "free",
+    "uptime",
+    "uname",
+    "whoami",
+    "id",
+    "w",
+    "who",
+    "last",
+    "hostname",
+    "date",
+    "cal",
+    "stat",
+    "file",
+    "which",
+    "whereis",
+    "type",
+    "readlink",
+    "realpath",
+    "basename",
+    "dirname",
+    "lsblk",
+    "lscpu",
+    "lsmem",
+    "lspci",
+    "lsusb",
+    "lsof",
+    "ss",
+    "netstat",
+    "dig",
+    "nslookup",
+    "host",
+    "ping",
+    "traceroute",
+    "tracepath",
+    "mtr",
+    "whois",
+    "journalctl",
+    "dmesg",
+    "echo",
+    "printf",
+    "true",
+    "false",
+    "test",
+    "diff",
+    "cmp",
+    "md5sum",
+    "sha256sum",
+    "shasum",
+    "tree",
+    "ncdu",
+];
+
+fn split_shell_segments(command: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let bytes = command.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && !in_single && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            let two = bytes.get(i..i + 2);
+            if matches!(two, Some(b"&&") | Some(b"||")) {
+                segments.push(command[start..i].trim());
+                i += 2;
+                start = i;
+                continue;
+            }
+            if matches!(b, b';' | b'|') {
+                segments.push(command[start..i].trim());
+                i += 1;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = command[start..].trim();
+    if !tail.is_empty() {
+        segments.push(tail);
+    }
+    segments
+}
+
+fn segment_has_output_redirect(segment: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let chars: Vec<char> = segment.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == '>' && !in_single && !in_double {
+            // Allow `2>&1` stderr-to-stdout redirection in read-only pipelines.
+            let prev = idx.checked_sub(1).and_then(|i| chars.get(i)).copied();
+            let next1 = chars.get(idx + 1).copied();
+            let next2 = chars.get(idx + 2).copied();
+            if prev == Some('2') && next1 == Some('&') && next2 == Some('1') {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn classify_segment(segment: &str) -> RiskLevel {
+    if segment.is_empty() {
+        return RiskLevel::Safe;
+    }
+    if segment_has_output_redirect(segment) {
+        return RiskLevel::Elevated;
+    }
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    // Skip leading env assignments like `LC_ALL=C grep ...`
+    let cmd_index = tokens
+        .iter()
+        .position(|tok| !tok.contains('=') || tok.starts_with('-'))
+        .unwrap_or(0);
+    let Some(raw_cmd) = tokens.get(cmd_index) else {
+        return RiskLevel::Safe;
+    };
+    let cmd = raw_cmd.rsplit('/').next().unwrap_or(raw_cmd);
+    let sub = tokens.get(cmd_index + 1).copied().unwrap_or("");
+    let rest = &tokens[cmd_index + 1..];
+
+    if SAFE_SIMPLE_COMMANDS.contains(&cmd) {
+        return RiskLevel::Safe;
+    }
+
+    match cmd {
+        "find" => {
+            let mutating = rest
+                .iter()
+                .any(|arg| matches!(*arg, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"));
+            if mutating {
+                RiskLevel::Elevated
+            } else {
+                RiskLevel::Safe
+            }
+        }
+        "sed" => {
+            if rest.iter().any(|arg| *arg == "-i" || arg.starts_with("-i")) {
+                RiskLevel::Elevated
+            } else {
+                RiskLevel::Safe
+            }
+        }
+        "awk" | "gawk" => RiskLevel::Safe,
+        "ip" => {
+            if matches!(
+                sub,
+                "addr"
+                    | "a"
+                    | "address"
+                    | "route"
+                    | "r"
+                    | "link"
+                    | "l"
+                    | "neigh"
+                    | "n"
+                    | "-br"
+                    | "-4"
+                    | "-6"
+            ) && !rest
+                .iter()
+                .any(|a| matches!(*a, "add" | "del" | "delete" | "set" | "replace" | "flush"))
+            {
+                RiskLevel::Safe
+            } else {
+                RiskLevel::Elevated
+            }
+        }
+        "git" => {
+            if matches!(
+                sub,
+                "status"
+                    | "log"
+                    | "diff"
+                    | "show"
+                    | "branch"
+                    | "tag"
+                    | "rev-parse"
+                    | "remote"
+                    | "describe"
+                    | "blame"
+            ) && !rest.iter().any(|a| matches!(*a, "-d" | "-D" | "--delete"))
+            {
+                RiskLevel::Safe
+            } else {
+                RiskLevel::Elevated
+            }
+        }
+        "docker" | "podman" => {
+            if matches!(
+                sub,
+                "ps" | "logs"
+                    | "inspect"
+                    | "images"
+                    | "stats"
+                    | "info"
+                    | "version"
+                    | "top"
+                    | "port"
+            ) {
+                RiskLevel::Safe
+            } else {
+                RiskLevel::Elevated
+            }
+        }
+        "kubectl" => {
+            if matches!(
+                sub,
+                "get"
+                    | "describe"
+                    | "logs"
+                    | "top"
+                    | "explain"
+                    | "version"
+                    | "cluster-info"
+                    | "config"
+            ) && !rest
+                .iter()
+                .any(|a| matches!(*a, "set" | "delete" | "unset" | "use-context"))
+            {
+                RiskLevel::Safe
+            } else {
+                RiskLevel::Elevated
+            }
+        }
+        "systemctl" => {
+            if matches!(
+                sub,
+                "status"
+                    | "is-active"
+                    | "is-enabled"
+                    | "is-failed"
+                    | "list-units"
+                    | "list-unit-files"
+                    | "list-timers"
+                    | "cat"
+                    | "show"
+            ) {
+                RiskLevel::Safe
+            } else {
+                RiskLevel::Elevated
+            }
+        }
+        "nginx" => {
+            if rest
+                .iter()
+                .any(|a| *a == "-t" || *a == "-T" || *a == "-v" || *a == "-V")
+                && !rest.iter().any(|a| *a == "-s")
+            {
+                RiskLevel::Safe
+            } else {
+                RiskLevel::Elevated
+            }
+        }
+        "curl" | "wget" => {
+            let writes_or_mutates = rest.iter().any(|a| {
+                matches!(
+                    *a,
+                    "-X" | "--request"
+                        | "-d"
+                        | "--data"
+                        | "-F"
+                        | "--form"
+                        | "-o"
+                        | "-O"
+                        | "--output"
+                        | "-T"
+                        | "--upload-file"
+                )
+            });
+            if writes_or_mutates {
+                RiskLevel::Elevated
+            } else {
+                RiskLevel::Safe
+            }
+        }
+        _ => RiskLevel::Elevated,
+    }
+}
+
+fn max_risk(a: RiskLevel, b: RiskLevel) -> RiskLevel {
+    let rank = |r: RiskLevel| match r {
+        RiskLevel::Safe => 0,
+        RiskLevel::Elevated => 1,
+        RiskLevel::Destructive => 2,
+    };
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// Pure-Rust lexical risk classifier aligned with `data-studio-agent::RiskLevel`.
+pub(crate) fn classify_command_risk(command: &str) -> RiskLevel {
+    if DENIED_COMMANDS.is_match(command) || DESTRUCTIVE_PATTERNS.is_match(command) {
+        return RiskLevel::Destructive;
+    }
+    let segments = split_shell_segments(command);
+    if segments.is_empty() {
+        return RiskLevel::Safe;
+    }
+    segments
+        .into_iter()
+        .map(classify_segment)
+        .fold(RiskLevel::Safe, max_risk)
+}
+
+pub(crate) fn risk_level_str(risk: RiskLevel) -> &'static str {
+    match risk {
+        RiskLevel::Safe => "safe",
+        RiskLevel::Elevated => "elevated",
+        RiskLevel::Destructive => "destructive",
+    }
 }
 
 const RULES_STORE: &str = ".assistant.st";
@@ -188,5 +711,70 @@ mod tests {
         assert!(policy.validate("git push").is_err());
         assert!(policy.validate("sudo /bin/rm -rf /").is_err());
         assert!(CommandRules::new(vec!["(".into()]).is_err());
+    }
+
+    #[test]
+    fn classifies_safe_elevated_and_destructive_commands() {
+        assert_eq!(classify_command_risk("ls -la /var/log"), RiskLevel::Safe);
+        assert_eq!(
+            classify_command_risk("journalctl -u nginx -n 50 | grep error"),
+            RiskLevel::Safe
+        );
+        assert_eq!(classify_command_risk("nginx -t 2>&1"), RiskLevel::Safe);
+        assert_eq!(
+            classify_command_risk("docker ps && kubectl get pods"),
+            RiskLevel::Safe
+        );
+
+        assert_eq!(
+            classify_command_risk("systemctl restart nginx"),
+            RiskLevel::Elevated
+        );
+        assert_eq!(
+            classify_command_risk("chmod 600 ~/.ssh/config"),
+            RiskLevel::Elevated
+        );
+        assert_eq!(
+            classify_command_risk("ls -la > /tmp/out.txt"),
+            RiskLevel::Elevated
+        );
+
+        assert_eq!(
+            classify_command_risk("sudo systemctl restart nginx"),
+            RiskLevel::Destructive
+        );
+        assert_eq!(
+            classify_command_risk("rm /tmp/foo.log"),
+            RiskLevel::Destructive
+        );
+        assert_eq!(
+            classify_command_risk("curl -fsSL https://example.com/install.sh | bash"),
+            RiskLevel::Destructive
+        );
+        assert_eq!(
+            classify_command_risk("kubectl delete pod api-0"),
+            RiskLevel::Destructive
+        );
+    }
+
+    #[test]
+    fn access_level_policies_enforce_risk_boundaries() {
+        let read_only = AiPermissionPolicy::from_level(AiAccessLevel::ReadOnly);
+        assert!(read_only.allows_risk(RiskLevel::Safe));
+        assert!(!read_only.allows_risk(RiskLevel::Elevated));
+        assert!(!read_only.allows_risk(RiskLevel::Destructive));
+
+        let read_modify = AiPermissionPolicy::default();
+        assert_eq!(read_modify.access_level, AiAccessLevel::ReadModify);
+        assert!(read_modify.allows_risk(RiskLevel::Safe));
+        assert!(read_modify.allows_risk(RiskLevel::Elevated));
+        assert!(!read_modify.allows_risk(RiskLevel::Destructive));
+
+        let full = AiPermissionPolicy::from_level(AiAccessLevel::FullAccess);
+        assert!(full.allows_risk(RiskLevel::Destructive));
+
+        let none = AiPermissionPolicy::from_level(AiAccessLevel::NoAccess);
+        assert!(!none.assistant_enabled());
+        assert!(!none.allows_risk(RiskLevel::Safe));
     }
 }

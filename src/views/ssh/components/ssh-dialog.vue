@@ -19,6 +19,7 @@
           <TabsTrigger value="organization">{{ $t('hostLibrary.organization') }}</TabsTrigger>
           <TabsTrigger value="route">{{ $t('sshRoute.title') }}</TabsTrigger>
           <TabsTrigger value="forwarding">{{ $t('forwarding.title') }}</TabsTrigger>
+          <TabsTrigger value="ai">{{ $t('assistant.hostTab') }}</TabsTrigger>
         </TabsList>
         <TabsContent value="connection">
           <form id="host-connection-form" class="grid gap-4" @submit.prevent="save">
@@ -364,6 +365,50 @@
           <ForwardingDialog v-if="savedHost" :inline-connection="savedHost" />
           <p v-else class="text-sm text-muted-foreground">{{ $t('sshRoute.saveForForwarding') }}</p>
         </TabsContent>
+        <TabsContent value="ai" class="grid gap-4">
+          <div class="grid gap-2">
+            <p class="text-sm font-medium">{{ $t('assistant.hostPermissions') }}</p>
+            <AccessLevelPicker
+              v-model="hostAiPermissions"
+              :allow-inherit="true"
+              :inherited-level="assistantConfig.permissionDefaults.accessLevel"
+              :disabled="busy"
+            />
+          </div>
+          <div class="grid gap-1.5 border-t border-border pt-3">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <Label for="host-ai-prompt">{{ $t('assistant.hostPrompt') }}</Label>
+                <Badge v-if="hostAiPrompt.trim()" variant="accent">
+                  {{ $t('assistant.configured') }}
+                </Badge>
+              </div>
+              <Button
+                v-if="hostAiPrompt.trim()"
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="h-6 px-2 text-xs"
+                :disabled="busy"
+                @click="hostAiPrompt = ''"
+              >
+                {{ $t('common.clear') }}
+              </Button>
+            </div>
+            <textarea
+              id="host-ai-prompt"
+              v-model="hostAiPrompt"
+              class="ui-field min-h-24 w-full resize-y rounded-md border border-border bg-background p-2 text-sm"
+              maxlength="4000"
+              rows="4"
+              :disabled="busy"
+              :placeholder="$t('assistant.hostPromptPlaceholder')"
+            ></textarea>
+            <p class="text-xs text-muted-foreground">
+              {{ $t('assistant.hostPromptHelp') }}
+            </p>
+          </div>
+        </TabsContent>
         <div class="grid gap-3">
           <p v-if="routeSkipped" role="status" class="text-sm">{{ $t('sshRoute.skipped') }}</p>
           <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
@@ -428,6 +473,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Plus, Server, X } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
+import { AccessLevelPicker } from '@/components/assistant';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -450,6 +497,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { assistantConfig, type AiPermissionPolicy } from '@/common/assistant';
 import {
   createSshAuthentication,
   listSshAgentIdentities,
@@ -484,6 +532,8 @@ const tags = ref('');
 const color = ref('default');
 const icon = ref('server');
 const keepalive = ref<string | number>('');
+const hostAiPrompt = ref('');
+const hostAiPermissions = ref<AiPermissionPolicy | null>(null);
 const groups = computed(() =>
   [...new Set(store.connections.flatMap(host => (host.group ? [host.group] : [])))].sort(),
 );
@@ -715,6 +765,14 @@ const open = (connection?: Connection) => {
   icon.value = connection?.icon ?? 'server';
   color.value = connection?.color ?? 'default';
   keepalive.value = connection?.keepaliveSeconds ?? '';
+  hostAiPrompt.value = connection?.aiPrompt ?? '';
+  try {
+    hostAiPermissions.value = connection?.aiPermissions
+      ? (JSON.parse(connection.aiPermissions) as AiPermissionPolicy)
+      : null;
+  } catch {
+    hostAiPermissions.value = null;
+  }
   activeTab.value = 'connection';
   selectedJump.value = undefined;
   aliases.value = [];
@@ -832,6 +890,8 @@ const payload = (): Connection => ({
   identityFile: method.value === 'keyFile' ? form.value.identityFile?.trim() : null,
   agentSocket: method.value === 'agent' ? form.value.agentSocket?.trim() || null : null,
   agentIdentity: method.value === 'agent' ? form.value.agentIdentity : null,
+  aiPrompt: hostAiPrompt.value.trim() || null,
+  aiPermissions: hostAiPermissions.value ? JSON.stringify(hostAiPermissions.value) : null,
 });
 
 const test = async () => {
