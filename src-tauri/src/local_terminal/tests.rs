@@ -1,24 +1,11 @@
 use super::*;
 
-#[cfg(windows)]
-async fn lock_conpty() -> tokio::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await
-}
-
-#[cfg(not(windows))]
-async fn lock_conpty() {}
-
 struct SmokePty {
-    writer: Option<Box<dyn Write + Send>>,
-    master: Option<Box<dyn MasterPty + Send>>,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
     output: mpsc::Receiver<Vec<u8>>,
     stop: mpsc::Sender<()>,
     exited: Arc<AtomicBool>,
-    reap_thread: Option<std::thread::JoinHandle<()>>,
-    read_thread: Option<std::thread::JoinHandle<()>>,
     buffer: String,
 }
 
@@ -32,7 +19,7 @@ impl SmokePty {
         let (stop, cancel) = mpsc::channel();
         let (send, output) = mpsc::channel();
         let exited = Arc::new(AtomicBool::new(false));
-        let reap_thread = std::thread::spawn({
+        std::thread::spawn({
             let exited = Arc::clone(&exited);
             move || {
                 reap(&mut *child, cancel);
@@ -40,7 +27,7 @@ impl SmokePty {
                 drop(wake_tx);
             }
         });
-        let read_thread = std::thread::spawn({
+        std::thread::spawn({
             let exited = Arc::clone(&exited);
             move || {
                 read_output(reader, wake_rx, &exited, |data| {
@@ -49,27 +36,17 @@ impl SmokePty {
             }
         });
         Self {
-            writer: Some(writer),
-            master: Some(pair.master),
+            master: pair.master,
+            writer,
             output,
             stop,
             exited,
-            reap_thread: Some(reap_thread),
-            read_thread: Some(read_thread),
             buffer: String::new(),
         }
     }
 
-    fn resize(&self, cols: u16, rows: u16) {
-        self.master
-            .as_ref()
-            .unwrap()
-            .resize(size(cols, rows))
-            .unwrap();
-    }
-
     fn send(&mut self, bytes: &[u8]) {
-        self.writer.as_mut().unwrap().write_all(bytes).unwrap();
+        self.writer.write_all(bytes).unwrap();
     }
 
     fn expect(&mut self, text: &str) {
@@ -102,22 +79,6 @@ impl SmokePty {
     }
 }
 
-impl Drop for SmokePty {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(reap_thread) = self.reap_thread.take() {
-            let _ = reap_thread.join();
-        }
-        // Match Session::close_pty: close input pipe before ConPTY master so conhost unblocks,
-        // then close master so the reader thread receives EOF cleanly.
-        drop(self.writer.take());
-        drop(self.master.take());
-        if let Some(read_thread) = self.read_thread.take() {
-            let _ = read_thread.join();
-        }
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_pty_delivers_resize_interrupt_and_eof() {
@@ -132,7 +93,7 @@ async fn unix_pty_delivers_resize_interrupt_and_eof() {
         command.arg("-f");
     }
     let mut pty = SmokePty::open(command);
-    pty.resize(91, 27);
+    pty.master.resize(size(91, 27)).unwrap();
     pty.send(b"stty size; printf 'PTY_%s\\n' READY; PS1='RETURN_'\"TO_PTY> \"\r");
     pty.expect("27 91");
     pty.expect("PTY_READY");
@@ -149,19 +110,17 @@ async fn unix_pty_delivers_resize_interrupt_and_eof() {
 #[cfg(windows)]
 #[tokio::test]
 async fn conpty_runs_cmd_and_powershell() {
-    let _guard = lock_conpty().await;
     let mut cmd = SmokePty::open(shells::command("cmd").await.unwrap());
     cmd.expect(">");
-    cmd.resize(91, 27);
+    cmd.master.resize(size(91, 27)).unwrap();
     cmd.send(b"echo PTY_CMD_^OK\r");
     cmd.expect("PTY_CMD_OK");
     cmd.send(b"exit\r");
     cmd.wait_for_exit();
-    drop(cmd);
 
     let mut powershell = SmokePty::open(shells::command("powershell").await.unwrap());
     powershell.expect(">");
-    powershell.resize(93, 28);
+    powershell.master.resize(size(93, 28)).unwrap();
     powershell.send(b"Write-Output ('PTY_' + 'POWERSHELL_OK')\r");
     powershell.expect("PTY_POWERSHELL_OK");
     powershell.send(b"exit\r");
@@ -170,7 +129,6 @@ async fn conpty_runs_cmd_and_powershell() {
 
 #[tokio::test]
 async fn closing_the_terminal_reaps_the_shell() {
-    let _guard = lock_conpty().await;
     let pty = SmokePty::open(shells::command("default").await.unwrap());
     pty.stop.send(()).unwrap();
     pty.wait_for_exit();
@@ -178,7 +136,6 @@ async fn closing_the_terminal_reaps_the_shell() {
 
 #[tokio::test]
 async fn shutdown_waits_for_sessions_to_exit() {
-    let _guard = lock_conpty().await;
     let pair = native_pty_system().openpty(size(80, 24)).unwrap();
     let (reader, writer) = pty_io(&*pair.master).unwrap();
     let (wake_rx, wake_tx) = wake_pair().unwrap();
@@ -273,7 +230,6 @@ async fn unix_reader_exits_promptly_when_background_child_keeps_slave_open() {
 #[cfg(windows)]
 #[tokio::test]
 async fn discovers_and_opens_a_newly_imported_wsl_distribution() {
-    let _guard = lock_conpty().await;
     let Some(rootfs) = std::env::var_os("ANYTERM_WSL_TEST_ROOTFS") else {
         return;
     };
@@ -306,7 +262,7 @@ async fn discovers_and_opens_a_newly_imported_wsl_distribution() {
 
     let mut pty = SmokePty::open(shells::command(&id).await.unwrap());
     pty.expect("#");
-    pty.resize(95, 29);
+    pty.master.resize(size(95, 29)).unwrap();
     pty.send(b"printf 'PTY_%s\\n' WSL_OK\r");
     pty.expect("PTY_WSL_OK");
     pty.send(b"exit\r");
