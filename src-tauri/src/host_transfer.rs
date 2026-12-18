@@ -320,11 +320,13 @@ pub(crate) async fn preview_host_import(
 
 #[tauri::command]
 pub(crate) async fn import_hosts(app: AppHandle, archive: Archive) -> Result<Vec<Host>, String> {
-    storage::blocking(app, move |storage| {
+    let hosts = storage::blocking(app.clone(), move |storage| {
         storage.write_hosts(archive.into_saved()?)?;
         storage.hosts()
     })
-    .await
+    .await?;
+    crate::mcp_bridge::refresh_grants(&app).await;
+    Ok(hosts)
 }
 
 #[tauri::command]

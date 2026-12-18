@@ -1983,7 +1983,13 @@ impl Storage {
                     let permission_defaults =
                         serde_json::from_str::<AiPermissionPolicy>(&perm_json)
                             .map(AiPermissionPolicy::normalized)
-                            .unwrap_or_default();
+                            .map_err(|e| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    7,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(e),
+                                )
+                            })?;
                     Ok(AssistantConfig {
                         auto_compact: row.get(0)?,
                         max_iterations: row.get(1)?,

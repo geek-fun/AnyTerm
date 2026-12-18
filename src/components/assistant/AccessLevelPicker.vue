@@ -4,7 +4,11 @@
       <div class="grid gap-0.5">
         <span class="text-sm font-medium">{{ $t('assistant.useSystemDefault') }}</span>
         <span class="text-xs text-muted-foreground">
-          {{ $t('assistant.inheritsDefault', { level: $t(levelLabelKey(inheritedLevel)) }) }}
+          {{
+            $t('assistant.inheritsDefault', {
+              level: $t(levelLabelKey(inheritedPolicy?.accessLevel ?? 'read_modify')),
+            })
+          }}
         </span>
       </div>
       <Switch
@@ -110,6 +114,21 @@
             @update:checked="v => updateCustom({ mcpRunCommand: v })"
           />
         </div>
+        <div
+          v-for="tool in mcpToolGrants"
+          :key="tool.id"
+          class="flex items-center justify-between gap-2"
+        >
+          <span class="text-sm">{{ $t(tool.label) }}</span>
+          <Switch
+            :checked="effectivePolicy.mcpTools?.[tool.id] ?? false"
+            :disabled="disabled"
+            :aria-label="$t(tool.label)"
+            @update:checked="
+              v => updateCustom({ mcpTools: { ...effectivePolicy?.mcpTools, [tool.id]: v } })
+            "
+          />
+        </div>
       </div>
     </template>
 
@@ -121,6 +140,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { mcpToolGrants } from '@/common/mcp';
 import { RadioGroupIndicator, RadioGroupItem } from 'radix-vue';
 import { RadioGroup } from '@/components/ui/radio-group';
 import { Switch } from '@/components/ui/switch';
@@ -134,12 +154,12 @@ const props = withDefaults(
   defineProps<{
     modelValue: AiPermissionPolicy | null;
     allowInherit?: boolean;
-    inheritedLevel?: AiAccessLevel;
+    inheritedPolicy?: AiPermissionPolicy;
     disabled?: boolean;
   }>(),
   {
     allowInherit: false,
-    inheritedLevel: 'read_modify',
+    inheritedPolicy: undefined,
     disabled: false,
   },
 );
@@ -193,7 +213,7 @@ const toggleInherit = (inherit: boolean) => {
   if (inherit) {
     emit('update:modelValue', null);
   } else {
-    emit('update:modelValue', permissionPolicyForLevel(props.inheritedLevel));
+    emit('update:modelValue', props.inheritedPolicy ?? permissionPolicyForLevel('read_modify'));
   }
 };
 
@@ -209,7 +229,12 @@ const selectLevel = (value: unknown) => {
   }
   if (value === 'custom') {
     const base = effectivePolicy.value ?? permissionPolicyForLevel('read_modify');
-    emit('update:modelValue', { ...base, accessLevel: 'custom' });
+    const inherited = !props.allowInherit && base.accessLevel !== 'custom';
+    emit('update:modelValue', {
+      ...base,
+      accessLevel: 'custom',
+      ...(inherited ? { mcpReadOutput: false, mcpRunCommand: false, mcpOpenSession: false } : {}),
+    });
     return;
   }
   emit('update:modelValue', permissionPolicyForLevel(value));

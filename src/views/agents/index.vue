@@ -124,8 +124,11 @@
             <dt>{{ $t('mcp.operation') }}</dt>
             <dd>{{ $t(mcpOperationKey(active.name)) }}</dd>
           </dl>
-          <pre v-if="active.command" class="review-command">{{ active.command }}</pre>
-          <p>{{ $t(active.command ? 'mcp.commandReview' : 'mcp.openReview') }}</p>
+          <FileWritePreview v-if="active.fileWrite" v-bind="active.fileWrite" />
+          <pre v-else-if="active.command" class="review-command">{{ active.command }}</pre>
+          <p v-if="!active.fileWrite">
+            {{ $t(active.command ? 'mcp.commandReview' : 'mcp.openReview') }}
+          </p>
           <div class="review-actions">
             <Button
               type="button"
@@ -212,6 +215,7 @@
 </template>
 
 <script setup lang="ts">
+import FileWritePreview from '@/components/assistant/FileWritePreview.vue';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { Badge } from '@/components/ui/badge';
@@ -228,6 +232,7 @@ import {
 } from '@/common/assistant';
 import {
   applyMcpState,
+  mcpToolGrants,
   mcpOperationKey,
   mcpState,
   refreshMcp,
@@ -276,16 +281,23 @@ const grants = [
   { id: 'openSession', label: 'mcp.openSession' },
   { id: 'readOutput', label: 'mcp.readOutput' },
   { id: 'runCommand', label: 'mcp.runCommand' },
+  ...mcpToolGrants,
 ] as const;
 const hosts = computed(() =>
   hostStore.connections.filter((host): host is Connection & { id: string } => Boolean(host.id)),
 );
 const shareable = computed(() =>
-  sessionStore.sshSessions.filter(
-    tab =>
+  sessionStore.sshSessions.filter(tab => {
+    const grant = mcpState.value.access.hosts[tab.connection.id ?? ''];
+    return (
       tab.status === 'connected' &&
-      mcpState.value.access.hosts[tab.connection.id ?? '']?.readOutput,
-  ),
+      (grant?.readOutput ||
+        grant?.sftpList ||
+        grant?.sftpRead ||
+        grant?.sftpWrite ||
+        grant?.hostResources)
+    );
+  }),
 );
 
 const busy = ref(false);
@@ -314,14 +326,14 @@ const riskBadgeVariant = (risk: string) => {
   const lower = risk.toLowerCase();
   if (lower === 'destructive') return 'destructive';
   if (lower === 'elevated') return 'warning';
-  return 'success';
+  return lower === 'safe' ? 'success' : 'outline';
 };
 
 const riskLabelKey = (risk: string) => {
   const lower = risk.toLowerCase();
   if (lower === 'destructive') return 'assistant.riskDestructiveShort';
   if (lower === 'elevated') return 'assistant.riskElevatedShort';
-  return 'assistant.riskSafeShort';
+  return lower === 'safe' ? 'assistant.riskSafeShort' : 'assistant.riskUnknown';
 };
 
 const hostPolicyLabelKey = (host: Connection) => {
@@ -350,6 +362,7 @@ const decisionLabel = (decision: string) => {
   if (decision === 'auto_approved') return t('agents.decisionAutoApproved');
   if (decision === 'allow_once' || decision === 'allow_always')
     return t('mcp.reviewDecision.approved');
+  if (decision === 'cancel') return t('mcp.reviewDecision.canceled');
   if (decision === 'insert_instead') return t('assistant.insertInstead');
   if (decision === 'deny' || decision === 'deny_always') return t('mcp.reviewDecision.denied');
   return '';
@@ -367,10 +380,21 @@ const displayRows = computed<UnifiedAuditDisplayRow[]>(() => {
       entry.commandOrSummary && entry.commandOrSummary !== entry.toolName
         ? entry.commandOrSummary
         : '',
-    riskLevel: entry.riskLevel || 'safe',
+    riskLevel: entry.riskLevel || 'unknown',
     decisionLabel: decisionLabel(entry.decision),
     outcomeLabel:
-      entry.decision === 'denied' || entry.decision === 'failed' || entry.error
+      [
+        'denied',
+        'deny',
+        'deny_always',
+        'failed',
+        'cancel',
+        'canceled',
+        'insert_instead',
+        'timed_out',
+      ].includes(entry.decision) ||
+      entry.error ||
+      (entry.exitStatus != null && entry.exitStatus !== 0)
         ? t('mcp.notCompleted')
         : t('mcp.completed'),
     durationMs: entry.durationMs,
@@ -479,16 +503,19 @@ const perform = async (failure: string, action: () => Promise<void>) => {
 const save = (access: McpAccess) =>
   perform('mcp.saveFailed', async () => {
     applyMcpState(await invoke<McpStatus>('save_mcp_access', { access }));
+    await hostStore.fetchConnections();
   });
 
 const updateEnabled = (event: Event) => save({ ...mcpState.value.access, enabled: checked(event) });
-const updateGrant = (id: string, field: keyof Grant, event: Event) => {
+const updateGrant = async (id: string, field: keyof Grant, event: Event) => {
   const access = mcpState.value.access;
+  const input = event.currentTarget as HTMLInputElement;
   const previous = access.hosts[id] ?? { openSession: false, readOutput: false, runCommand: false };
-  return save({
+  await save({
     ...access,
     hosts: { ...access.hosts, [id]: { ...previous, [field]: checked(event) } },
   });
+  input.checked = !!mcpState.value.access.hosts[id]?.[field];
 };
 const share = (tab: SshSession, event: Event) => {
   const shared = checked(event);

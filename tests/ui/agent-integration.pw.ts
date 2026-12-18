@@ -66,6 +66,18 @@ test('MCP access starts off and grants each capability separately', async ({ pag
   await page.getByRole('checkbox', { name: 'Read terminal output' }).check();
   await expect(page.getByRole('checkbox', { name: 'Open terminal' })).not.toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Request SSH commands' })).not.toBeChecked();
+  for (const name of [
+    'List remote files',
+    'Read remote file',
+    'Write remote file',
+    'Sample host resources',
+    'List port forwarding',
+  ]) {
+    await expect(page.getByRole('checkbox', { name, exact: true })).not.toBeChecked();
+  }
+  await page.getByRole('checkbox', { name: 'Read remote file', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Read terminal output' }).uncheck();
+  await expect(page.getByRole('checkbox', { name: 'Read remote file', exact: true })).toBeChecked();
   await enable.uncheck();
   await expect(page.getByText('Off', { exact: true })).toBeVisible();
 });
@@ -307,6 +319,12 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
   const inheritSwitch = hostDialog.getByRole('switch', { name: 'Use system default' });
   await expect(inheritSwitch).toBeChecked();
   await inheritSwitch.click();
+  await hostDialog.getByRole('radio', { name: /Custom/ }).click();
+  const readFile = hostDialog.getByRole('switch', { name: 'Read remote file' });
+  await expect(readFile).not.toBeChecked();
+  await readFile.click();
+  await expect(readFile).toBeChecked();
+  await expect(hostDialog.getByRole('switch', { name: 'Write remote file' })).not.toBeChecked();
   await hostDialog.getByRole('radio', { name: /Full access/ }).click();
   await hostDialog.getByLabel('Host AI prompt').fill('Production Ubuntu 24.04 with systemd.');
   await hostDialog.getByRole('button', { name: 'Save', exact: true }).click();
@@ -463,4 +481,212 @@ test('docked confirmation card gates elevated and destructive runs, supports Mar
   await expect(page.getByText('systemctl reload nginx')).toBeVisible();
   await page.getByRole('button', { name: 'Export CSV' }).click();
   expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('export_ai_audit_log');
+});
+
+test('live regenerate rewinds exactly once and retains attachments across reopen and edit', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  await panel.getByRole('button', { name: 'Attach terminal output' }).click();
+  await expect(panel.getByText('API_TOKEN=[redacted]', { exact: false })).toBeVisible();
+  await input.fill('Review these logs');
+  await input.press('Enter');
+  const regen = panel.getByRole('button', { name: 'Regenerate' });
+  await regen.click();
+  await expect(regen).toBeEnabled();
+  const calls = await page.evaluate(() =>
+    window.anytermFixture.arguments.filter(([cmd]) =>
+      ['run_agent_loop', 'rewind_assistant_session'].includes(cmd),
+    ),
+  );
+  expect(calls.map(([cmd]) => cmd)).toEqual([
+    'run_agent_loop',
+    'rewind_assistant_session',
+    'run_agent_loop',
+  ]);
+  expect(calls[1][1]).toMatchObject({ scopeId: 'host-1', messageId: expect.stringMatching(/^u-/) });
+  expect(calls[2][1]).toMatchObject({
+    request: { excerpt: 'API_TOKEN=[redacted]\nexample error' },
+  });
+  await panel.getByRole('button', { name: 'New chat' }).click();
+  await panel.getByRole('button', { name: 'Chat history' }).click();
+  await page.getByRole('option', { name: /Review these logs/ }).click();
+  await expect(
+    panel.locator('.assistant-turn').getByText('Review these logs', { exact: true }),
+  ).toHaveCount(1);
+  await expect(panel.getByText('Here is a suggestion.', { exact: true })).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.defer('rewind_assistant_session'));
+  await regen.click();
+  await expect(input).toBeDisabled();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('rewind_assistant_session', 'Unavailable'),
+  );
+  await expect(panel.getByText(/Could not rewind/)).toBeVisible();
+  await expect(
+    panel.locator('.assistant-turn').getByText('Review these logs', { exact: true }),
+  ).toBeVisible();
+  await panel.getByRole('button', { name: 'Edit & resend' }).click();
+  await expect(input).toHaveValue('Review these logs');
+  await expect(input).toBeFocused();
+  await expect(panel.getByText('API_TOKEN=[redacted]', { exact: false })).toBeVisible();
+  await expect(panel.locator('.assistant-turn')).toHaveCount(0);
+});
+
+test('direct command stays on the originating turn and blocks duplicate requests until settled', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({
+      markdown: '```bash\nsystemctl reload nginx\n```',
+    }),
+  );
+  for (const text of ['First', 'Second']) {
+    await input.fill(text);
+    await input.press('Enter');
+    await expect(panel.getByRole('button', { name: 'Regenerate' })).toBeEnabled();
+  }
+  const rows = panel.locator('.assistant-turn');
+  const run = rows.first().getByRole('button', { name: 'Run', exact: true });
+  await page.evaluate(() => window.anytermFixture.defer('run_assistant_command_direct'));
+  await run.hover();
+  await page.mouse.down();
+  await expect(run).toHaveJSProperty('disabled', false);
+  expect(await run.evaluate(el => el.matches(':active'))).toBe(true);
+  await page.mouse.up();
+  await expect(run).toBeDisabled();
+  await expect(input).toBeDisabled();
+  await expect(panel.getByRole('button', { name: 'New chat' })).toBeDisabled();
+  await run.evaluate(el => el.click());
+  expect(
+    await page.evaluate(
+      () =>
+        window.anytermFixture.calls.filter(cmd => cmd === 'run_assistant_command_direct').length,
+    ),
+  ).toBe(1);
+  await page.evaluate(() => window.anytermFixture.settle('run_assistant_command_direct'));
+  await expect(rows.first().getByText('exit 0')).toBeVisible();
+  await expect(rows.last().getByText('exit 0')).toHaveCount(0);
+  await expect(run).toBeEnabled();
+  await page.evaluate(() => window.anytermFixture.defer('run_assistant_command_direct'));
+  await run.focus();
+  await run.press('Enter');
+  await expect(run).toBeDisabled();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('run_assistant_command_direct', 'Unavailable'),
+  );
+  await expect(run).toBeEnabled();
+  const codeRun = rows.first().getByRole('button', { name: 'Run command from code block' });
+  await codeRun.click();
+  const review = panel.getByRole('region', { name: 'Approval required' });
+  await expect(review.getByText('systemctl reload nginx')).toBeVisible();
+  await expect(run).toBeDisabled();
+  await expect(codeRun).toBeDisabled();
+  await page.evaluate(() => window.anytermFixture.defer('run_assistant_command_direct'));
+  await review.getByRole('button', { name: 'Allow once' }).click();
+  await expect(run).toBeDisabled();
+  await expect(input).toBeDisabled();
+  await page.evaluate(() => window.anytermFixture.settle('run_assistant_command_direct'));
+  await expect(rows.first().getByText('exit 0')).toHaveCount(2);
+  await expect(rows.last().getByText('exit 0')).toHaveCount(0);
+  await expect(codeRun).toBeEnabled();
+});
+
+test('standalone denials retain policy review and reopened tool-only replies hide internal JSON', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({ standaloneDenial: true }),
+  );
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  await input.fill('Save the file');
+  await input.press('Enter');
+  await expect(panel.getByText('File writes are disabled for this host.')).toBeVisible();
+  await expect(panel.getByText('/fixture')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Review permissions' })).toBeVisible();
+  await panel.getByRole('button', { name: 'New chat' }).click();
+  await panel.getByRole('button', { name: 'Chat history' }).click();
+  await page.getByRole('option', { name: /Save the file/ }).click();
+  await expect(panel.getByText('Risk unknown')).toBeVisible();
+  await expect(panel.getByText(/private tool argument|tool_calls/)).toHaveCount(0);
+});
+
+test('file approval previews distinguish create from empty replacement in Assistant and MCP', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 950, height: 690 });
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({
+      confirmTool: {
+        toolName: 'anyterm__sftp_write',
+        command: '',
+        riskLevel: 'elevated',
+        explanation: 'Create text',
+        arguments: { path: '/fixture', content: '<example>\nsecond line' },
+      },
+    }),
+  );
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  await input.fill('Write a test file');
+  await input.press('Enter');
+  const card = panel.getByRole('region', { name: 'Approval required' });
+  await expect(card.getByText('Create file')).toBeVisible();
+  await expect(card.locator('pre')).toHaveText('<example>\nsecond line');
+  await card.getByRole('button', { name: 'Deny', exact: true }).click();
+  await expect(card).toBeHidden();
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.evaluate(() =>
+    window.anytermFixture.requestCommand({ path: '/fixture', content: '', revision: 'version-1' }),
+  );
+  const review = page.getByRole('region', { name: 'Request review' });
+  await expect(review.getByText('Replace file')).toBeVisible();
+  await expect(review.getByText('Expected revision version-1')).toBeVisible();
+  await expect(review.getByText('The file will be empty.')).toBeVisible();
+  await review.getByRole('button', { name: 'Deny', exact: true }).click();
+  await expect(review.getByText('Replace file')).toBeHidden();
+});
+
+test('MCP grants work by keyboard in compact Simplified Chinese and recover after failure', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 640, height: 720 });
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Language' }).click();
+  await page.getByRole('option', { name: '简体中文' }).click();
+  await page.getByRole('link', { name: '智能体', exact: true }).click();
+  await page.getByRole('button', { name: '客户端权限' }).click();
+  await page.getByRole('checkbox', { name: '启用本地 MCP 客户端' }).check();
+  const write = page.getByRole('checkbox', { name: '写入远程文件' });
+  await expect(write).not.toBeChecked();
+  await page.evaluate(() => window.anytermFixture.defer('save_mcp_access'));
+  await write.focus();
+  await expect(write).toBeFocused();
+  await write.press('Space');
+  await expect(write).toBeDisabled();
+  await page.evaluate(() => window.anytermFixture.settle('save_mcp_access', 'unavailable'));
+  await expect(write).toBeEnabled();
+  await expect(write).not.toBeChecked();
+  await write.press('Space');
+  await expect(write).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: '读取远程文件' })).not.toBeChecked();
 });

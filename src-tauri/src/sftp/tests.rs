@@ -171,3 +171,152 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     sftp.remove_file(path.as_str()).await.unwrap();
     sftp.remove_dir(prefix.as_str()).await.unwrap();
 }
+
+#[test]
+fn assistant_writes_validate_the_exact_preview_payload() {
+    use serde_json::json;
+    for invalid in [
+        json!({"path":"/example"}),
+        json!({"path":" /example","content":""}),
+        json!({"path":"/example","content":"x","revision":""}),
+        json!({"path":"/example","content":"a".repeat(65537)}),
+        json!({"path":"/example","content":"a\0b"}),
+    ] {
+        assert!(FileWrite::parse(&invalid).is_err());
+    }
+    let args = json!({"path":"/example","content":"","revision":"expected"});
+    assert_eq!(
+        serde_json::to_value(FileWrite::parse(&args).unwrap()).unwrap(),
+        args
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a local SSH server with an OpenSSH SFTP subsystem"]
+async fn assistant_sftp_binds_the_transport_revision_and_approval() {
+    use crate::{hosts, AuthArgs, SshSession};
+    let port = std::env::var("ANYTERM_SFTP_TEST_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let root = std::env::var("ANYTERM_SFTP_TEST_DIRECTORY").unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let route = Route {
+        proxy: None,
+        hops: vec![endpoint("127.0.0.1", port, "fixture".into(), "password")],
+    };
+    let chain = Arc::new(
+        SshChain::connect(
+            &route,
+            Arc::new(KnownHosts::new(local.path().join("known_hosts"))),
+            &FixtureAuth,
+            None,
+        )
+        .await
+        .unwrap(),
+    );
+    let auth = AuthArgs {
+        host: "127.0.0.1".into(),
+        port,
+        username: "fixture".into(),
+    };
+    let identity = hosts::test_identity(port, &auth);
+    let changed = hosts::test_identity(port.wrapping_add(1), &auth);
+    let sessions = SshSessions::default();
+    let shell = chain.session().channel_open_session().await.unwrap();
+    let (_read, write) = shell.split();
+    sessions.0.lock().await.insert(
+        "tab".into(),
+        SshSession {
+            connection_id: "host".into(),
+            host_identity: hosts::test_identity(port, &auth),
+            proxy_enabled: false,
+            output: Default::default(),
+            recorder: Default::default(),
+            handle: chain.session(),
+            write: Arc::new(write),
+            files: Some(Arc::new(Transport(chain))),
+            transferring: Default::default(),
+        },
+    );
+    let path = format!("{root}/{}.txt", uuid::Uuid::new_v4());
+    assert!(sessions.output("host", &changed, "tab").await.is_err());
+    assert!(list_for_session(&sessions, "host", &changed, "tab", None)
+        .await
+        .is_err());
+    let write = FileWrite {
+        path: path.clone(),
+        content: "original".into(),
+        revision: None,
+    };
+    assert!(
+        write_text_for_session(&sessions, "host", &identity, "tab", write.clone(), &|| {
+            false
+        })
+        .await
+        .is_err()
+    );
+    let doc = write_text_for_session(&sessions, "host", &identity, "tab", write.clone(), &|| true)
+        .await
+        .unwrap();
+    assert_eq!(doc.text, "original");
+    assert!(
+        read_text_for_session(&sessions, "host", &changed, "tab", &path)
+            .await
+            .is_err()
+    );
+    assert!(
+        write_text_for_session(&sessions, "host", &identity, "tab", write.clone(), &|| true)
+            .await
+            .is_err()
+    );
+    let replace = FileWrite {
+        content: String::new(),
+        revision: Some(doc.revision),
+        ..write
+    };
+    let checks = AtomicU64::new(0);
+    assert!(write_text_for_session(
+        &sessions,
+        "host",
+        &identity,
+        "tab",
+        replace.clone(),
+        &|| checks.fetch_add(1, Ordering::SeqCst) == 0
+    )
+    .await
+    .is_err());
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        read_text_for_session(&sessions, "host", &identity, "tab", &path)
+            .await
+            .unwrap()
+            .text,
+        "original"
+    );
+    let empty = write_text_for_session(
+        &sessions,
+        "host",
+        &identity,
+        "tab",
+        replace.clone(),
+        &|| true,
+    )
+    .await
+    .unwrap();
+    assert!(empty.text.is_empty());
+    assert!(
+        write_text_for_session(&sessions, "host", &identity, "tab", replace, &|| true)
+            .await
+            .is_err()
+    );
+    let host = live_host_verified(&sessions, "host", &identity, "tab")
+        .await
+        .unwrap();
+    connect(&host)
+        .await
+        .unwrap()
+        .remove_file(path.as_str())
+        .await
+        .unwrap();
+}

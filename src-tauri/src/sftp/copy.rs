@@ -338,6 +338,16 @@ pub(super) async fn save_document(
     text: String,
     expected_revision: String,
 ) -> Result<Document, String> {
+    save_document_checked(host, path, text, expected_revision, &|| true).await
+}
+
+pub(super) async fn save_document_checked(
+    host: &Host,
+    path: &str,
+    text: String,
+    expected_revision: String,
+    allowed: &(impl Fn() -> bool + Sync),
+) -> Result<Document, String> {
     if text.len() as u64 > EDIT_LIMIT {
         return Err("SFTP_EDITOR_TOO_LARGE".into());
     }
@@ -352,6 +362,9 @@ pub(super) async fn save_document(
     let permissions = attrs.permissions.ok_or("SFTP_INVALID_PERMISSIONS")? & 0o7777;
     let writer = RemoteWriter::connect(host).await?;
     let stage = remote_stage(path, Uuid::new_v4())?;
+    if !allowed() {
+        return Err("SFTP_ACCESS_REVOKED".into());
+    }
     let handle = writer.stage(&stage, false).await?;
     let written = async {
         for (i, chunk) in text.as_bytes().chunks(BLOCK).enumerate() {
@@ -387,6 +400,9 @@ pub(super) async fn save_document(
         closed?;
         if document(&sftp, path).await?.0.revision != expected_revision {
             return Err(SOURCE_CHANGED.into());
+        }
+        if !allowed() {
+            return Err("SFTP_ACCESS_REVOKED".into());
         }
         writer.commit(&stage, path).await?;
         Ok(Document {

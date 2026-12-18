@@ -140,12 +140,13 @@ async fn regular(sftp: &SftpSession, path: &str) -> Result<FileAttributes, Strin
 async fn live_host_verified(
     sessions: &SshSessions,
     connection_id: &str,
+    identity: &crate::hosts::HostIdentity,
     session_id: &str,
 ) -> Result<Host, String> {
     let sessions = sessions.0.lock().await;
     let session = sessions
         .get(session_id)
-        .filter(|s| s.connection_id == connection_id)
+        .filter(|s| s.connection_id == connection_id && &s.host_identity == identity)
         .ok_or("SFTP_SESSION_CLOSED")?;
     Ok(Host {
         id: session.connection_id.clone(),
@@ -157,10 +158,11 @@ async fn live_host_verified(
 pub(crate) async fn list_for_session(
     sessions: &SshSessions,
     connection_id: &str,
+    identity: &crate::hosts::HostIdentity,
     session_id: &str,
     path: Option<String>,
 ) -> Result<Directory, String> {
-    let host = live_host_verified(sessions, connection_id, session_id).await?;
+    let host = live_host_verified(sessions, connection_id, identity, session_id).await?;
     let sftp = connect(&host).await?;
     let path = match path {
         Some(path) if !path.trim().is_empty() => checked_path(path.trim())?.to_owned(),
@@ -200,52 +202,72 @@ pub(crate) async fn list_for_session(
 pub(crate) async fn read_text_for_session(
     sessions: &SshSessions,
     connection_id: &str,
+    identity: &crate::hosts::HostIdentity,
     session_id: &str,
     path: &str,
 ) -> Result<Document, String> {
-    let host = live_host_verified(sessions, connection_id, session_id).await?;
+    let host = live_host_verified(sessions, connection_id, identity, session_id).await?;
     copy::read_document(&host, checked_path(path.trim())?).await
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct FileWrite {
+    pub path: String,
+    content: String,
+    revision: Option<String>,
+}
+
+impl FileWrite {
+    pub(crate) fn parse(args: &serde_json::Value) -> Result<Self, String> {
+        let write: Self = serde_json::from_value(args.clone()).map_err(|_| "SFTP_INVALID_WRITE")?;
+        checked_path(&write.path)?;
+        if write.path.trim() != write.path
+            || write.path.chars().any(char::is_control)
+            || write.content.contains('\0')
+            || write.revision.as_deref() == Some("")
+        {
+            return Err("SFTP_INVALID_WRITE".into());
+        }
+        // Keep the complete proposed replacement visible in the approval card.
+        if write.content.len() > 64 * 1024 {
+            return Err("SFTP_EDITOR_TOO_LARGE".into());
+        }
+        Ok(write)
+    }
 }
 
 pub(crate) async fn write_text_for_session(
     sessions: &SshSessions,
     connection_id: &str,
+    identity: &crate::hosts::HostIdentity,
     session_id: &str,
-    path: &str,
-    text: String,
-    expected_revision: Option<String>,
+    write: FileWrite,
+    allowed: &(impl Fn() -> bool + Sync),
 ) -> Result<Document, String> {
-    let host = live_host_verified(sessions, connection_id, session_id).await?;
-    let path = checked_path(path.trim())?;
-    if let Some(revision) = expected_revision.filter(|r| !r.is_empty()) {
-        return copy::save_document(&host, path, text, revision).await;
+    use russh_sftp::protocol::OpenFlags;
+    use tokio::io::AsyncWriteExt;
+    let host = live_host_verified(sessions, connection_id, identity, session_id).await?;
+    if let Some(revision) = write.revision {
+        return copy::save_document_checked(&host, &write.path, write.content, revision, allowed)
+            .await;
     }
-    // If file already exists, read its current revision and perform an atomic save;
-    // otherwise reject symlinks and create a new regular file via SFTP.
+    // No revision means create only. Never turn a reviewed creation into an overwrite.
     let sftp = connect(&host).await?;
-    match sftp.symlink_metadata(path).await {
-        Ok(attrs) => {
-            if !attrs.is_regular() {
-                return Err("SFTP_REGULAR_FILE_REQUIRED".into());
-            }
-            let current = copy::read_document(&host, path).await?;
-            copy::save_document(&host, path, text, current.revision).await
-        }
-        Err(err) if missing(&err) => {
-            if text.len() > 1024 * 1024 {
-                return Err("SFTP_EDITOR_TOO_LARGE".into());
-            }
-            if text.contains('\0') {
-                return Err("SFTP_EDITOR_UTF8".into());
-            }
-            use tokio::io::AsyncWriteExt;
-            let mut file = sftp.create(path).await.map_err(detail)?;
-            file.write_all(text.as_bytes()).await.map_err(detail)?;
-            file.shutdown().await.map_err(detail)?;
-            copy::read_document(&host, path).await
-        }
-        Err(err) => Err(detail(err)),
+    if !allowed() {
+        return Err("SFTP_ACCESS_REVOKED".into());
     }
+    let mut file = sftp
+        .open_with_flags(
+            write.path.as_str(),
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+        )
+        .await
+        .map_err(detail)?;
+    file.write_all(write.content.as_bytes())
+        .await
+        .map_err(detail)?;
+    file.shutdown().await.map_err(detail)?;
+    copy::read_document(&host, &write.path).await
 }
 
 #[tauri::command]

@@ -23,6 +23,7 @@ use data_studio_agent::traits::{
     AuditLogEntry, AuditLogFilter, CancelMap, ConfirmMap, ConfirmationRule, EventEmitter,
     HydratedMessage, SessionStore, SessionSummary,
 };
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -66,8 +67,9 @@ pub(crate) struct Runtime {
     runs: Mutex<HashMap<String, RunPhase>>,
     /// Maps active terminal session IDs to active thread IDs so disconnecting a tab cancels its run.
     terminal_threads: Mutex<HashMap<String, String>>,
-    /// Tracks tool calls where the operator chose "Insert instead" so the executor records the exact outcome.
-    insert_instead: Mutex<HashMap<String, bool>>,
+    // The runner emits final results after retries, sometimes without a preceding
+    // tool-call event. Keep trusted metadata until that final outcome arrives.
+    calls: Mutex<HashMap<String, AuditLogEntry>>,
 }
 
 enum RunPhase {
@@ -131,13 +133,14 @@ impl Runtime {
         match self.runs.lock().unwrap().entry(thread_id.to_owned()) {
             Entry::Occupied(_) => Err("ASSISTANT_BUSY".into()),
             Entry::Vacant(entry) => {
-                entry.insert(RunPhase::Preparing);
                 if let Some(tab_id) = terminal_session_id {
-                    self.terminal_threads
-                        .lock()
-                        .unwrap()
-                        .insert(tab_id.to_owned(), thread_id.to_owned());
+                    let mut tabs = self.terminal_threads.lock().unwrap();
+                    if tabs.contains_key(tab_id) {
+                        return Err("ASSISTANT_BUSY".into());
+                    }
+                    tabs.insert(tab_id.to_owned(), thread_id.to_owned());
                 }
+                entry.insert(RunPhase::Preparing);
                 Ok(RunGuard {
                     runtime: self,
                     thread_id: thread_id.to_owned(),
@@ -326,14 +329,14 @@ pub(crate) fn register(registry: &mut CapabilityRegistry) {
     });
     registry.register(Capability {
         name: SFTP_WRITE,
-        description: "Write or update a UTF-8 text file on the connected SSH host over SFTP. Requires confirmation in Ask mode.",
+        description: "Create or replace a UTF-8 file (64 KiB maximum) on the connected SSH host over SFTP. Requires confirmation in Ask mode.",
         handler: host_handler.clone(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "Absolute remote file path" },
                 "content": { "type": "string", "description": "UTF-8 file contents to write" },
-                "revision": { "type": "string", "description": "Optional optimistic concurrency revision from sftp_read" },
+                "revision": { "type": "string", "description": "Required for replacement: exact revision from sftp_read. Omit only for exclusive creation." },
                 "explanation": { "type": "string", "description": "Summary of the edit" }
             },
             "required": ["path", "content"],
@@ -429,10 +432,13 @@ fn assistant_tool_names(is_local: bool) -> &'static [&'static str] {
     }
 }
 
-fn build_tools_schema(is_local: bool) -> Result<Value, String> {
+fn build_tools_schema(is_local: bool, context_lines: usize) -> Result<Value, String> {
     let reg = registry::registry();
     let mut tools = Vec::new();
     for name in assistant_tool_names(is_local) {
+        if *name == READ_OUTPUT && context_lines == 0 {
+            continue;
+        }
         let cap = reg.get(name).ok_or("ASSISTANT_TOOL_UNAVAILABLE")?;
         tools.push(json!({
             "type": "function",
@@ -479,6 +485,8 @@ pub(crate) enum AssistantEvent {
     },
     #[serde(rename_all = "camelCase")]
     ToolResult {
+        arguments: Value,
+        risk_level: String,
         tool_call_id: String,
         tool_name: String,
         summary: String,
@@ -583,13 +591,58 @@ fn parse_policy_source(summary: &str) -> (Option<String>, String) {
     (None, summary.to_owned())
 }
 
-struct OutputEvents {
+struct OutputEvents<'a> {
     channel: Channel<AssistantEvent>,
-    confirm: ConfirmMap,
-    target_label: String,
+    runtime: &'a Runtime,
+    executor: &'a TerminalAgentExecutor<'a>,
+    audit_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
-impl EventEmitter for OutputEvents {
+impl OutputEvents<'_> {
+    fn audit(&self, entry: AuditLogEntry) {
+        let db = self.executor.db.clone();
+        let task = tokio::spawn(async move {
+            ai_permissions::record_audit(&db, entry).await;
+        });
+        self.audit_tasks.lock().unwrap().push(task);
+    }
+
+    async fn finish(&self, error: Option<&str>) {
+        let mut unfinished = Vec::new();
+        self.runtime.calls.lock().unwrap().retain(|_, entry| {
+            if entry.session_id.as_deref() != Some(self.executor.thread_id.as_str()) {
+                return true;
+            }
+            unfinished.push(entry.clone());
+            false
+        });
+        for mut entry in unfinished {
+            entry.decision = if error == Some("cancelled") {
+                "cancel"
+            } else {
+                "failed"
+            }
+            .into();
+            entry.error = Some(
+                if error.is_some_and(|e| e.contains("timeout")) {
+                    "Tool confirmation timed out."
+                } else {
+                    "Tool execution interrupted."
+                }
+                .into(),
+            );
+            self.audit(entry);
+        }
+        let tasks = std::mem::take(&mut *self.audit_tasks.lock().unwrap());
+        for task in tasks {
+            if let Err(error) = task.await {
+                log::error!("Could not finish AI audit: {error}");
+            }
+        }
+    }
+}
+
+impl EventEmitter for OutputEvents<'_> {
     fn emit(&self, event: &str, payload: Value) {
         match event {
             "agent-loop-delta" => {
@@ -623,6 +676,16 @@ impl EventEmitter for OutputEvents {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let allow_always_eligible = requires_confirmation && risk_level == "elevated";
+                let decision = if requires_confirmation {
+                    "pending"
+                } else {
+                    "auto_approved"
+                };
+                self.runtime.calls.lock().unwrap().insert(
+                    tool_call_id.clone(),
+                    self.executor
+                        .audit_entry(&tool_name, &arguments, &risk_level, decision),
+                );
                 let explanation = arguments
                     .get("explanation")
                     .and_then(Value::as_str)
@@ -634,11 +697,12 @@ impl EventEmitter for OutputEvents {
                     risk_level,
                     requires_confirmation,
                     allow_always_eligible,
-                    target_label: self.target_label.clone(),
+                    target_label: self.executor.target_label.clone(),
                     explanation,
                 });
                 if !requires_confirmation && !tool_call_id.is_empty() {
-                    let _ = loop_runner::confirm_tool_call(&tool_call_id, true, &self.confirm);
+                    let _ =
+                        loop_runner::confirm_tool_call(&tool_call_id, true, &self.runtime.confirm);
                 }
             }
             "agent-loop-tool-retry" => {
@@ -667,21 +731,72 @@ impl EventEmitter for OutputEvents {
                     .and_then(Value::as_i64);
                 let duration_ms = envelope["metadata"]["duration_ms"].as_u64().unwrap_or(0);
                 let truncated = envelope["metadata"]["truncated"].as_bool().unwrap_or(false);
+                let tool_call_id = payload["tool_call_id"].as_str().unwrap_or_default();
+                let name = payload["tool_name"].as_str().unwrap_or_default();
+                let arguments = &payload["arguments"];
+                let denied = payload["denied"].as_bool().unwrap_or(false);
+                let error = payload["error"].as_bool().unwrap_or(false);
+                let mut entry = self
+                    .runtime
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .remove(tool_call_id)
+                    .unwrap_or_else(|| {
+                        // Some parse and routing failures only include a call ID.
+                        let stored_name = if name.is_empty() {
+                            self.executor.db.0.lock().ok().and_then(|conn| conn.query_row(
+                                "SELECT tool_name FROM agent_tool_calls WHERE session_id = ?1 AND id = ?2",
+                                [&self.executor.thread_id, tool_call_id], |row| row.get::<_, String>(0)
+                            ).ok())
+                        } else {None};
+                        let name = stored_name.as_deref().unwrap_or(name);
+                        let risk = match name {
+                            RUN_COMMAND | SUGGEST => arguments["command"]
+                                .as_str()
+                                .map(terminal_context::classify_command_risk),
+                            _ => registry::try_registry()
+                                .and_then(|r| r.get(name))
+                                .map(|c| c.risk_level),
+                        };
+                        self.executor.audit_entry(
+                            name,
+                            arguments,
+                            risk.map(terminal_context::risk_level_str)
+                                .unwrap_or("unknown"),
+                            "failed",
+                        )
+                    });
+                if denied {
+                    entry.decision = "denied".into();
+                } else if error || exit_status.is_some_and(|code| code != 0) {
+                    entry.decision = "failed".into();
+                }
+                entry.error = (error || denied).then(|| terminal_context::redact(&summary));
+                entry.duration_ms = Some(duration_ms as i64);
+                entry.exit_status = exit_status;
+                let preview = if matches!(entry.tool_name.as_str(), RUN_COMMAND | SUGGEST) {
+                    json!({"command": entry.command_or_summary})
+                } else if let Some(path) = arguments["path"].as_str() {
+                    json!({"path": terminal_context::redact(path)})
+                } else {
+                    json!({})
+                };
                 let _ = self.channel.send(AssistantEvent::ToolResult {
-                    tool_call_id: payload["tool_call_id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    tool_name: payload["tool_name"].as_str().unwrap_or_default().to_owned(),
+                    arguments: preview,
+                    tool_call_id: tool_call_id.into(),
+                    tool_name: entry.tool_name.clone(),
+                    risk_level: entry.risk_level.clone(),
                     summary,
                     full_result,
                     exit_status,
                     duration_ms,
                     truncated,
-                    error: payload["error"].as_bool().unwrap_or(false),
-                    denied: payload["denied"].as_bool().unwrap_or(false),
+                    error,
+                    denied,
                     policy_source,
                 });
+                self.audit(entry);
             }
             "agent-context-usage" => {
                 if let Ok(usage) = serde_json::from_value(payload) {
@@ -781,19 +896,90 @@ struct TerminalAgentExecutor<'a> {
     db: AgentDb,
 }
 
-impl TerminalAgentExecutor<'_> {
-    fn session_rule(&self, tool_name: &str) -> Option<String> {
-        let conn = self.db.0.lock().ok()?;
-        conn.query_row(
+fn context_limit(configured: usize, args: &Value) -> Result<usize, String> {
+    if configured == 0 {
+        return Err("POLICY_DENIED[host_policy]: Terminal output context is disabled.".into());
+    }
+    Ok(args
+        .get("max_lines")
+        .and_then(Value::as_u64)
+        .unwrap_or(configured as u64)
+        .clamp(1, configured.min(500) as u64) as usize)
+}
+
+fn session_rule(db: &AgentDb, thread_id: &str, tool_name: &str) -> Result<Option<String>, String> {
+    db.0.lock()
+        .map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE")?
+        .query_row(
             "SELECT action FROM confirmation_rules WHERE session_id = ?1 AND tool_name = ?2",
-            rusqlite::params![&self.thread_id, tool_name],
-            |row| row.get::<_, String>(0),
+            [thread_id, tool_name],
+            |row| row.get(0),
         )
-        .ok()
+        .optional()
+        .map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE".into())
+}
+
+fn scoped_result(
+    db: &AgentDb,
+    connection_id: &str,
+    thread_id: &str,
+    tool_call_id: &str,
+) -> Result<String, ToolExecutionError> {
+    db.0.lock()
+        .map_err(|_| ToolExecutionError::Failed("ASSISTANT_HISTORY_UNAVAILABLE".into()))?
+        .query_row(
+            "SELECT r.full_result FROM tool_result_store r
+         JOIN agent_tool_calls t ON t.id = r.tool_call_id
+         JOIN agent_sessions s ON s.id = t.session_id
+         WHERE s.scope_id = ?1 AND s.id = ?2 AND t.id = ?3
+         ORDER BY r.rowid DESC LIMIT 1",
+            [connection_id, thread_id, tool_call_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| {
+            ToolExecutionError::Denied("Tool result unavailable in this conversation.".into())
+        })
+}
+
+impl TerminalAgentExecutor<'_> {
+    fn expected_identity(&self) -> Result<&hosts::HostIdentity, ToolExecutionError> {
+        self.host_identity.as_ref().ok_or_else(|| {
+            ToolExecutionError::Denied("Host identity could not be verified.".into())
+        })
+    }
+
+    fn verify_access(&self) -> Result<(), ToolExecutionError> {
+        if let Some(app) = &self.app {
+            let current = ai_permissions::effective_policy_for_target(app, &self.connection_id)
+                .map_err(ToolExecutionError::Denied)?
+                .2;
+            if current != self.permissions || !crate::account::check_current(app) {
+                return Err(ToolExecutionError::Denied(
+                    "POLICY_DENIED[host_policy]: Access changed during this turn.".into(),
+                ));
+            }
+            if self.connection_id != LOCAL_CONNECTION_ID
+                && hosts::review_identity(app, &self.connection_id)
+                    .as_ref()
+                    .ok()
+                    != Some(self.expected_identity()?)
+            {
+                return Err(ToolExecutionError::Denied(
+                    "Host configuration changed during this turn.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn evaluate_tool(&self, name: &str, args: &Value) -> Result<(RiskLevel, bool), String> {
-        let session_rule = self.session_rule(name);
+        let session_rule = session_rule(&self.db, &self.thread_id, name)?;
+        if name == SFTP_WRITE {
+            sftp::FileWrite::parse(args)?;
+        }
+        if name == READ_OUTPUT {
+            context_limit(self.context_lines, args)?;
+        }
         let (risk, outcome) = match name {
             SUGGEST => {
                 let command = args["command"].as_str().unwrap_or_default();
@@ -851,7 +1037,7 @@ impl TerminalAgentExecutor<'_> {
         }
     }
 
-    fn summary_for_audit(&self, name: &str, args: &Value) -> String {
+    fn audit_entry(&self, name: &str, args: &Value, risk: &str, decision: &str) -> AuditLogEntry {
         let raw = match name {
             RUN_COMMAND | SUGGEST => args["command"].as_str().unwrap_or(name).to_owned(),
             SFTP_LIST | SFTP_READ | SFTP_WRITE => args["path"]
@@ -864,11 +1050,22 @@ impl TerminalAgentExecutor<'_> {
                 .unwrap_or_else(|| name.to_owned()),
             _ => name.to_owned(),
         };
-        if self.redact_secrets {
-            terminal_context::redact(&raw)
-        } else {
-            raw
-        }
+        let caller = ai_permissions::CallerContext {
+            actor_kind: "assistant".into(),
+            actor_name: "Terminal Assistant".into(),
+            session_id: Some(self.thread_id.clone()),
+            target_id: Some(self.connection_id.clone()),
+            target_label: Some(self.target_label.clone()),
+        };
+        caller.audit_entry(
+            name,
+            terminal_context::redact(&raw),
+            risk,
+            decision,
+            None,
+            None,
+            None,
+        )
     }
 }
 
@@ -889,7 +1086,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
         }
         let (risk, needs_confirm) = self.evaluate_tool(name, args)?;
         Ok(ToolCallPreparation {
-            connection_config: Value::Null,
+            connection_config: json!({"requiresApproval": needs_confirm}),
             risk_level: Some(risk),
             confirmation_required: Some(needs_confirm),
         })
@@ -935,17 +1132,20 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
         &self,
         name: &str,
         args: &Value,
-        _: &Value,
+        config: &Value,
         cancel: &watch::Receiver<bool>,
     ) -> Result<ToolEnvelope, ToolExecutionError> {
         let started = Instant::now();
-        let (risk, _) = self
+        self.verify_access()?;
+        let (_, requires_approval) = self
             .evaluate_tool(name, args)
             .map_err(ToolExecutionError::Denied)?;
-        let audit_summary = self.summary_for_audit(name, args);
+        if requires_approval && config["requiresApproval"] != true {
+            return Err(ToolExecutionError::ConfirmationRequired);
+        }
         let is_local = self.connection_id == LOCAL_CONNECTION_ID;
 
-        let exec_res: Result<(String, String, Option<i64>), String> = match name {
+        let exec_res: Result<(String, String), String> = match name {
             SUGGEST => {
                 let full = registry::invoke_capability_inner(name, args.clone(), None).await?;
                 let suggestion: Suggestion =
@@ -953,7 +1153,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 self.channel
                     .send(AssistantEvent::Suggestion { suggestion })
                     .map_err(|e| e.to_string())?;
-                Ok(("Shown to the operator for review.".into(), full, None))
+                Ok(("Shown to the operator for review.".into(), full))
             }
             READ_OUTPUT => {
                 let Some(ref app) = self.app else {
@@ -961,27 +1161,37 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                         "Host runtime unavailable.".into(),
                     ));
                 };
-                let max_lines = args
-                    .get("max_lines")
-                    .and_then(Value::as_u64)
-                    .map(|n| (n as usize).clamp(1, 500))
-                    .unwrap_or(self.context_lines.clamp(20, 500));
+                let configured = agent_provider::load_config(app)
+                    .await
+                    .map_err(ToolExecutionError::Denied)?;
+                let max_lines = context_limit(
+                    self.context_lines.min(configured.context_lines as usize),
+                    args,
+                )
+                .map_err(ToolExecutionError::Denied)?;
                 let output = if is_local {
                     app.state::<local_terminal::Sessions>()
                         .output(&self.terminal_session_id)?
                 } else {
                     app.state::<SshSessions>()
-                        .output(&self.connection_id, &self.terminal_session_id)
+                        .output(
+                            &self.connection_id,
+                            self.expected_identity()?,
+                            &self.terminal_session_id,
+                        )
                         .await?
                 };
-                let text = output.excerpt_with_options(Some(max_lines), self.redact_secrets);
+                let text = output.excerpt_with_options(
+                    Some(max_lines),
+                    self.redact_secrets || configured.redact_secrets,
+                );
                 let full = json!({ "output": text, "lines": max_lines }).to_string();
                 let summary = if text.is_empty() {
                     "Terminal output buffer is empty.".to_owned()
                 } else {
                     format!("Read {} bytes of terminal output:\n{}", text.len(), text)
                 };
-                Ok((summary, full, None))
+                Ok((summary, full))
             }
             READ_TOOL_OUTPUT => {
                 let tool_call_id = args["tool_call_id"]
@@ -994,8 +1204,8 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     .and_then(Value::as_u64)
                     .unwrap_or(8192)
                     .clamp(256, 24576) as usize;
-                let store = SqliteSessionStore::new(self.db.clone());
-                let full = store.get_tool_full_result(tool_call_id).await?;
+                let full =
+                    scoped_result(&self.db, &self.connection_id, &self.thread_id, tool_call_id)?;
                 let start = offset.min(full.len());
                 let end = (start + limit).min(full.len());
                 let safe_start = (0..=start)
@@ -1021,7 +1231,6 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                         full.len()
                     ),
                     payload.to_string(),
-                    None,
                 ))
             }
             RUN_COMMAND => {
@@ -1061,35 +1270,16 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     } else {
                         format!("Command completed ({status_label}):\n{output}")
                     };
-                    Ok((summary, full, code.map(i64::from)))
+                    Ok((summary, full))
                 } else {
-                    let Some(ref expected_identity) = self.host_identity else {
-                        return Err(ToolExecutionError::Denied(
-                            "Host identity could not be verified.".into(),
-                        ));
-                    };
-                    let current_identity = hosts::review_identity(app, &self.connection_id)
-                        .map_err(|_| {
-                            ToolExecutionError::Denied(
-                                "The saved host is no longer available.".into(),
-                            )
-                        })?;
-                    if &current_identity != expected_identity {
-                        return Err(ToolExecutionError::Denied(
-                            "Host configuration changed during this turn; execution aborted."
-                                .into(),
-                        ));
-                    }
+                    let expected_identity = self.expected_identity()?;
                     let sessions = app.state::<SshSessions>();
                     let conn_id = self.connection_id.as_str();
                     let is_target = |s: &crate::SshSession| {
                         s.connection_id == conn_id && &s.host_identity == expected_identity
                     };
-                    let is_allowed = || {
-                        self.policy.validate(command).is_ok()
-                            && hosts::review_identity(app, conn_id).ok().as_ref()
-                                == Some(expected_identity)
-                    };
+                    let is_allowed =
+                        || self.policy.validate(command).is_ok() && self.verify_access().is_ok();
                     let res = ai_permissions::exec_ssh_command(
                         &sessions,
                         &is_target,
@@ -1111,7 +1301,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     } else {
                         format!("Command completed ({status_label}):\n{output}")
                     };
-                    Ok((summary, res.to_string(), exit_status))
+                    Ok((summary, res.to_string()))
                 }
             }
             SFTP_LIST => {
@@ -1125,12 +1315,13 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 let dir = sftp::list_for_session(
                     &sessions,
                     &self.connection_id,
+                    self.expected_identity()?,
                     &self.terminal_session_id,
                     path,
                 )
                 .await?;
                 let full = serde_json::to_string(&dir).map_err(|e| e.to_string())?;
-                Ok((full.clone(), full, None))
+                Ok((full.clone(), full))
             }
             SFTP_READ => {
                 let Some(ref app) = self.app else {
@@ -1146,6 +1337,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 let doc = sftp::read_text_for_session(
                     &sessions,
                     &self.connection_id,
+                    self.expected_identity()?,
                     &self.terminal_session_id,
                     path,
                 )
@@ -1164,35 +1356,22 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 Ok((
                     format!("File {path} (revision {}):\n{text}", doc.revision),
                     full,
-                    None,
                 ))
             }
             SFTP_WRITE => {
-                let Some(ref app) = self.app else {
-                    return Err(ToolExecutionError::Failed(
-                        "Host runtime unavailable.".into(),
-                    ));
-                };
-                let path = args["path"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "path is required.".to_owned())?;
-                let content = args["content"]
-                    .as_str()
-                    .ok_or_else(|| "content is required.".to_owned())?
-                    .to_owned();
-                let revision = args
-                    .get("revision")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let app = self.app.as_ref().ok_or_else(|| {
+                    ToolExecutionError::Failed("Host runtime unavailable.".into())
+                })?;
+                let write = sftp::FileWrite::parse(args)?;
+                let path = write.path.clone();
                 let sessions = app.state::<SshSessions>();
                 let doc = sftp::write_text_for_session(
                     &sessions,
                     &self.connection_id,
+                    self.expected_identity()?,
                     &self.terminal_session_id,
-                    path,
-                    content,
-                    revision,
+                    write,
+                    &|| self.verify_access().is_ok() && !*cancel.borrow(),
                 )
                 .await?;
                 let full = json!({
@@ -1208,7 +1387,6 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                         doc.revision
                     ),
                     full,
-                    None,
                 ))
             }
             HOST_RESOURCES => {
@@ -1222,12 +1400,13 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 let sample = monitoring::sample_for_session(
                     &sessions,
                     &self.connection_id,
+                    self.expected_identity()?,
                     &self.terminal_session_id,
                     &mut cancel_rx,
                 )
                 .await?;
                 let full = serde_json::to_string(&sample).map_err(|e| e.to_string())?;
-                Ok((full.clone(), full, None))
+                Ok((full.clone(), full))
             }
             LIST_FORWARDING => {
                 let Some(ref app) = self.app else {
@@ -1240,70 +1419,36 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     port_forwarding::list_rules_for_host(app, &changes, &self.connection_id)
                         .await?;
                 let full = json!({ "rules": rules }).to_string();
-                Ok((full.clone(), full, None))
+                Ok((full.clone(), full))
             }
             _ => Err(format!("Unsupported tool '{name}'.")),
         };
 
         let duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        let caller = ai_permissions::CallerContext {
-            actor_kind: "assistant".into(),
-            actor_name: "Terminal Assistant".into(),
-            session_id: Some(self.thread_id.clone()),
-            approval_mode: self.approval_mode,
-            target_id: Some(self.connection_id.clone()),
-            target_label: Some(self.target_label.clone()),
-        };
-        match exec_res {
-            Ok((summary, full_result, exit_status)) => {
-                let decision = if risk == RiskLevel::Safe
-                    || (caller.approval_mode == ApprovalMode::Auto && risk == RiskLevel::Elevated)
-                {
-                    "auto_approved"
-                } else {
-                    "approved"
-                };
-                ai_permissions::record_audit(
-                    &self.db,
-                    caller.audit_entry(
-                        name,
-                        audit_summary,
-                        terminal_context::risk_level_str(risk),
-                        decision,
-                        exit_status,
-                        Some(duration_ms as i64),
-                        None,
-                    ),
-                )
-                .await;
-                Ok(ToolEnvelope {
-                    summary,
-                    full_result,
-                    metadata: ToolResultMetadata {
-                        tool_name: name.into(),
-                        duration_ms,
-                        truncated: false,
-                    },
-                })
-            }
-            Err(err) => {
-                ai_permissions::record_audit(
-                    &self.db,
-                    caller.audit_entry(
-                        name,
-                        audit_summary,
-                        terminal_context::risk_level_str(risk),
-                        "failed",
-                        None,
-                        Some(duration_ms as i64),
-                        Some(err.clone()),
-                    ),
-                )
-                .await;
-                Err(ToolExecutionError::Failed(err))
-            }
-        }
+        let (summary, full_result) = exec_res?;
+        self.verify_access()?;
+        Ok(ToolEnvelope {
+            summary,
+            full_result,
+            metadata: ToolResultMetadata {
+                tool_name: name.into(),
+                duration_ms,
+                truncated: false,
+            },
+        })
     }
+}
+
+async fn verify_thread_scope(
+    store: &SqliteSessionStore,
+    thread_id: &str,
+    connection_id: &str,
+) -> Result<(), String> {
+    let thread = store.get_session(thread_id).await?;
+    if thread.is_some_and(|t| t.scope_id.as_deref() != Some(connection_id)) {
+        return Err("ASSISTANT_HOST_ACCESS_DENIED".into());
+    }
+    Ok(())
 }
 
 async fn ensure_conversation(
@@ -1314,7 +1459,7 @@ async fn ensure_conversation(
     model_id: Option<String>,
 ) -> Result<(), String> {
     let store = SqliteSessionStore::new(db);
-    let _ = store
+    let saved = store
         .create_session(
             &thread_id,
             "New chat",
@@ -1324,11 +1469,24 @@ async fn ensure_conversation(
         )
         .await
         .map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE".to_owned())?;
+    if saved.scope_id != scope_id {
+        return Err("ASSISTANT_HOST_ACCESS_DENIED".into());
+    }
     Ok(())
 }
 
+// The shared runner owns message IDs. Read the last persisted user row while
+// the thread is reserved so a cancelled start cannot reuse the previous ID.
+fn latest_user_id(db: &AgentDb, thread: &str) -> Result<Option<String>, String> {
+    db.0.lock().map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE")?.query_row(
+        "SELECT id FROM agent_messages WHERE session_id = ?1 AND role = 'user' ORDER BY rowid DESC LIMIT 1",
+        [thread], |row| row.get(0),
+    ).optional().map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE".into())
+}
+
 async fn maybe_auto_title(db: AgentDb, thread_id: &str, user_message: &str) {
-    let first_line = user_message
+    let redacted = terminal_context::redact(user_message);
+    let first_line = redacted
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -1408,8 +1566,9 @@ async fn verify_terminal_output(
     if connection_id == LOCAL_CONNECTION_ID {
         app.state::<local_terminal::Sessions>().output(session_id)
     } else {
+        let identity = hosts::review_identity(app, connection_id)?;
         app.state::<SshSessions>()
-            .output(connection_id, session_id)
+            .output(connection_id, &identity, session_id)
             .await
     }
 }
@@ -1420,7 +1579,7 @@ pub(crate) async fn assistant_terminal_excerpt(
     connection_id: String,
     session_id: String,
 ) -> Result<String, String> {
-    let config = agent_provider::load_config(&app).await.unwrap_or_default();
+    let config = agent_provider::load_config(&app).await?;
     let max_lines = Some(config.context_lines as usize);
     Ok(verify_terminal_output(&app, &connection_id, &session_id)
         .await?
@@ -1449,7 +1608,7 @@ pub(crate) async fn run_agent_loop(
     runtime: State<'_, Runtime>,
     request: AssistantRequest,
     on_event: Channel<AssistantEvent>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let AssistantRequest {
         connection_id,
         session_id,
@@ -1477,9 +1636,9 @@ pub(crate) async fn run_agent_loop(
     crate::account::require(&app).await.map_err(str::to_owned)?;
 
     let is_local = connection_id == LOCAL_CONNECTION_ID;
-    let config = agent_provider::load_config(&app).await.unwrap_or_default();
+    let config = agent_provider::load_config(&app).await?;
     let (host_name, host_prompt, effective_permissions) =
-        ai_permissions::effective_policy_for_target(&app, &connection_id).await;
+        ai_permissions::effective_policy_for_target(&app, &connection_id)?;
     if !effective_permissions.assistant_enabled() {
         return Err("ASSISTANT_HOST_ACCESS_DENIED".into());
     }
@@ -1487,7 +1646,7 @@ pub(crate) async fn run_agent_loop(
     let (host_identity, target_label) = if is_local {
         (None, "Local terminal".to_owned())
     } else {
-        let identity = hosts::review_identity(&app, &connection_id).ok();
+        let identity = Some(hosts::review_identity(&app, &connection_id)?);
         let label = identity
             .as_ref()
             .map(|id| id.label())
@@ -1533,7 +1692,10 @@ pub(crate) async fn run_agent_loop(
     let _ = store
         .update_session_permissions_mode(&thread_id, mode.as_str())
         .await;
-    maybe_auto_title(db.clone(), &thread_id, message.trim()).await;
+    let previous = latest_user_id(db, &thread_id)?;
+    if previous.is_none() {
+        maybe_auto_title(db.clone(), &thread_id, message.trim()).await;
+    }
     verify_terminal_output(&app, &connection_id, &session_id).await?;
 
     let mut clean_message = if config.redact_secrets {
@@ -1568,7 +1730,8 @@ pub(crate) async fn run_agent_loop(
         config.redact_secrets,
         config.context_lines as usize,
     )
-    .await
+    .await?;
+    Ok(latest_user_id(db, &thread_id)?.filter(|id| Some(id) != previous.as_ref()))
 }
 
 fn attach_agent_loop_fields(
@@ -1582,7 +1745,7 @@ fn attach_agent_loop_fields(
     settings["wallClockBudgetMin"] = json!(config.wall_clock_budget_min);
     settings["tokenBudget"] = json!(config.token_budget);
     settings["systemPrompt"] = Value::String(system_prompt.to_owned());
-    settings["tools"] = build_tools_schema(is_local)?;
+    settings["tools"] = build_tools_schema(is_local, config.context_lines as usize)?;
     Ok(settings)
 }
 
@@ -1616,7 +1779,7 @@ async fn load_agent_context_settings(
     model_override: Option<String>,
     is_local: bool,
 ) -> Result<Value, String> {
-    let config = agent_provider::load_config(app).await.unwrap_or_default();
+    let config = agent_provider::load_config(app).await?;
     let runtime = agent_provider::load_runtime_metadata(app, provider_id, model_override)
         .await?
         .ok_or("ASSISTANT_PROVIDER_REQUIRED")?;
@@ -1643,7 +1806,7 @@ fn agent_settings(provider: &agent_provider::Provider, endpoint: &str) -> Result
         "maxIterations": 4,
         "wallClockBudgetMin": 2,
         "systemPrompt": BASE_SYSTEM_PROMPT,
-        "tools": build_tools_schema(false)?
+        "tools": build_tools_schema(false, 60)?
     }))
 }
 
@@ -1665,6 +1828,7 @@ pub(crate) async fn get_agent_context_usage(
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let settings = load_agent_context_settings(&app, provider_id, model, is_local).await?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    verify_thread_scope(&store, &target_thread, &connection_id).await?;
     let usage = loop_runner::get_agent_context_usage(&target_thread, &settings, &store).await?;
     serde_json::from_value(usage).map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE".into())
 }
@@ -1692,7 +1856,7 @@ pub(crate) async fn compact_agent_session(
     verify_terminal_output(&app, &connection_id, &session_id).await?;
     crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = connection_id == LOCAL_CONNECTION_ID;
-    let config = agent_provider::load_config(&app).await.unwrap_or_default();
+    let config = agent_provider::load_config(&app).await?;
     let system_prompt =
         build_layered_system_prompt(&config.system_prompt, None, None, None, is_local);
     let settings = load_agent_settings(
@@ -1706,6 +1870,13 @@ pub(crate) async fn compact_agent_session(
     )
     .await?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    verify_thread_scope(&store, &target_thread, &connection_id).await?;
+    if !ai_permissions::effective_policy_for_target(&app, &connection_id)?
+        .2
+        .assistant_enabled()
+    {
+        return Err("ASSISTANT_HOST_ACCESS_DENIED".into());
+    }
     verify_terminal_output(&app, &connection_id, &session_id).await?;
     if !crate::account::check_current(&app) {
         return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
@@ -1770,14 +1941,9 @@ async fn run_terminal_turn(
     redact_secrets: bool,
     context_lines: usize,
 ) -> Result<(), String> {
-    let emitter = OutputEvents {
-        channel: on_event.clone(),
-        confirm: runtime.confirm.clone(),
-        target_label: target_label.to_owned(),
-    };
     let executor = TerminalAgentExecutor {
         app,
-        channel: on_event,
+        channel: on_event.clone(),
         connection_id: connection_id.to_owned(),
         terminal_session_id: terminal_session_id.to_owned(),
         thread_id: thread_id.to_owned(),
@@ -1791,6 +1957,18 @@ async fn run_terminal_turn(
         db: db.clone(),
     };
     let store = SqliteSessionStore::new(db.clone());
+    let emitter = OutputEvents {
+        channel: on_event,
+        runtime,
+        executor: &executor,
+        audit_tasks: Mutex::new(Vec::new()),
+    };
+    let deny_unavailable = |name: &str, _: Option<&str>| {
+        !assistant_tool_names(connection_id == LOCAL_CONNECTION_ID).contains(&name)
+    };
+    executor
+        .verify_access()
+        .map_err(|_| "ASSISTANT_HOST_ACCESS_DENIED")?;
     let mut run = pin!(loop_runner::run_agent_loop(
         thread_id,
         message,
@@ -1803,16 +1981,7 @@ async fn run_terminal_turn(
         &runtime.confirm,
         &runtime.cancel,
         &|_| false,
-        &|name, _| !matches!(
-            name,
-            SUGGEST
-                | READ_OUTPUT
-                | READ_TOOL_OUTPUT
-                | SFTP_LIST
-                | SFTP_READ
-                | HOST_RESOURCES
-                | LIST_FORWARDING
-        ),
+        &deny_unavailable,
     ));
     let mut starting = true;
     let result = poll_fn(|cx| {
@@ -1831,6 +2000,9 @@ async fn run_terminal_turn(
         result
     })
     .await;
+    emitter
+        .finish(result.as_ref().err().map(String::as_str))
+        .await;
     match result {
         Err(error) if error == "cancelled" => Ok(()),
         Err(error) if error.starts_with("session already running:") => Err("ASSISTANT_BUSY".into()),
@@ -1876,67 +2048,72 @@ pub(crate) async fn confirm_assistant_tool_call(
     runtime: State<'_, Runtime>,
     args: ConfirmToolArgs,
 ) -> Result<(), String> {
-    let db = runtime.database(&app).await?.clone();
-    let store = SqliteSessionStore::new(db.clone());
-    let risk = args
-        .risk_level
-        .as_deref()
-        .unwrap_or("elevated")
-        .to_ascii_lowercase();
-    let approved = match args.decision.as_str() {
-        "allow_once" => true,
-        "allow_always" => {
-            // Destructive operations can NEVER be bypassed by `allow_always`.
-            if risk != "destructive" {
-                let _ = store
-                    .set_confirmation_rule(&args.thread_id, &args.tool_name, "allow_always")
-                    .await;
-            }
-            true
-        }
-        "deny_always" => {
-            let _ = store
-                .set_confirmation_rule(&args.thread_id, &args.tool_name, "deny_always")
-                .await;
-            false
-        }
-        "insert_instead" => {
-            runtime
-                .insert_instead
-                .lock()
-                .unwrap()
-                .insert(args.tool_call_id.clone(), true);
-            false
-        }
-        "cancel" => {
-            runtime.cancel(&args.thread_id);
-            false
-        }
-        _ => false,
-    };
-    if !approved {
-        ai_permissions::record_audit(
-            &db,
-            AuditLogEntry {
-                id: String::new(),
-                timestamp_ms: 0,
-                actor_kind: "assistant".into(),
-                actor_name: "Terminal Assistant".into(),
-                target_id: None,
-                target_label: None,
-                session_id: Some(args.thread_id.clone()),
-                tool_name: args.tool_name.clone(),
-                command_or_summary: args.tool_name.clone(),
-                risk_level: risk,
-                decision: args.decision.clone(),
-                exit_status: None,
-                duration_ms: None,
-                error: None,
-            },
-        )
-        .await;
+    let db = runtime.database(&app).await?;
+    resolve_confirmation(&runtime, db, args).await
+}
+
+async fn resolve_confirmation(
+    runtime: &Runtime,
+    db: &AgentDb,
+    args: ConfirmToolArgs,
+) -> Result<(), String> {
+    if !matches!(
+        args.decision.as_str(),
+        "allow_once" | "allow_always" | "deny" | "deny_always" | "cancel" | "insert_instead"
+    ) {
+        return Err("ASSISTANT_CONFIRMATION_INVALID".into());
     }
-    let _ = loop_runner::confirm_tool_call(&args.tool_call_id, approved, &runtime.confirm);
+    let store = SqliteSessionStore::new(db.clone());
+    let mut entry = {
+        let mut calls = runtime.calls.lock().unwrap();
+        let call = calls
+            .get_mut(&args.tool_call_id)
+            .filter(|call| {
+                call.session_id.as_deref() == Some(&args.thread_id)
+                    && call.tool_name == args.tool_name
+                    && call.decision == "pending"
+                    && args
+                        .risk_level
+                        .as_deref()
+                        .is_none_or(|risk| risk == call.risk_level)
+            })
+            .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
+        if args.decision == "allow_always" && call.risk_level != "elevated" {
+            return Err("ASSISTANT_CONFIRMATION_INVALID".into());
+        }
+        call.decision = "reviewing".into();
+        call.clone()
+    };
+    let approved = matches!(args.decision.as_str(), "allow_once" | "allow_always");
+    if matches!(args.decision.as_str(), "allow_always" | "deny_always") {
+        if let Err(err) = store
+            .set_confirmation_rule(&args.thread_id, &args.tool_name, &args.decision)
+            .await
+        {
+            if let Some(call) = runtime.calls.lock().unwrap().get_mut(&args.tool_call_id) {
+                call.decision = "pending".into();
+            }
+            return Err(err);
+        }
+    }
+    {
+        let mut calls = runtime.calls.lock().unwrap();
+        let call = calls
+            .get_mut(&args.tool_call_id)
+            .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
+        call.decision = args.decision.clone();
+        loop_runner::confirm_tool_call(&args.tool_call_id, approved, &runtime.confirm)?;
+        if !approved {
+            calls.remove(&args.tool_call_id);
+        }
+    }
+    if args.decision == "cancel" {
+        runtime.cancel(&args.thread_id);
+    }
+    if !approved {
+        entry.decision = args.decision;
+        ai_permissions::record_audit(db, entry).await;
+    }
     Ok(())
 }
 
@@ -1949,6 +2126,7 @@ pub(crate) struct DirectRunArgs {
     command: String,
     approval_mode: Option<String>,
     confirmed: Option<bool>,
+    declined: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1977,13 +2155,13 @@ pub(crate) async fn run_assistant_command_direct(
     verify_terminal_output(&app, &args.connection_id, &args.session_id).await?;
     crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = args.connection_id == LOCAL_CONNECTION_ID;
-    let config = agent_provider::load_config(&app).await.unwrap_or_default();
+    let config = agent_provider::load_config(&app).await?;
     let (host_name, _, permissions) =
-        ai_permissions::effective_policy_for_target(&app, &args.connection_id).await;
+        ai_permissions::effective_policy_for_target(&app, &args.connection_id)?;
     let (host_identity, target_label) = if is_local {
         (None, "Local terminal".to_owned())
     } else {
-        let identity = hosts::review_identity(&app, &args.connection_id).ok();
+        let identity = Some(hosts::review_identity(&app, &args.connection_id)?);
         let label = identity
             .as_ref()
             .map(|id| id.label())
@@ -1996,40 +2174,64 @@ pub(crate) async fn run_assistant_command_direct(
         .as_deref()
         .map(ApprovalMode::parse_fail_closed)
         .unwrap_or(ApprovalMode::Ask);
+    let thread = args.thread_id.as_deref().unwrap_or(&args.session_id);
+    let _guard = runtime.reserve(thread, Some(&args.session_id))?;
+    let db = runtime.database(&app).await?.clone();
+    verify_thread_scope(
+        &SqliteSessionStore::new(db.clone()),
+        thread,
+        &args.connection_id,
+    )
+    .await?;
+    let rule = session_rule(&db, thread, RUN_COMMAND)?;
     let (risk, outcome) = ai_permissions::evaluate_command(
         &args.command,
         &policy,
         mode,
         RUN_COMMAND,
-        None,
+        rule.as_deref(),
         &permissions,
     );
     let risk_str = terminal_context::risk_level_str(risk).to_owned();
-    match outcome {
-        ConfirmationOutcome::HardDenied { reason } => {
-            return Ok(DirectRunResult {
-                status: "denied".into(),
-                risk_level: risk_str,
-                output: None,
-                exit_status: None,
-                duration_ms: None,
-                reason: Some(reason),
-                policy_source: Some("hard_guard".into()),
-                target_label,
-            });
+    let caller = ai_permissions::CallerContext {
+        actor_kind: "assistant".into(),
+        actor_name: "Terminal Assistant".into(),
+        session_id: Some(thread.to_owned()),
+        target_id: Some(args.connection_id.clone()),
+        target_label: Some(target_label.clone()),
+    };
+    let audit_cmd = terminal_context::redact(&args.command);
+    if let Some(decision) = args.declined {
+        if !matches!(decision.as_str(), "deny" | "insert_instead" | "cancel") {
+            return Err("ASSISTANT_CONFIRMATION_INVALID".into());
         }
-        ConfirmationOutcome::PolicyDenied { reason, source } => {
-            return Ok(DirectRunResult {
-                status: "denied".into(),
-                risk_level: risk_str,
-                output: None,
-                exit_status: None,
-                duration_ms: None,
-                reason: Some(reason),
-                policy_source: Some(source.into()),
-                target_label,
-            });
-        }
+        ai_permissions::record_audit(
+            &db,
+            caller.audit_entry(
+                RUN_COMMAND,
+                audit_cmd,
+                &risk_str,
+                &decision,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await;
+        return Ok(DirectRunResult {
+            status: "denied".into(),
+            risk_level: risk_str,
+            output: None,
+            exit_status: None,
+            duration_ms: None,
+            reason: None,
+            policy_source: None,
+            target_label,
+        });
+    }
+    let denial = match outcome {
+        ConfirmationOutcome::HardDenied { reason } => Some((reason, "hard_guard")),
+        ConfirmationOutcome::PolicyDenied { reason, source } => Some((reason, source)),
         ConfirmationOutcome::RequireConfirmation { .. } if !args.confirmed.unwrap_or(false) => {
             return Ok(DirectRunResult {
                 status: "needs_confirmation".into(),
@@ -2042,13 +2244,44 @@ pub(crate) async fn run_assistant_command_direct(
                 target_label,
             });
         }
-        _ => {}
+        _ => None,
+    };
+    if let Some((reason, source)) = denial {
+        ai_permissions::record_audit(
+            &db,
+            caller.audit_entry(
+                RUN_COMMAND,
+                audit_cmd,
+                &risk_str,
+                "denied",
+                None,
+                None,
+                Some(reason.clone()),
+            ),
+        )
+        .await;
+        return Ok(DirectRunResult {
+            status: "denied".into(),
+            risk_level: risk_str,
+            output: None,
+            exit_status: None,
+            duration_ms: None,
+            reason: Some(reason),
+            policy_source: Some(source.into()),
+            target_label,
+        });
     }
-
     let (_tx, cancel_rx) = watch::channel(false);
-    let db = runtime.database(&app).await?.clone();
+    let still_allowed = || {
+        crate::account::check_current(&app)
+            && ai_permissions::effective_policy_for_target(&app, &args.connection_id)
+                .is_ok_and(|(_, _, p)| p == permissions)
+            && policy.validate(&args.command).is_ok()
+    };
     let started = Instant::now();
-    let exec_result = if is_local {
+    let exec_result = if !still_allowed() {
+        Err("Host access changed.".to_owned())
+    } else if is_local {
         local_terminal::exec_local_command(&args.command, &cancel_rx, 60, config.redact_secrets)
             .await
             .map(|(out, code, ms)| (out, code.map(i64::from), ms))
@@ -2061,8 +2294,7 @@ pub(crate) async fn run_assistant_command_direct(
         let is_target =
             |s: &crate::SshSession| s.connection_id == conn_id && &s.host_identity == expected;
         let is_allowed = || {
-            policy.validate(&args.command).is_ok()
-                && hosts::review_identity(&app, conn_id).ok().as_ref() == Some(expected)
+            still_allowed() && hosts::review_identity(&app, conn_id).ok().as_ref() == Some(expected)
         };
         ai_permissions::exec_ssh_command(
             &sessions,
@@ -2086,81 +2318,46 @@ pub(crate) async fn run_assistant_command_direct(
         })
     };
 
-    let audit_cmd = if config.redact_secrets {
-        terminal_context::redact(&args.command)
-    } else {
-        args.command.clone()
+    let (status, output, exit_status, duration_ms, reason) = match exec_result {
+        Ok((out, code, ms)) => ("completed", Some(out), code, ms, None),
+        Err(err) => (
+            "error",
+            None,
+            None,
+            started.elapsed().as_millis() as u64,
+            Some(err),
+        ),
     };
-    match exec_result {
-        Ok((output, exit_status, duration_ms)) => {
-            ai_permissions::record_audit(
-                &db,
-                AuditLogEntry {
-                    id: String::new(),
-                    timestamp_ms: 0,
-                    actor_kind: "assistant".into(),
-                    actor_name: "Terminal Assistant".into(),
-                    target_id: Some(args.connection_id.clone()),
-                    target_label: Some(target_label.clone()),
-                    session_id: args.thread_id.clone(),
-                    tool_name: RUN_COMMAND.into(),
-                    command_or_summary: audit_cmd,
-                    risk_level: risk_str.clone(),
-                    decision: if args.confirmed.unwrap_or(false) {
-                        "approved".into()
-                    } else {
-                        "auto_approved".into()
-                    },
-                    exit_status,
-                    duration_ms: Some(duration_ms as i64),
-                    error: None,
-                },
-            )
-            .await;
-            Ok(DirectRunResult {
-                status: "completed".into(),
-                risk_level: risk_str,
-                output: Some(output),
-                exit_status,
-                duration_ms: Some(duration_ms),
-                reason: None,
-                policy_source: None,
-                target_label,
-            })
-        }
-        Err(err) => {
-            ai_permissions::record_audit(
-                &db,
-                AuditLogEntry {
-                    id: String::new(),
-                    timestamp_ms: 0,
-                    actor_kind: "assistant".into(),
-                    actor_name: "Terminal Assistant".into(),
-                    target_id: Some(args.connection_id.clone()),
-                    target_label: Some(target_label.clone()),
-                    session_id: args.thread_id.clone(),
-                    tool_name: RUN_COMMAND.into(),
-                    command_or_summary: audit_cmd,
-                    risk_level: risk_str.clone(),
-                    decision: "failed".into(),
-                    exit_status: None,
-                    duration_ms: Some(started.elapsed().as_millis() as i64),
-                    error: Some(err.clone()),
-                },
-            )
-            .await;
-            Ok(DirectRunResult {
-                status: "error".into(),
-                risk_level: risk_str,
-                output: None,
-                exit_status: None,
-                duration_ms: Some(started.elapsed().as_millis() as u64),
-                reason: Some(err),
-                policy_source: None,
-                target_label,
-            })
-        }
-    }
+    let decision = if reason.is_some() || exit_status.is_some_and(|status| status != 0) {
+        "failed"
+    } else if args.confirmed.unwrap_or(false) {
+        "approved"
+    } else {
+        "auto_approved"
+    };
+    ai_permissions::record_audit(
+        &db,
+        caller.audit_entry(
+            RUN_COMMAND,
+            audit_cmd,
+            &risk_str,
+            decision,
+            exit_status,
+            Some(duration_ms as i64),
+            reason.as_deref().map(terminal_context::redact),
+        ),
+    )
+    .await;
+    Ok(DirectRunResult {
+        status: status.into(),
+        risk_level: risk_str,
+        output,
+        exit_status,
+        duration_ms: Some(duration_ms),
+        reason,
+        policy_source: None,
+        target_label,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2175,9 +2372,13 @@ pub(crate) async fn list_assistant_sessions(
     include_archived: Option<bool>,
 ) -> Result<Vec<SessionSummary>, String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
-    store
+    let mut sessions = store
         .list_sessions(scope_id.as_deref(), include_archived.unwrap_or(false))
-        .await
+        .await?;
+    for session in &mut sessions {
+        session.title = terminal_context::redact(&session.title);
+    }
+    Ok(sessions)
 }
 
 #[tauri::command]
@@ -2211,8 +2412,10 @@ pub(crate) async fn get_assistant_session_messages(
     app: AppHandle,
     runtime: State<'_, Runtime>,
     thread_id: String,
+    scope_id: String,
 ) -> Result<Vec<HydratedMessage>, String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    verify_thread_scope(&store, &thread_id, &scope_id).await?;
     store.load_hydrated_messages(&thread_id).await
 }
 
@@ -2283,11 +2486,33 @@ pub(crate) async fn rewind_assistant_session(
     app: AppHandle,
     runtime: State<'_, Runtime>,
     thread_id: String,
+    scope_id: String,
     message_id: String,
 ) -> Result<usize, String> {
-    runtime.cancel(&thread_id);
+    let _guard = runtime.reserve(&thread_id, None)?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    verify_thread_scope(&store, &thread_id, &scope_id).await?;
     store.rewind_from_message(&thread_id, &message_id).await
+}
+
+fn assistant_text(raw: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        if v.get("thinking").is_some()
+            || v.get("tool_calls").is_some()
+            || v.get("thinking_blocks").is_some()
+        {
+            return v
+                .get("content")
+                .or_else(|| v.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into();
+        }
+        if let Some(text) = v.get("text").and_then(Value::as_str) {
+            return text.into();
+        }
+    }
+    raw.to_owned()
 }
 
 #[tauri::command]
@@ -2295,14 +2520,17 @@ pub(crate) async fn export_assistant_session_markdown(
     app: AppHandle,
     runtime: State<'_, Runtime>,
     thread_id: String,
+    scope_id: String,
 ) -> Result<String, String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    verify_thread_scope(&store, &thread_id, &scope_id).await?;
     let summary = store.get_session(&thread_id).await?;
     let messages = store.load_hydrated_messages(&thread_id).await?;
     let title = summary
         .as_ref()
         .map(|s| s.title.as_str())
         .unwrap_or("Terminal Assistant Session");
+    let title = terminal_context::redact(title);
     let mut out = format!("# {title}\n\n");
     for msg in messages {
         if msg.role == "system" {
@@ -2315,11 +2543,8 @@ pub(crate) async fn export_assistant_session_markdown(
         };
         out.push_str(heading);
         out.push_str("\n\n");
-        let text = if let Ok(v) = serde_json::from_str::<Value>(&msg.content) {
-            v.get("text")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or(msg.content)
+        let text = if msg.role == "assistant" {
+            assistant_text(&msg.content)
         } else {
             msg.content
         };
@@ -2446,7 +2671,7 @@ mod tests {
     use tauri::ipc::InvokeResponseBody;
 
     #[tokio::test]
-    async fn shared_loop_streams_proposal_and_exposes_shared_operational_tools() {
+    async fn shared_loop_confirms_operational_tools_and_audits_each_outcome_once() {
         registry::init_registry(&[register]);
         let requests = Arc::new(AtomicUsize::new(0));
         let handler = {
@@ -2468,15 +2693,20 @@ mod tests {
                     assert!(tool_names.contains(&HOST_RESOURCES));
                     assert!(!request.to_string().contains("fixture-ssh-password"));
                     let events = if index == 0 {
+                        let calls = [
+                            ("proposal", SUGGEST, json!({"command":"pwd","explanation":"Print the current directory"})),
+                            ("run", RUN_COMMAND, json!({"command":"pwd","explanation":"Show path"})),
+                            ("write", SFTP_WRITE, json!({"path":"/fixture","content":"test"})),
+                            ("lookup", READ_TOOL_OUTPUT, json!({"tool_call_id":"unavailable"})),
+                            ("approved", READ_TOOL_OUTPUT, json!({"tool_call_id":"earlier"})),
+                            ("declined", RUN_COMMAND, json!({"command":"git branch test","explanation":"New branch"})),
+                            ("blocked", HOST_RESOURCES, json!({})),
+                        ].into_iter().enumerate().map(|(index,(id,name,arguments))| json!({
+                            "index":index,"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}
+                        })).collect::<Vec<_>>();
                         vec![
                             json!({"choices":[{"index":0,"delta":{"reasoning_content":"Inspecting directory command"},"finish_reason":null}]}),
-                            json!({"choices":[{"index":0,"delta":{"tool_calls":[{
-                                "index":0,"id":"proposal","type":"function","function":{
-                                    "name":SUGGEST, "arguments": json!({
-                                        "command":"pwd","explanation":"Print the current directory"
-                                    }).to_string()
-                                }
-                            }]},"finish_reason":null}]}),
+                            json!({"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":null}]}),
                             json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
                         ]
                     } else {
@@ -2510,7 +2740,7 @@ mod tests {
 
         let db = db::open(std::path::Path::new(":memory:")).unwrap();
         db::migrate(&db).unwrap();
-        let runtime = Runtime::default();
+        let runtime = Arc::new(Runtime::default());
         let id = "fixture-terminal";
         let _reservation = runtime.reserve(id, Some(id)).unwrap();
         ensure_conversation(
@@ -2530,12 +2760,57 @@ mod tests {
         let settings = agent_settings(&provider, &format!("http://{address}")).unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         let capture = events.clone();
+        let store = SqliteSessionStore::new(db.clone());
+        store
+            .write_message("u", id, "user", "Earlier request")
+            .await
+            .unwrap();
+        store
+            .write_message("a", id, "assistant", "Earlier reply")
+            .await
+            .unwrap();
+        store
+            .insert_tool_call("earlier", "a", id, READ_OUTPUT, "{}", "completed")
+            .await
+            .unwrap();
+        store
+            .insert_tool_result("earlier", "earlier output")
+            .await
+            .unwrap();
+        let mut permissions = AiPermissionPolicy::default();
+        permissions
+            .capability_overrides
+            .insert(READ_TOOL_OUTPUT.into(), "ask".into());
+        permissions
+            .capability_overrides
+            .insert(HOST_RESOURCES.into(), "deny".into());
+        let approvals = Arc::new(Mutex::new(Vec::new()));
+        let tasks = approvals.clone();
+        let review_runtime = runtime.clone();
+        let review_db = db.clone();
         let channel = Channel::new(move |body| {
             if let InvokeResponseBody::Json(raw) = body {
-                capture
-                    .lock()
-                    .unwrap()
-                    .push(serde_json::from_str::<Value>(&raw).unwrap());
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                if event["kind"] == "toolCall" && event["requiresConfirmation"] == true {
+                    let runtime = review_runtime.clone();
+                    let db = review_db.clone();
+                    let args = ConfirmToolArgs {
+                        tool_call_id: event["toolCallId"].as_str().unwrap().into(),
+                        thread_id: id.into(),
+                        tool_name: event["toolName"].as_str().unwrap().into(),
+                        risk_level: Some(event["riskLevel"].as_str().unwrap().into()),
+                        decision: if event["toolName"] == RUN_COMMAND {
+                            "deny"
+                        } else {
+                            "allow_once"
+                        }
+                        .into(),
+                    };
+                    tasks.lock().unwrap().push(tokio::spawn(async move {
+                        resolve_confirmation(&runtime, &db, args).await.unwrap();
+                    }));
+                }
+                capture.lock().unwrap().push(event);
             }
             Ok(())
         });
@@ -2557,15 +2832,18 @@ mod tests {
             &settings,
             channel,
             &policy,
-            AiPermissionPolicy::default(),
+            permissions,
             ApprovalMode::Ask,
             true,
             100,
         )
         .await
         .unwrap();
-
-        let captured = events.lock().unwrap();
+        let tasks = std::mem::take(&mut *approvals.lock().unwrap());
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let captured = events.lock().unwrap().clone();
         assert!(captured.iter().any(|e| {
             e["kind"] == "thinking" && e["content"] == "Inspecting directory command"
         }));
@@ -2583,15 +2861,137 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(audit.len(), 1);
-        assert_eq!(audit[0].tool_name, SUGGEST);
+        for tool in [RUN_COMMAND, SFTP_WRITE] {
+            assert!(
+                captured
+                    .iter()
+                    .any(|e| e["kind"] == "toolCall" && e["toolName"] == tool),
+                "{captured:?}"
+            );
+        }
+        assert!(captured.iter().any(|e| e["kind"] == "toolCall"
+            && e["toolName"] == SFTP_WRITE
+            && e["requiresConfirmation"] == true));
+        assert!(captured.iter().any(|e| e["kind"] == "toolResult"
+            && e["toolName"] == READ_TOOL_OUTPUT
+            && e["summary"].as_str().unwrap().contains("earlier output")));
+        assert!(captured.iter().any(|e| e["kind"] == "toolResult"
+            && e["toolName"] == HOST_RESOURCES
+            && e["denied"] == true
+            && e["policySource"] == "capability_override"));
+        assert!(audit
+            .iter()
+            .any(|e| e.tool_name == RUN_COMMAND && e.decision == "deny"));
+        assert!(audit
+            .iter()
+            .any(|e| e.tool_name == READ_TOOL_OUTPUT && e.decision == "allow_once"));
+        assert!(audit
+            .iter()
+            .any(|e| e.tool_name == HOST_RESOURCES && e.decision == "denied"));
+        assert_eq!(audit.len(), 7);
+        for tool in [RUN_COMMAND, SFTP_WRITE, READ_TOOL_OUTPUT] {
+            assert!(audit
+                .iter()
+                .any(|e| e.tool_name == tool && e.error.is_some()));
+        }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn history_is_scoped_and_title_is_redacted_before_truncation() {
+        let db = db::open(std::path::Path::new(":memory:")).unwrap();
+        db::migrate(&db).unwrap();
+        let store = SqliteSessionStore::new(db.clone());
+        for thread in ["thread", "other"] {
+            ensure_conversation(
+                db.clone(),
+                thread.into(),
+                Some("host".into()),
+                "Ask".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        assert!(ensure_conversation(
+            db.clone(),
+            "thread".into(),
+            Some("local".into()),
+            "Ask".into(),
+            None
+        )
+        .await
+        .is_err());
+        assert!(verify_thread_scope(&store, "thread", "other-host")
+            .await
+            .is_err());
+        maybe_auto_title(
+            db.clone(),
+            "thread",
+            "TOKEN=synthetic-example\nAnother line",
+        )
+        .await;
+        assert_eq!(
+            store.get_session("thread").await.unwrap().unwrap().title,
+            "TOKEN=[redacted]"
+        );
+        assert_eq!(latest_user_id(&db, "thread").unwrap(), None);
+        store
+            .write_message("u", "thread", "user", "first")
+            .await
+            .unwrap();
+        store
+            .write_message("a", "thread", "assistant", "response")
+            .await
+            .unwrap();
+        store
+            .insert_tool_call("result", "a", "thread", READ_OUTPUT, "{}", "completed")
+            .await
+            .unwrap();
+        store.insert_tool_result("result", "A").await.unwrap();
+        assert_eq!(scoped_result(&db, "host", "thread", "result").unwrap(), "A");
+        assert!(scoped_result(&db, "host", "other", "result").is_err());
+        assert!(scoped_result(&db, "local", "thread", "result").is_err());
+        assert_eq!(latest_user_id(&db, "thread").unwrap().as_deref(), Some("u"));
+        assert_eq!(store.rewind_from_message("thread", "u").await.unwrap(), 2);
+        assert!(scoped_result(&db, "host", "thread", "result").is_err());
+    }
+
+    #[test]
+    fn export_skips_internal_envelopes_and_context_never_exceeds_settings() {
+        assert_eq!(
+            assistant_text(
+                r#"{"content":null,"tool_calls":[{"arguments":"private"}],"thinking":"internal"}"#
+            ),
+            ""
+        );
+        assert_eq!(
+            assistant_text(r#"{"content":"answer","thinking":"internal"}"#),
+            "answer"
+        );
+        assert_eq!(
+            assistant_text(r#"{"content":"ordinary JSON"}"#),
+            r#"{"content":"ordinary JSON"}"#
+        );
+        assert!(context_limit(0, &json!({})).is_err());
+        for cap in [60, 120] {
+            assert_eq!(context_limit(cap, &json!({})).unwrap(), cap);
+            assert_eq!(context_limit(cap, &json!({"max_lines":500})).unwrap(), cap);
+            assert_eq!(context_limit(cap, &json!({"max_lines":3})).unwrap(), 3);
+        }
+        registry::init_registry(&[register]);
+        for local in [true, false] {
+            assert!(!build_tools_schema(local, 0)
+                .unwrap()
+                .to_string()
+                .contains(READ_OUTPUT));
+        }
     }
 
     #[test]
     fn local_tool_schema_omits_ssh_only_capabilities() {
         registry::init_registry(&[register]);
-        let local_tools = build_tools_schema(true).unwrap();
+        let local_tools = build_tools_schema(true, 60).unwrap();
         let names: Vec<&str> = local_tools
             .as_array()
             .unwrap()

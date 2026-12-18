@@ -1,5 +1,5 @@
 use crate::{
-    agent_provider, mcp_bridge, storage,
+    mcp_bridge, storage,
     terminal_context::{self, AiAccessLevel, AiPermissionPolicy},
     SshSession, SshSessions,
 };
@@ -68,7 +68,6 @@ pub(crate) struct CallerContext {
     pub actor_kind: String,
     pub actor_name: String,
     pub session_id: Option<String>,
-    pub approval_mode: ApprovalMode,
     pub target_id: Option<String>,
     pub target_label: Option<String>,
 }
@@ -243,137 +242,127 @@ pub(crate) fn evaluate_command(
     (risk, outcome)
 }
 
-/// Resolve the effective `AiPermissionPolicy` for a target (`"local"` or a saved SSH host ID).
-pub(crate) async fn effective_policy_for_target(
+/// Missing hosts and malformed policies must not inherit broader defaults.
+pub(crate) fn effective_policy_for_target(
     app: &AppHandle,
     connection_id: &str,
-) -> (Option<String>, Option<String>, AiPermissionPolicy) {
-    let config = agent_provider::load_config(app).await.unwrap_or_default();
-    if connection_id == LOCAL_CONNECTION_ID {
-        return (
-            Some("Local terminal".into()),
-            None,
-            config.permission_defaults.normalized(),
-        );
-    }
-    let id = connection_id.to_owned();
-    let host = storage::blocking(app.clone(), move |storage| match storage.host(&id) {
-        Ok(h) => Ok(Some(h)),
-        Err(_) => Ok(None),
-    })
-    .await
-    .ok()
-    .flatten();
-    match host {
-        Some(h) => {
-            let policy = h
-                .details
-                .ai_permissions
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<AiPermissionPolicy>(raw).ok())
-                .map(AiPermissionPolicy::normalized)
-                .unwrap_or_else(|| config.permission_defaults.normalized());
-            (Some(h.name), h.details.ai_prompt, policy)
+) -> Result<(Option<String>, Option<String>, AiPermissionPolicy), String> {
+    storage::with(app, |store| {
+        let defaults = store.get_assistant_config()?.permission_defaults;
+        if connection_id == LOCAL_CONNECTION_ID {
+            return Ok((Some("Local terminal".into()), None, defaults));
         }
-        None => (None, None, config.permission_defaults.normalized()),
-    }
+        let host = store.host(connection_id)?;
+        let policy = parse_policy(host.details.ai_permissions.as_deref())?.unwrap_or(defaults);
+        Ok((Some(host.name), host.details.ai_prompt, policy))
+    })
+    .map_err(str::to_owned)
 }
 
-/// Convert a legacy `.mcp.st` per-host `Grant` into an `AiPermissionPolicy` without losing grants.
-pub(crate) fn policy_from_legacy_mcp_grant(
+fn parse_policy(raw: Option<&str>) -> storage::Result<Option<AiPermissionPolicy>> {
+    raw.map(|s| {
+        serde_json::from_str::<AiPermissionPolicy>(s)
+            .map(AiPermissionPolicy::normalized)
+            .map_err(|_| "ASSISTANT_HOST_ACCESS_DENIED")
+    })
+    .transpose()
+}
+
+fn policy_from_legacy_mcp_grant(
     grant: mcp_bridge::Grant,
     default_policy: &AiPermissionPolicy,
 ) -> AiPermissionPolicy {
     let mut policy = default_policy.clone().normalized();
+    if policy.access_level == AiAccessLevel::NoAccess {
+        return policy;
+    }
+    // A stored all-false grant is an explicit revocation, including after normalization.
+    policy.access_level = AiAccessLevel::Custom;
     policy.mcp_read_output = grant.read_output;
     policy.mcp_open_session = grant.open_session;
     policy.mcp_run_command = grant.run_command;
-    if grant.run_command || grant.open_session || grant.read_output {
-        if policy.access_level == AiAccessLevel::NoAccess {
-            policy.access_level = AiAccessLevel::Custom;
-            policy.allow_safe = true;
-            policy.allow_elevated = grant.open_session || grant.run_command;
-            policy.allow_destructive = false;
-        } else {
-            policy.access_level = AiAccessLevel::Custom;
-        }
-    }
+    policy.mcp_tools = grant.tools;
     policy
 }
 
-/// Losslessly migrate any `.mcp.st` per-host grants into `hosts.ai_permissions` for hosts
-/// that do not yet carry an explicit `ai_permissions` record, and return the merged MCP host
-/// map derived from `hosts.ai_permissions`.
-pub(crate) fn migrate_and_load_mcp_grants(
-    app: &AppHandle,
-    legacy_grants: &BTreeMap<String, mcp_bridge::Grant>,
-    default_policy: &AiPermissionPolicy,
-) -> BTreeMap<String, mcp_bridge::Grant> {
-    let mut resolved = legacy_grants.clone();
-    let _ = storage::with(app, |store| {
-        let hosts = store.hosts()?;
-        for host in hosts {
-            if let Some(raw) = host.details.ai_permissions.as_deref() {
-                if let Ok(policy) = serde_json::from_str::<AiPermissionPolicy>(raw) {
-                    let norm = policy.normalized();
-                    resolved.insert(
-                        host.id,
-                        mcp_bridge::Grant {
-                            read_output: norm.mcp_read_output && norm.assistant_enabled(),
-                            open_session: norm.mcp_open_session && norm.assistant_enabled(),
-                            run_command: norm.mcp_run_command && norm.assistant_enabled(),
-                        },
-                    );
-                }
-            } else if let Some(&grant) = legacy_grants.get(&host.id) {
-                let migrated = policy_from_legacy_mcp_grant(grant, default_policy);
-                if let Ok(raw) = serde_json::to_string(&migrated) {
-                    let _ = store.update_host_ai_permissions(&host.id, Some(&raw));
-                }
-            }
-        }
-        Ok(())
-    });
-    resolved
+/// Project only explicitly granted capabilities. A built-in Assistant preset on
+/// its own must never enable MCP for every saved host on upgrade.
+fn inherited_grant(defaults: &AiPermissionPolicy) -> mcp_bridge::Grant {
+    if defaults.access_level == AiAccessLevel::Custom {
+        mcp_bridge::Grant::from_policy(defaults)
+    } else {
+        mcp_bridge::Grant::default()
+    }
 }
 
-/// Persist MCP grant edits from `Agents -> Client access` back into `hosts.ai_permissions`
-/// so `hosts.ai_permissions` remains the single source of truth.
+pub(crate) fn load_mcp_grants(
+    app: &AppHandle,
+    legacy: &BTreeMap<String, mcp_bridge::Grant>,
+) -> storage::Result<BTreeMap<String, mcp_bridge::Grant>> {
+    storage::with(app, |store| resolve_mcp_grants(store, legacy))
+}
+
+pub(crate) fn resolve_mcp_grants(
+    store: &storage::Storage,
+    legacy: &BTreeMap<String, mcp_bridge::Grant>,
+) -> storage::Result<BTreeMap<String, mcp_bridge::Grant>> {
+    let defaults = store.get_assistant_config()?.permission_defaults;
+    let mut resolved = BTreeMap::new();
+    for host in store.hosts()? {
+        let policy = parse_policy(host.details.ai_permissions.as_deref())?;
+        let grant = if let Some(policy) = policy {
+            mcp_bridge::Grant::from_policy(&policy)
+        } else if let Some(&old) = legacy.get(&host.id) {
+            let migrated = policy_from_legacy_mcp_grant(old, &defaults);
+            let raw = serde_json::to_string(&migrated).map_err(|_| "MCP_SAVE_FAILED")?;
+            store.update_host_ai_permissions(&host.id, Some(&raw))?;
+            mcp_bridge::Grant::from_policy(&migrated)
+        } else {
+            inherited_grant(&defaults)
+        };
+        if grant != mcp_bridge::Grant::default() {
+            resolved.insert(host.id, grant);
+        }
+    }
+    Ok(resolved)
+}
+
+/// Write only grants the user changed, so toggling the bridge never freezes
+/// inherited defaults or rewrites unrelated hosts.
 pub(crate) fn sync_mcp_grants_to_hosts(
     app: &AppHandle,
-    grants: &BTreeMap<String, mcp_bridge::Grant>,
-    default_policy: &AiPermissionPolicy,
-) {
-    let _ = storage::with(app, |store| {
-        let Ok(hosts) = store.hosts() else {
-            return Ok(());
-        };
-        for host in hosts {
-            let Some(&grant) = grants.get(&host.id) else {
+    before: &BTreeMap<String, mcp_bridge::Grant>,
+    after: &BTreeMap<String, mcp_bridge::Grant>,
+) -> storage::Result<()> {
+    storage::with(app, |store| {
+        let defaults = store.get_assistant_config()?.permission_defaults;
+        let mut updates = Vec::new();
+        for host in store.hosts()? {
+            let grant = after.get(&host.id).copied().unwrap_or_default();
+            if before.get(&host.id).copied().unwrap_or_default() == grant {
                 continue;
-            };
-            let mut policy = host
-                .details
-                .ai_permissions
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<AiPermissionPolicy>(raw).ok())
-                .map(AiPermissionPolicy::normalized)
-                .unwrap_or_else(|| default_policy.clone().normalized());
-            let changed = policy.mcp_read_output != grant.read_output
-                || policy.mcp_open_session != grant.open_session
-                || policy.mcp_run_command != grant.run_command;
-            if changed {
-                policy.access_level = AiAccessLevel::Custom;
-                policy.mcp_read_output = grant.read_output;
-                policy.mcp_open_session = grant.open_session;
-                policy.mcp_run_command = grant.run_command;
-                if let Ok(raw) = serde_json::to_string(&policy) {
-                    let _ = store.update_host_ai_permissions(&host.id, Some(&raw));
-                }
             }
+            let policy = parse_policy(host.details.ai_permissions.as_deref())?
+                .unwrap_or_else(|| defaults.clone());
+            let updated = policy_from_legacy_mcp_grant(grant, &policy);
+            if mcp_bridge::Grant::from_policy(&updated) != grant {
+                return Err("MCP_ACCESS_DENIED");
+            }
+            updates.push((
+                host.id,
+                serde_json::to_string(&updated).map_err(|_| "MCP_SAVE_FAILED")?,
+            ));
         }
-        Ok(())
-    });
+        let tx = store.db.transaction().map_err(|_| "MCP_SAVE_FAILED")?;
+        for (id, raw) in updates {
+            tx.execute(
+                "UPDATE hosts SET ai_permissions=?1 WHERE id=?2",
+                [&raw, &id],
+            )
+            .map_err(|_| "MCP_SAVE_FAILED")?;
+        }
+        tx.commit().map_err(|_| "MCP_SAVE_FAILED")
+    })
 }
 
 /// Shared isolated SSH `exec` channel runner used by both Terminal Assistant and Local MCP.
@@ -628,6 +617,46 @@ mod tests {
     }
 
     #[test]
+    fn direct_and_agent_commands_use_the_same_read_only_gate() {
+        let policy = terminal_context::CommandPolicy::default();
+        let read_only = AiPermissionPolicy::from_level(AiAccessLevel::ReadOnly);
+        for cmd in [
+            "git branch release-test",
+            "sort -o report.txt data.txt",
+            "sort /O out data",
+            "git tag v1",
+            "date -s now",
+        ] {
+            for mode in [ApprovalMode::Ask, ApprovalMode::Auto] {
+                let (_, outcome) = evaluate_command(
+                    cmd,
+                    &policy,
+                    mode,
+                    crate::agent::RUN_COMMAND,
+                    Some("allow_always"),
+                    &read_only,
+                );
+                assert!(
+                    matches!(outcome, ConfirmationOutcome::PolicyDenied { .. }),
+                    "{cmd}"
+                );
+            }
+            let (_, outcome) = evaluate_command(
+                cmd,
+                &policy,
+                ApprovalMode::Ask,
+                crate::agent::RUN_COMMAND,
+                None,
+                &AiPermissionPolicy::default(),
+            );
+            assert!(
+                matches!(outcome, ConfirmationOutcome::RequireConfirmation { .. }),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
     fn legacy_mcp_grant_migrates_losslessly() {
         let default = AiPermissionPolicy::from_level(AiAccessLevel::ReadOnly);
         let migrated = policy_from_legacy_mcp_grant(
@@ -635,6 +664,7 @@ mod tests {
                 read_output: true,
                 open_session: true,
                 run_command: true,
+                ..Default::default()
             },
             &default,
         );
@@ -642,6 +672,26 @@ mod tests {
         assert!(migrated.mcp_open_session);
         assert!(migrated.mcp_run_command);
         assert!(migrated.assistant_enabled());
+    }
+
+    #[test]
+    fn revoked_grants_survive_json_reload_and_do_not_enable_the_assistant() {
+        let defaults = AiPermissionPolicy::default();
+        let migrated = policy_from_legacy_mcp_grant(mcp_bridge::Grant::default(), &defaults);
+        let raw = serde_json::to_string(&migrated).unwrap();
+        let restored = parse_policy(Some(&raw)).unwrap().unwrap();
+        assert_eq!(
+            mcp_bridge::Grant::from_policy(&restored),
+            mcp_bridge::Grant::default()
+        );
+        assert_eq!(inherited_grant(&defaults), mcp_bridge::Grant::default());
+        let disabled = AiPermissionPolicy::from_level(AiAccessLevel::NoAccess);
+        let old = mcp_bridge::Grant {
+            run_command: true,
+            ..Default::default()
+        };
+        assert_eq!(policy_from_legacy_mcp_grant(old, &disabled), disabled);
+        assert_eq!(inherited_grant(&disabled), mcp_bridge::Grant::default());
     }
 
     #[tokio::test]
@@ -661,7 +711,6 @@ mod tests {
             actor_kind: "assistant".into(),
             actor_name: "Terminal Assistant".into(),
             session_id: Some("thread-1".into()),
-            approval_mode: ApprovalMode::Ask,
             target_id: Some("host-1".into()),
             target_label: Some("ops@host-1:22".into()),
         };
@@ -675,7 +724,6 @@ mod tests {
             None,
         );
         assert_eq!(entry.actor_kind, "assistant");
-        assert_eq!(ctx.approval_mode, ApprovalMode::Ask);
         let approver = PolicyApprover;
         let decision = approver
             .request_approval(ApprovalRequest {

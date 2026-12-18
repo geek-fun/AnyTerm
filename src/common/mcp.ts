@@ -1,7 +1,16 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { shallowRef } from 'vue';
 
-export type Grant = { readOutput: boolean; openSession: boolean; runCommand: boolean };
+export const mcpToolGrants = [
+  { id: 'sftpList', label: 'assistant.toolSftpList' },
+  { id: 'sftpRead', label: 'assistant.toolSftpRead' },
+  { id: 'sftpWrite', label: 'assistant.toolSftpWrite' },
+  { id: 'hostResources', label: 'assistant.toolHostResources' },
+  { id: 'listForwardingRules', label: 'assistant.toolListForwarding' },
+] as const;
+export type McpTools = Partial<Record<(typeof mcpToolGrants)[number]['id'], boolean>>;
+export type Grant = McpTools & { readOutput: boolean; openSession: boolean; runCommand: boolean };
+export type FileWrite = { path: string; content: string; revision?: string | null };
 export type McpAccess = { enabled: boolean; hosts: Record<string, Grant> };
 export type McpRequest = {
   id: string;
@@ -11,6 +20,7 @@ export type McpRequest = {
   hostLabel: string;
   sessionId?: string;
   command?: string;
+  fileWrite?: FileWrite | null;
 };
 export type McpStatus = {
   revision: number;

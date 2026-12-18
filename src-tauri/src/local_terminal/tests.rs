@@ -269,3 +269,16 @@ async fn discovers_and_opens_a_newly_imported_wsl_distribution() {
     pty.send(b"exit\r");
     pty.wait_for_exit();
 }
+
+#[tokio::test]
+async fn command_pipes_keep_a_bounded_tail() {
+    let mut stream = vec![b'x'; 2 * 1024 * 1024];
+    stream.extend_from_slice(b"\nTOKEN=fixture\nlast line");
+    let output = terminal_context::Output::default();
+    drain_command_output(stream.as_slice(), &output)
+        .await
+        .unwrap();
+    let tail = output.excerpt();
+    assert!(tail.len() <= 12 * 1024);
+    assert!(tail.ends_with("TOKEN=[redacted]\nlast line"));
+}

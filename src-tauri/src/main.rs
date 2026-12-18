@@ -111,13 +111,16 @@ impl SshSessions {
     async fn output(
         &self,
         connection_id: &str,
+        identity: &crate::hosts::HostIdentity,
         session_id: &str,
     ) -> Result<terminal_context::Output, String> {
         self.0
             .lock()
             .await
             .get(session_id)
-            .filter(|session| session.connection_id == connection_id)
+            .filter(|session| {
+                session.connection_id == connection_id && &session.host_identity == identity
+            })
             .map(|session| session.output.clone())
             .ok_or_else(|| "SSH_SESSION_NOT_FOUND".into())
     }
