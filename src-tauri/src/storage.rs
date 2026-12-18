@@ -539,7 +539,7 @@ impl Storage {
     }
 
     pub(crate) fn update_host_ai_permissions(
-        &mut self,
+        &self,
         host_id: &str,
         ai_permissions: Option<&str>,
     ) -> Result<()> {
@@ -1278,10 +1278,8 @@ pub(crate) async fn list_hosts(app: AppHandle) -> std::result::Result<Vec<Host>,
 
 #[tauri::command]
 pub(crate) async fn save_host(app: AppHandle, host: Host) -> std::result::Result<(), String> {
-    let host_id = host.id.clone();
-    let ai_permissions = host.details.ai_permissions.clone();
     blocking(app.clone(), move |storage| storage.save_host(host)).await?;
-    crate::mcp_bridge::sync_host_policy_from_storage(&app, &host_id, ai_permissions.as_deref());
+    crate::mcp_bridge::refresh_grants(&app).await;
     Ok(())
 }
 
@@ -1293,7 +1291,7 @@ pub(crate) async fn remove_host(
 ) -> std::result::Result<(), String> {
     let hosts = changes.0.lock().await;
     crate::port_forwarding::RuleChanges::ensure_stopped(&hosts, &id, None)?;
-    blocking(app, move |storage| {
+    blocking(app.clone(), move |storage| {
         let used: bool = storage
             .db
             .query_row(
@@ -1311,7 +1309,10 @@ pub(crate) async fn remove_host(
             .map_err(|_| DB_ERROR)?;
         Ok(())
     })
-    .await
+    .await?;
+    drop(hosts);
+    crate::mcp_bridge::refresh_grants(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1501,6 +1502,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(provider_rows, 0);
+    }
+
+    #[test]
+    fn legacy_revocations_and_inherited_mcp_permissions_survive_restart() {
+        use crate::{
+            ai_permissions::resolve_mcp_grants,
+            mcp_bridge::Grant,
+            terminal_context::{AiAccessLevel, AiPermissionPolicy},
+        };
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = MemoryKeychain::default();
+        let open = || Storage {
+            db: open_db(&dir.path().join(DB_FILENAME)).unwrap(),
+            broker: keychain.open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+        let storage = open();
+        storage.db.execute("INSERT INTO hosts (id,name,host,port,username,auth_method) VALUES ('fixture','Fixture','example.test',22,'test','agent')",[]).unwrap();
+        let legacy = BTreeMap::from([("fixture".into(), Grant::default())]);
+        assert!(resolve_mcp_grants(&storage, &legacy).unwrap().is_empty());
+        drop(storage);
+        let storage = open();
+        let retired = BTreeMap::new();
+        assert!(resolve_mcp_grants(&storage, &retired).unwrap().is_empty());
+        let mut config = storage.get_assistant_config().unwrap();
+        config.permission_defaults = AiPermissionPolicy::from_level(AiAccessLevel::NoAccess);
+        storage.save_assistant_config(config).unwrap();
+        storage
+            .update_host_ai_permissions("fixture", Some(r#"{"accessLevel":"read_only"}"#))
+            .unwrap();
+        assert!(resolve_mcp_grants(&storage, &retired).unwrap()["fixture"].read_output);
+        storage.update_host_ai_permissions("fixture", None).unwrap();
+        assert!(resolve_mcp_grants(&storage, &retired).unwrap().is_empty());
+        drop(storage);
+        let storage = open();
+        assert!(resolve_mcp_grants(&storage, &retired).unwrap().is_empty());
+        let mut config = storage.get_assistant_config().unwrap();
+        config.permission_defaults = AiPermissionPolicy::from_level(AiAccessLevel::Custom);
+        config.permission_defaults.mcp_tools.sftp_list = true;
+        storage.save_assistant_config(config).unwrap();
+        assert!(
+            resolve_mcp_grants(&storage, &retired).unwrap()["fixture"]
+                .tools
+                .sftp_list
+        );
     }
 
     #[test]

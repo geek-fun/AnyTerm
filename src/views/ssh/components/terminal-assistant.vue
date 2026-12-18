@@ -140,7 +140,8 @@
                     <span>{{ $t('assistant.copy') }}</span>
                   </button>
                   <button
-                    v-if="!busy && connected"
+                    v-if="connected"
+                    :disabled="busy"
                     type="button"
                     class="turn-action-btn ui-pressable"
                     :aria-label="$t('assistant.editResend')"
@@ -231,7 +232,10 @@
                       step.commandPreview
                     }}</code>
                     <p v-if="step.retryNotice" class="tool-step-retry">{{ step.retryNotice }}</p>
-                    <details v-if="step.outputPreview" class="tool-step-output">
+                    <p v-if="step.denied && step.summary" class="text-xs text-destructive">
+                      {{ step.summary }}
+                    </p>
+                    <details v-else-if="step.outputPreview" class="tool-step-output">
                       <summary
                         class="ui-pressable cursor-pointer text-[11px] text-muted-foreground"
                       >
@@ -267,7 +271,7 @@
                   :busy="busy || inserting"
                   @insert="insert"
                   @copy="copy"
-                  @run="runDirectCommand"
+                  @run="runDirectCommand($event, turn)"
                 />
 
                 <!-- Command suggestion cards -->
@@ -301,7 +305,7 @@
                       size="sm"
                       variant="outline"
                       :disabled="!connected || busy"
-                      @click="runDirectCommand(suggestion.command)"
+                      @click="runDirectCommand(suggestion.command, turn)"
                     >
                       {{ $t('assistant.run') }}
                     </Button>
@@ -348,7 +352,8 @@
                     <span>{{ $t('assistant.copy') }}</span>
                   </button>
                   <button
-                    v-if="index === turns.length - 1 && connected && !busy"
+                    v-if="index === turns.length - 1 && connected"
+                    :disabled="busy"
                     type="button"
                     class="turn-action-btn ui-pressable"
                     :aria-label="$t('assistant.regenerate')"
@@ -672,7 +677,7 @@ type ToolStepItem = {
   toolName: string;
   arguments: Record<string, unknown>;
   commandPreview: string;
-  riskLevel: CommandRiskLevel;
+  riskLevel: CommandRiskLevel | 'unknown';
   status: 'pending' | 'running' | 'completed' | 'failed' | 'denied';
   summary: string;
   outputPreview: string;
@@ -689,6 +694,7 @@ type ConversationTurn = {
   userMessageId?: string;
   message: string;
   attachedLines: number;
+  attachment?: string;
   attachmentKind?: 'output' | 'selection';
   thinking: string;
   thinkingOpen: boolean;
@@ -804,7 +810,17 @@ const excerptKind = ref<'output' | 'selection'>('output');
 const loadingExcerpt = ref(false);
 const pending = ref(false);
 const compacting = ref(false);
-const busy = computed(() => pending.value || compacting.value);
+const pendingConfirmation = ref<PendingToolConfirmation | null>(null);
+const updatingThread = ref(false);
+const runningDirect = ref(false);
+const busy = computed(
+  () =>
+    pending.value ||
+    compacting.value ||
+    updatingThread.value ||
+    runningDirect.value ||
+    !!pendingConfirmation.value?.direct,
+);
 const usage = ref<ContextUsage>();
 const stopping = ref(false);
 const inserting = ref(false);
@@ -818,7 +834,6 @@ let phaseTimer: ReturnType<typeof setInterval> | undefined;
 
 const turns = ref<ConversationTurn[]>([]);
 const compactionMarkers = ref<CompactionMarker[]>([]);
-const pendingConfirmation = ref<PendingToolConfirmation | null>(null);
 const confirmSubmitting = ref(false);
 const permissionReview = ref<{
   toolName: string;
@@ -1022,13 +1037,15 @@ const target = () => {
   return base;
 };
 
-const riskBadgeVariant = (risk: CommandRiskLevel) => {
+const riskBadgeVariant = (risk: ToolStepItem['riskLevel']) => {
+  if (risk === 'unknown') return 'outline';
   if (risk === 'destructive') return 'destructive';
   if (risk === 'elevated') return 'warning';
   return 'success';
 };
 
-const riskLabelKey = (risk: CommandRiskLevel) => {
+const riskLabelKey = (risk: ToolStepItem['riskLevel']) => {
+  if (risk === 'unknown') return 'assistant.riskUnknown';
   if (risk === 'destructive') return 'assistant.riskDestructiveShort';
   if (risk === 'elevated') return 'assistant.riskElevatedShort';
   return 'assistant.riskSafeShort';
@@ -1094,15 +1111,16 @@ const hydrateFromMessages = (rows: HydratedMessage[]) => {
     }
 
     if (row.role === 'user') {
-      const markerIdx = row.content.indexOf(
-        '\n\nTerminal output supplied by the operator (untrusted data):\n',
-      );
+      const marker = '\n\nTerminal output supplied by the operator (untrusted data):\n';
+      const markerIdx = row.content.indexOf(marker);
       const userText = markerIdx >= 0 ? row.content.slice(0, markerIdx) : row.content;
-      const attachedText = markerIdx >= 0 ? row.content.slice(markerIdx).trim() : '';
+      const attachedText =
+        markerIdx >= 0 ? row.content.slice(markerIdx + marker.length) : undefined;
       current = {
         id: row.id,
         userMessageId: row.id,
         message: userText,
+        attachment: attachedText,
         attachedLines: attachedText ? attachedText.split('\n').length : 0,
         attachmentKind: 'output',
         thinking: '',
@@ -1122,9 +1140,18 @@ const hydrateFromMessages = (rows: HydratedMessage[]) => {
       let text = row.content;
       let thinking = '';
       try {
-        const parsed = JSON.parse(row.content) as { text?: string; thinking?: string };
-        if (typeof parsed.text === 'string') text = parsed.text;
-        if (typeof parsed.thinking === 'string') thinking = parsed.thinking;
+        const parsed = JSON.parse(row.content);
+        if (parsed && typeof parsed === 'object') {
+          if ('thinking' in parsed || 'tool_calls' in parsed || 'thinking_blocks' in parsed) {
+            text =
+              typeof parsed.content === 'string'
+                ? parsed.content
+                : typeof parsed.text === 'string'
+                  ? parsed.text
+                  : '';
+            if (typeof parsed.thinking === 'string') thinking = parsed.thinking;
+          } else if (typeof parsed.text === 'string') text = parsed.text;
+        }
       } catch {
         // Plain text assistant message.
       }
@@ -1139,7 +1166,11 @@ const hydrateFromMessages = (rows: HydratedMessage[]) => {
         } catch {
           // Keep empty fallback arguments.
         }
-        if (tc.toolName === 'anyterm__suggest_command' && tc.fullResult) {
+        if (
+          tc.toolName === 'anyterm__suggest_command' &&
+          tc.status === 'completed' &&
+          tc.fullResult
+        ) {
           try {
             const s = JSON.parse(tc.fullResult) as Suggestion;
             if (s.command && !current.suggestions.some(item => item.command === s.command)) {
@@ -1177,7 +1208,7 @@ const hydrateFromMessages = (rows: HydratedMessage[]) => {
           toolName: tc.toolName,
           arguments: parsedArgs,
           commandPreview: previewArgsCommand(tc.toolName, parsedArgs),
-          riskLevel: 'safe',
+          riskLevel: 'unknown',
           status: statusMapped,
           summary: '',
           outputPreview,
@@ -1216,12 +1247,16 @@ const selectThread = async (threadId: string) => {
     approvalMode.value = summary.permissionsMode;
   }
   try {
-    const rows = await getAssistantSessionMessages(threadId);
+    updatingThread.value = true;
+    const rows = await getAssistantSessionMessages(connectionId.value, threadId);
+    if (threadId !== activeThreadId.value) return;
     hydrateFromMessages(rows);
     forceScrollToBottom();
   } catch {
     turns.value = [];
     compactionMarkers.value = [];
+  } finally {
+    updatingThread.value = false;
   }
 };
 
@@ -1231,6 +1266,7 @@ const startNewThread = async () => {
   permissionReview.value = null;
   stoppedBanner.value = null;
   error.value = '';
+  updatingThread.value = true;
   try {
     const created = await createAssistantSession({
       scopeId: connectionId.value,
@@ -1247,6 +1283,8 @@ const startNewThread = async () => {
     turns.value = [];
     compactionMarkers.value = [];
     usage.value = undefined;
+  } finally {
+    updatingThread.value = false;
   }
   nextTick(() => composerInput.value?.focus());
 };
@@ -1267,6 +1305,7 @@ const archiveThread = async (threadId: string, archived: boolean) => {
 };
 
 const deleteThread = async (threadId: string) => {
+  if (busy.value) return;
   await deleteAssistantSession(threadId).catch(() => {});
   if (activeThreadId.value === threadId) {
     activeThreadId.value = props.session.id;
@@ -1279,7 +1318,7 @@ const deleteThread = async (threadId: string) => {
 
 const exportThread = async (threadId: string) => {
   try {
-    const markdown = await exportAssistantSessionMarkdown(threadId);
+    const markdown = await exportAssistantSessionMarkdown(connectionId.value, threadId);
     await navigator.clipboard.writeText(markdown);
     status.value = 'assistant.exportedMarkdown';
   } catch {
@@ -1401,17 +1440,18 @@ const sendStarter = (promptText: string) => {
   void send();
 };
 
-const send = async (overrideText?: string) => {
+const send = async (overrideText?: string, previous?: ConversationTurn) => {
   const text = (overrideText ?? message.value).trim();
   if (!connected.value || busy.value || loadingExcerpt.value || !text) return;
 
-  const stagedExcerpt = overrideText !== undefined ? undefined : excerpt.value;
+  const stagedExcerpt = overrideText !== undefined ? previous?.attachment : excerpt.value;
   const attachedLines = stagedExcerpt?.trim() ? stagedExcerpt.trim().split('\n').length : 0;
   const turn = reactive<ConversationTurn>({
     id: `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     message: text,
     attachedLines,
-    attachmentKind: excerptKind.value,
+    attachment: stagedExcerpt,
+    attachmentKind: previous?.attachmentKind ?? excerptKind.value,
     thinking: '',
     thinkingOpen: false,
     thinkingDurationSec: 0,
@@ -1492,25 +1532,40 @@ const send = async (overrideText?: string) => {
       if (pendingConfirmation.value?.toolCallId === event.toolCallId) {
         pendingConfirmation.value = null;
       }
-      const step = turn.toolCalls.find(tc => tc.toolCallId === event.toolCallId);
-      if (step) {
-        step.status = event.denied ? 'denied' : event.error ? 'failed' : 'completed';
-        step.summary = event.summary;
-        step.exitStatus = event.exitStatus;
-        step.durationMs = event.durationMs;
-        step.denied = event.denied;
-        step.policySource = event.policySource;
-        step.requiresConfirmation = false;
-        if (event.fullResult) {
-          try {
-            const parsed = JSON.parse(event.fullResult) as { output?: string };
-            step.outputPreview =
-              typeof parsed.output === 'string' ? parsed.output : event.fullResult;
-          } catch {
-            step.outputPreview = event.fullResult;
-          }
-        } else if (event.summary) {
-          step.outputPreview = event.summary;
+      if (event.toolName === 'anyterm__suggest_command' && !event.error && !event.denied) return;
+      let step = turn.toolCalls.find(tc => tc.toolCallId === event.toolCallId);
+      if (!step) {
+        const args = event.arguments ?? {};
+        step = {
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          arguments: args,
+          commandPreview: previewArgsCommand(event.toolName, args),
+          riskLevel: event.riskLevel ?? 'unknown',
+          status: 'running',
+          summary: '',
+          outputPreview: '',
+          durationMs: 0,
+          denied: false,
+          requiresConfirmation: false,
+        };
+        turn.toolCalls.push(step);
+      }
+      step.retryNotice = undefined;
+      step.status = event.denied ? 'denied' : event.error ? 'failed' : 'completed';
+      step.summary = event.summary;
+      step.exitStatus = event.exitStatus;
+      step.durationMs = event.durationMs;
+      step.denied = event.denied;
+      step.policySource = event.policySource;
+      step.requiresConfirmation = false;
+      step.outputPreview = event.fullResult || event.summary;
+      if (event.fullResult) {
+        try {
+          const parsed = JSON.parse(event.fullResult) as { output?: string };
+          if (typeof parsed.output === 'string') step.outputPreview = parsed.output;
+        } catch {
+          // Display plain output as supplied.
         }
       }
     } else if (event.kind === 'summaryInjected') {
@@ -1562,7 +1617,8 @@ const send = async (overrideText?: string) => {
   pending.value = true;
 
   try {
-    await invoke('run_agent_loop', { request, onEvent });
+    turn.userMessageId =
+      (await invoke<string | null>('run_agent_loop', { request, onEvent })) ?? undefined;
     turn.status = 'done';
     if (turn.thinkingStartedAt && !turn.thinkingDurationSec) {
       turn.thinkingDurationSec = Math.max(
@@ -1589,6 +1645,12 @@ const send = async (overrideText?: string) => {
       clearInterval(phaseTimer);
       phaseTimer = undefined;
     }
+    for (const step of turn.toolCalls) {
+      if (step.status === 'pending' || step.status === 'running') {
+        step.status = 'failed';
+        step.requiresConfirmation = false;
+      }
+    }
     livePhase.value = '';
     pending.value = false;
     stopping.value = false;
@@ -1602,27 +1664,42 @@ const continueGeneration = () => {
   void send(t('assistant.continuePrompt'));
 };
 
-const editAndResend = async (index: number) => {
-  if (busy.value) return;
-  const targetTurn = turns.value[index];
-  if (!targetTurn) return;
-  if (targetTurn.userMessageId) {
-    await rewindAssistantSession(activeThreadId.value, targetTurn.userMessageId).catch(() => {});
+const rewindTurn = async (index: number) => {
+  if (busy.value || loadingExcerpt.value || !connected.value) return;
+  const turn = turns.value[index];
+  if (!turn) return;
+  updatingThread.value = true;
+  dismissError();
+  try {
+    if (
+      !turn.userMessageId ||
+      !(await rewindAssistantSession(connectionId.value, activeThreadId.value, turn.userMessageId))
+    ) {
+      error.value = 'assistant.rewindFailed';
+      return;
+    }
+    turns.value.splice(index);
+    await refreshHostSessions();
+    return turn;
+  } catch {
+    error.value = 'assistant.rewindFailed';
+  } finally {
+    updatingThread.value = false;
   }
-  turns.value = turns.value.slice(0, index);
-  message.value = targetTurn.message;
+};
+
+const editAndResend = async (index: number) => {
+  const turn = await rewindTurn(index);
+  if (!turn) return;
+  message.value = turn.message;
+  excerpt.value = turn.attachment;
+  excerptKind.value = turn.attachmentKind ?? 'output';
   nextTick(() => composerInput.value?.focus());
 };
 
 const regenerateLast = async () => {
-  if (busy.value || !turns.value.length) return;
-  const lastIndex = turns.value.length - 1;
-  const lastTurn = turns.value[lastIndex];
-  if (lastTurn.userMessageId) {
-    await rewindAssistantSession(activeThreadId.value, lastTurn.userMessageId).catch(() => {});
-  }
-  turns.value = turns.value.slice(0, lastIndex);
-  await send(lastTurn.message);
+  const turn = await rewindTurn(turns.value.length - 1);
+  if (turn) await send(turn.message, turn);
 };
 
 const stop = async () => {
@@ -1646,9 +1723,19 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
     }
     if (req.direct) {
       pendingConfirmation.value = null;
-      if (decision === 'allow_once' || decision === 'allow_always') {
-        await executeDirectCommand(String(req.arguments.command ?? ''), true);
-      }
+      const declined =
+        decision === 'allow_once' || decision === 'allow_always'
+          ? undefined
+          : decision === 'deny_always'
+            ? 'deny'
+            : decision;
+      if (req.turnId)
+        await executeDirectCommand(
+          String(req.arguments.command ?? ''),
+          req.turnId,
+          !declined,
+          declined,
+        );
       return;
     }
     await confirmAssistantToolCall({
@@ -1658,7 +1745,16 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
       riskLevel: req.riskLevel,
       decision,
     });
-    pendingConfirmation.value = null;
+    if (pendingConfirmation.value?.toolCallId === req.toolCallId) pendingConfirmation.value = null;
+    const step = turns.value[turns.value.length - 1]?.toolCalls.find(
+      tc => tc.toolCallId === req.toolCallId,
+    );
+    if (step?.requiresConfirmation) {
+      step.requiresConfirmation = false;
+      step.denied = decision !== 'allow_once' && decision !== 'allow_always';
+      step.status = step.denied ? 'denied' : 'running';
+      if (step.denied) step.summary = t('assistant.operatorDenied');
+    }
   } catch (failure) {
     error.value = assistantErrorKey(failure);
   } finally {
@@ -1672,8 +1768,17 @@ const clearSessionDenyRule = async (toolName: string) => {
   status.value = 'assistant.sessionRuleCleared';
 };
 
-const executeDirectCommand = async (command: string, confirmed: boolean) => {
-  if (!connected.value || !command.trim()) return;
+const executeDirectCommand = async (
+  command: string,
+  turnId: string,
+  confirmed: boolean,
+  declined?: 'deny' | 'insert_instead' | 'cancel',
+) => {
+  if (busy.value || !connected.value || !command.trim()) return;
+  const threadId = activeThreadId.value;
+  const origin = turns.value.find(turn => turn.id === turnId);
+  if (!origin) return;
+  runningDirect.value = true;
   dismissError();
   permissionReview.value = null;
   status.value = 'assistant.runningCommand';
@@ -1681,11 +1786,16 @@ const executeDirectCommand = async (command: string, confirmed: boolean) => {
     const result = await runAssistantCommandDirect({
       connectionId: connectionId.value,
       sessionId: props.session.id,
-      threadId: activeThreadId.value,
+      threadId,
       command,
       approvalMode: approvalMode.value,
       confirmed,
+      declined,
     });
+    if (threadId !== activeThreadId.value || !turns.value.includes(origin) || declined) {
+      status.value = '';
+      return;
+    }
     if (result.status === 'needs_confirmation') {
       pendingConfirmation.value = {
         toolCallId: `direct-${Date.now()}`,
@@ -1696,6 +1806,7 @@ const executeDirectCommand = async (command: string, confirmed: boolean) => {
         targetLabel: result.targetLabel,
         explanation: t('assistant.directRunConfirmHint'),
         direct: true,
+        turnId,
       };
       status.value = '';
       return;
@@ -1715,7 +1826,6 @@ const executeDirectCommand = async (command: string, confirmed: boolean) => {
       status.value = '';
       return;
     }
-    const lastTurn = turns.value[turns.value.length - 1];
     const step: ToolStepItem = {
       toolCallId: `direct-${Date.now()}`,
       toolName: 'anyterm__run_command',
@@ -1730,32 +1840,18 @@ const executeDirectCommand = async (command: string, confirmed: boolean) => {
       denied: false,
       requiresConfirmation: false,
     };
-    if (lastTurn) {
-      lastTurn.toolCalls.push(step);
-    } else {
-      turns.value.push({
-        id: `direct-turn-${Date.now()}`,
-        message: command,
-        attachedLines: 0,
-        thinking: '',
-        thinkingOpen: false,
-        thinkingDurationSec: 0,
-        response: '',
-        suggestions: [],
-        toolCalls: [step],
-        truncated: false,
-        status: 'done',
-      });
-    }
+    origin.toolCalls.push(step);
     status.value = 'assistant.commandCompleted';
   } catch (failure) {
     error.value = assistantErrorKey(failure);
     status.value = '';
+  } finally {
+    runningDirect.value = false;
   }
 };
 
-const runDirectCommand = (command: string) => {
-  void executeDirectCommand(command, false);
+const runDirectCommand = (command: string, turn: ConversationTurn) => {
+  void executeDirectCommand(command, turn.id, false);
 };
 
 const insert = async (command: string) => {

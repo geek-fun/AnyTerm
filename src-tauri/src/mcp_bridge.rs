@@ -1,6 +1,5 @@
 use crate::{
-    agent, agent_provider, ai_permissions, hosts, monitoring, port_forwarding, sftp,
-    terminal_context, SshSessions,
+    agent, ai_permissions, hosts, monitoring, port_forwarding, sftp, terminal_context, SshSessions,
 };
 use axum::{
     extract::{Request, State as HttpState},
@@ -45,12 +44,40 @@ const SFTP_WRITE: &str = "anyterm__sftp_write";
 const HOST_RESOURCES: &str = "anyterm__host_resources";
 const LIST_FORWARDING: &str = "anyterm__list_forwarding_rules";
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Grant {
     pub read_output: bool,
     pub open_session: bool,
     pub run_command: bool,
+    #[serde(flatten)]
+    pub tools: terminal_context::McpTools,
+}
+
+impl Grant {
+    pub(crate) fn from_policy(p: &terminal_context::AiPermissionPolicy) -> Self {
+        if p.access_level == terminal_context::AiAccessLevel::NoAccess {
+            return Self::default();
+        }
+        let allowed = |name| match p.capability_override(name) {
+            Some("deny") => false,
+            Some("ask") => matches!(name, RUN | OPEN | SFTP_WRITE),
+            _ => true,
+        };
+        Self {
+            read_output: p.mcp_read_output && allowed(READ),
+            open_session: p.mcp_open_session && allowed(OPEN),
+            run_command: p.mcp_run_command && allowed(RUN),
+            tools: terminal_context::McpTools {
+                sftp_list: p.mcp_tools.sftp_list && allowed(SFTP_LIST),
+                sftp_read: p.mcp_tools.sftp_read && allowed(SFTP_READ),
+                sftp_write: p.mcp_tools.sftp_write && allowed(SFTP_WRITE),
+                host_resources: p.mcp_tools.host_resources && allowed(HOST_RESOURCES),
+                list_forwarding_rules: p.mcp_tools.list_forwarding_rules
+                    && allowed(LIST_FORWARDING),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -60,15 +87,26 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    fn shareable(&self, host_id: &str) -> bool {
+        [READ, SFTP_LIST, SFTP_READ, SFTP_WRITE, HOST_RESOURCES]
+            .iter()
+            .any(|name| self.allows(name, host_id))
+    }
+
     fn allows(&self, name: &str, id: &str) -> bool {
         if !self.enabled {
             return false;
         }
         self.hosts.get(id).is_some_and(|grant| match name {
-            READ | SFTP_LIST | SFTP_READ | HOST_RESOURCES | LIST_FORWARDING => grant.read_output,
+            READ => grant.read_output,
+            SFTP_LIST => grant.tools.sftp_list,
+            SFTP_READ => grant.tools.sftp_read,
+            SFTP_WRITE => grant.tools.sftp_write,
+            HOST_RESOURCES => grant.tools.host_resources,
+            LIST_FORWARDING => grant.tools.list_forwarding_rules,
             OPEN => grant.open_session,
-            RUN | SFTP_WRITE => grant.run_command,
-            LIST => grant.read_output || grant.open_session || grant.run_command,
+            RUN => grant.run_command,
+            LIST => *grant != Grant::default(),
             _ => false,
         })
     }
@@ -105,6 +143,32 @@ struct RequestView {
     host_label: String,
     session_id: Option<String>,
     command: Option<String>,
+    file_write: Option<sftp::FileWrite>,
+}
+
+impl Inner {
+    fn session_allowed(&self, tool: &str, host_id: &str, session: Option<&str>) -> bool {
+        !matches!(
+            tool,
+            READ | SFTP_LIST | SFTP_READ | SFTP_WRITE | HOST_RESOURCES
+        ) || session.is_some_and(|id| self.shared.get(id).is_some_and(|host| host == host_id))
+    }
+
+    fn replace_access(&mut self, access: Access) {
+        self.shared.retain(|_, host| {
+            access.shareable(host) && access.hosts.get(host) == self.access.hosts.get(host)
+        });
+        self.pending.retain(|_, pending| {
+            let view = &pending.view;
+            access.allows(&view.name, &view.connection_id)
+                && (view.name != SFTP_WRITE
+                    || view
+                        .session_id
+                        .as_ref()
+                        .is_some_and(|id| self.shared.get(id) == Some(&view.connection_id)))
+        });
+        self.access = access;
+    }
 }
 
 struct Pending {
@@ -226,8 +290,16 @@ fn is_authenticated(inner: &Inner, headers: &HeaderMap) -> bool {
         })
 }
 
-fn grants_request(inner: &Inner, headers: &HeaderMap, tool: &str, host_id: &str) -> bool {
-    is_authenticated(inner, headers) && inner.access.allows(tool, host_id)
+fn grants_request(
+    inner: &Inner,
+    headers: &HeaderMap,
+    tool: &str,
+    host_id: &str,
+    session: Option<&str>,
+) -> bool {
+    is_authenticated(inner, headers)
+        && inner.access.allows(tool, host_id)
+        && inner.session_allowed(tool, host_id, session)
 }
 
 pub(crate) fn catalog() -> Vec<Value> {
@@ -258,25 +330,25 @@ pub(crate) fn catalog() -> Vec<Value> {
         }),
         json!({
             "name": SFTP_LIST,
-            "description": "List files and directories over SFTP for an active approved SSH session.",
+            "description": "List files and directories over SFTP for an explicitly shared SSH session.",
             "metadata": {"riskLevel": "safe"},
             "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "path": {"type": "string"}}, "required": ["connection_id", "session_id"], "additionalProperties": false}
         }),
         json!({
             "name": SFTP_READ,
-            "description": "Read a bounded redacted UTF-8 text file over SFTP for an active approved SSH session.",
+            "description": "Read a bounded redacted UTF-8 text file over SFTP for an explicitly shared SSH session.",
             "metadata": {"riskLevel": "safe"},
             "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "path": {"type": "string"}}, "required": ["connection_id", "session_id", "path"], "additionalProperties": false}
         }),
         json!({
             "name": SFTP_WRITE,
-            "description": "Write a UTF-8 text file over SFTP for an active approved SSH session. Requires operator approval in AnyTerm.",
+            "description": "Create a UTF-8 file or replace it with the exact revision returned by sftp_read (64 KiB maximum). Requires a shared tab and operator approval.",
             "metadata": {"riskLevel": "elevated"},
             "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}, "revision": {"type": "string"}}, "required": ["connection_id", "session_id", "path", "content"], "additionalProperties": false}
         }),
         json!({
             "name": HOST_RESOURCES,
-            "description": "Sample CPU, memory, disk, uptime, latency, and network telemetry on an active approved SSH session.",
+            "description": "Sample CPU, memory, disk, uptime, latency, and network telemetry on an explicitly shared SSH session.",
             "metadata": {"riskLevel": "safe"},
             "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}}, "required": ["connection_id", "session_id"], "additionalProperties": false}
         }),
@@ -464,7 +536,11 @@ async fn dispatch(
     let Some(connection_id) = input.connection_id.as_deref() else {
         return Response::error(400, "connection_id is required.");
     };
-    let is_granted = || grants_request(&state.inner.lock().unwrap(), headers, name, connection_id);
+    let session_id = input.args.get("session_id").and_then(Value::as_str);
+    let is_granted = || {
+        let inner = state.inner.lock().unwrap();
+        grants_request(&inner, headers, name, connection_id, session_id)
+    };
     if !is_granted() {
         return Response::error(
             403,
@@ -492,14 +568,10 @@ async fn dispatch(
         };
     }
 
-    let session_id = input.args.get("session_id").and_then(Value::as_str);
     if name != OPEN {
         let Some(session_id) = session_id else {
             return Response::error(400, "session_id is required.");
         };
-        if name == READ && !state.inner.lock().unwrap().shared.contains_key(session_id) {
-            return Response::error(403, "This terminal tab has not been shared in AnyTerm.");
-        }
         let output = sessions
             .0
             .lock()
@@ -512,14 +584,7 @@ async fn dispatch(
         };
         if name == READ {
             let excerpt = output.excerpt();
-            if !state.inner.lock().is_ok_and(|inner| {
-                grants_request(&inner, headers, READ, connection_id)
-                    && inner
-                        .shared
-                        .get(session_id)
-                        .is_some_and(|id| id == connection_id)
-            }) || !still_same_host()
-            {
+            if !is_granted() || !still_same_host() {
                 return Response::error(403, "Terminal access was revoked.");
             }
             return Response::ok(json!({"output": excerpt}));
@@ -530,7 +595,9 @@ async fn dispatch(
                 .get("path")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            return match sftp::list_for_session(&sessions, connection_id, session_id, path).await {
+            return match sftp::list_for_session(&sessions, connection_id, &target, session_id, path)
+                .await
+            {
                 Ok(dir) if is_granted() && still_same_host() => Response::ok(json!(dir)),
                 Ok(_) => Response::error(403, "Host access was revoked."),
                 Err(error) => Response::error(409, error),
@@ -540,8 +607,14 @@ async fn dispatch(
             let Some(path) = input.args.get("path").and_then(Value::as_str) else {
                 return Response::error(400, "path is required.");
             };
-            return match sftp::read_text_for_session(&sessions, connection_id, session_id, path)
-                .await
+            return match sftp::read_text_for_session(
+                &sessions,
+                connection_id,
+                &target,
+                session_id,
+                path,
+            )
+            .await
             {
                 Ok(doc) if is_granted() && still_same_host() => Response::ok(json!({
                     "path": path,
@@ -557,6 +630,7 @@ async fn dispatch(
             return match monitoring::sample_for_session(
                 &sessions,
                 connection_id,
+                &target,
                 session_id,
                 &mut cancel_rx,
             )
@@ -574,16 +648,13 @@ async fn dispatch(
     if name == RUN && command.is_none_or(|command| command_policy.validate(command).is_err()) {
         return Response::error(400, "The command is invalid or blocked by AnyTerm.");
     }
-    let write_summary = if name == SFTP_WRITE {
-        let Some(path) = input.args.get("path").and_then(Value::as_str) else {
-            return Response::error(400, "path is required.");
-        };
-        if input.args.get("content").and_then(Value::as_str).is_none() {
-            return Response::error(400, "content is required.");
+    let file_write = if name == SFTP_WRITE {
+        match sftp::FileWrite::parse(&input.args) {
+            Ok(write) => Some(write),
+            Err(error) => return Response::error(400, error),
         }
-        Some(format!("sftp_write {path}"))
     } else {
-        command.map(str::to_owned)
+        None
     };
     // Request review presents the actual endpoint. A saved host can be edited
     // while a confirmation is open, so its identity is checked again afterward.
@@ -594,7 +665,8 @@ async fn dispatch(
         connection_id: connection_id.into(),
         host_label: target.label(),
         session_id: session_id.map(str::to_owned),
-        command: write_summary,
+        command: command.filter(|_| name == RUN).map(str::to_owned),
+        file_write: file_write.clone(),
     };
     let approved_id = match request_review(app, state, headers, request, audit).await {
         Ok(approved_id) => approved_id,
@@ -638,30 +710,15 @@ async fn dispatch(
     if session_id != Some(approved_id.as_str()) {
         return Response::error(400, "The approved terminal does not match the request.");
     }
-    if name == SFTP_WRITE {
-        let path = input
-            .args
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let content = input
-            .args
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let revision = input
-            .args
-            .get("revision")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+    if let Some(write) = file_write {
+        let path = write.path.clone();
         return match sftp::write_text_for_session(
             &sessions,
             connection_id,
+            &target,
             &approved_id,
-            path,
-            content,
-            revision,
+            write,
+            &|| is_granted() && still_same_host() && crate::account::check_current(app),
         )
         .await
         {
@@ -696,7 +753,13 @@ async fn request_review(
     {
         let mut inner = state.inner.lock().unwrap();
         if inner.pending.len() >= 16
-            || !grants_request(&inner, headers, &view.name, &view.connection_id)
+            || !grants_request(
+                &inner,
+                headers,
+                &view.name,
+                &view.connection_id,
+                view.session_id.as_deref(),
+            )
         {
             return Err(Response::error(
                 403,
@@ -824,12 +887,15 @@ pub(crate) fn restore(app: AppHandle) {
             .and_then(|store| store.get("access"))
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
-        let config = agent_provider::load_config(&app).await.unwrap_or_default();
-        access.hosts = ai_permissions::migrate_and_load_mcp_grants(
-            &app,
-            &access.hosts,
-            &config.permission_defaults,
-        );
+        let Ok(grants) = ai_permissions::load_mcp_grants(&app, &access.hosts) else {
+            log::error!("MCP permissions unavailable");
+            return;
+        };
+        if !access.hosts.is_empty() && save_enabled(&app, access.enabled).is_err() {
+            log::error!("Could not retire legacy MCP permissions");
+            return;
+        }
+        access.hosts = grants;
         let mut server = if access.enabled && crate::account::require(&app).await.is_ok() {
             start(&app).await.ok()
         } else {
@@ -895,40 +961,35 @@ pub(crate) async fn save_mcp_access(
     } else {
         None
     };
-    let grants_snapshot = {
+    let previous = runtime.inner.lock().unwrap().access.clone();
+    let save = (|| {
+        if access.enabled && !crate::account::check_current(&app) {
+            return Err("ACCOUNT_ULTIMATE_REQUIRED");
+        }
+        if previous.enabled != access.enabled {
+            save_enabled(&app, access.enabled)?;
+        }
+        if previous.hosts != access.hosts {
+            ai_permissions::sync_mcp_grants_to_hosts(&app, &previous.hosts, &access.hosts)?;
+        }
+        ai_permissions::load_mcp_grants(&app, &BTreeMap::new())
+    })();
+    let hosts = match save {
+        Ok(hosts) => hosts,
+        Err(err) => {
+            if let Some(server) = started {
+                discard_server(&app, server);
+            }
+            return Err(err.to_owned());
+        }
+    };
+    {
         let mut inner = runtime.inner.lock().unwrap();
         if access.enabled && !crate::account::check_current(&app) {
             if let Some(server) = started {
                 discard_server(&app, server);
             }
             return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
-        }
-        let save = (|| {
-            let store = app
-                .store_builder(ACCESS_STORE)
-                .disable_auto_save()
-                .build()
-                .map_err(|_| "MCP_SAVE_FAILED")?;
-            let previous = store.get("access");
-            store.set(
-                "access",
-                serde_json::to_value(&access).map_err(|_| "MCP_SAVE_FAILED")?,
-            );
-            if store.save().is_err() {
-                if let Some(previous) = previous {
-                    store.set("access", previous);
-                } else {
-                    store.delete("access");
-                }
-                return Err("MCP_SAVE_FAILED");
-            }
-            Ok(())
-        })();
-        if let Err(error) = save {
-            if let Some(server) = started {
-                discard_server(&app, server);
-            }
-            return Err(error.into());
         }
         if let Some(server) = started {
             inner.server = Some(server);
@@ -938,50 +999,42 @@ pub(crate) async fn save_mcp_access(
                 discard_server(&app, server);
             }
         }
-        inner
-            .pending
-            .retain(|_, request| access.allows(&request.view.name, &request.view.connection_id));
-        inner
-            .shared
-            .retain(|_, connection_id| access.allows(READ, connection_id));
-        let grants_snapshot = access.hosts.clone();
-        inner.access = access;
-        grants_snapshot
-    };
-    let config = agent_provider::load_config(&app).await.unwrap_or_default();
-    ai_permissions::sync_mcp_grants_to_hosts(&app, &grants_snapshot, &config.permission_defaults);
+        inner.replace_access(Access {
+            enabled: access.enabled,
+            hosts,
+        });
+    }
     changed(&app);
     Ok(status(&runtime))
 }
 
-/// Sync updated per-host `ai_permissions` (saved in Host Settings or Permission Review)
-/// directly into the live MCP runtime grants so both views stay unified.
-pub(crate) fn sync_host_policy_from_storage(
-    app: &AppHandle,
-    host_id: &str,
-    ai_permissions_raw: Option<&str>,
-) {
-    let Some(policy) = ai_permissions_raw
-        .and_then(|raw| serde_json::from_str::<terminal_context::AiPermissionPolicy>(raw).ok())
-        .map(terminal_context::AiPermissionPolicy::normalized)
-    else {
-        return;
-    };
-    let grant = Grant {
-        read_output: policy.mcp_read_output && policy.assistant_enabled(),
-        open_session: policy.mcp_open_session && policy.assistant_enabled(),
-        run_command: policy.mcp_run_command && policy.assistant_enabled(),
-    };
+// The bridge store retains only the switch after the one-time grant migration.
+fn save_enabled(app: &AppHandle, enabled: bool) -> crate::storage::Result<()> {
+    let store = app
+        .store_builder(ACCESS_STORE)
+        .disable_auto_save()
+        .build()
+        .map_err(|_| "MCP_SAVE_FAILED")?;
+    let previous = store.get("access");
+    store.set("access", json!({"enabled": enabled, "hosts": {}}));
+    if store.save().is_err() {
+        if let Some(previous) = previous {
+            store.set("access", previous);
+        } else {
+            store.delete("access");
+        }
+        return Err("MCP_SAVE_FAILED");
+    }
+    Ok(())
+}
+
+pub(crate) async fn refresh_grants(app: &AppHandle) {
     let state = app.state::<Runtime>();
+    let _update = state.update.lock().await;
+    let hosts = ai_permissions::load_mcp_grants(app, &BTreeMap::new()).unwrap_or_default();
     let mut inner = state.inner.lock().unwrap();
-    inner.access.hosts.insert(host_id.to_owned(), grant);
-    let access_snapshot = inner.access.clone();
-    inner.pending.retain(|_, request| {
-        access_snapshot.allows(&request.view.name, &request.view.connection_id)
-    });
-    inner
-        .shared
-        .retain(|_, connection_id| access_snapshot.allows(READ, connection_id));
+    let enabled = inner.access.enabled;
+    inner.replace_access(Access { enabled, hosts });
     drop(inner);
     changed(app);
 }
@@ -996,17 +1049,24 @@ pub(crate) async fn share_mcp_terminal(
     shared: bool,
 ) -> Result<Status, String> {
     if shared {
-        sessions.output(&connection_id, &session_id).await?;
+        let identity = hosts::review_identity(&app, &connection_id)?;
+        sessions
+            .output(&connection_id, &identity, &session_id)
+            .await?;
     }
     {
         let mut inner = runtime.inner.lock().unwrap();
         if shared {
-            if !inner.access.allows(READ, &connection_id) {
+            if !inner.access.shareable(&connection_id) {
                 return Err("MCP_ACCESS_DENIED".into());
             }
             inner.shared.insert(session_id, connection_id);
         } else {
             inner.shared.remove(&session_id);
+            inner.pending.retain(|_, pending| {
+                pending.view.name != SFTP_WRITE
+                    || pending.view.session_id.as_ref() != Some(&session_id)
+            });
         }
     }
     changed(&app);
@@ -1047,6 +1107,11 @@ pub(crate) async fn resolve_mcp_request(
         if approved_session_id.is_some() {
             let view = &pending.view;
             if !inner.access.allows(&view.name, &view.connection_id)
+                || !inner.session_allowed(
+                    &view.name,
+                    &view.connection_id,
+                    view.session_id.as_deref(),
+                )
                 || (matches!(view.name.as_str(), RUN | SFTP_WRITE)
                     && view.session_id != approved_session_id)
             {
@@ -1290,6 +1355,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn legacy_grants_do_not_include_files_or_telemetry() {
+        let mut access: Access = serde_json::from_value(json!({"enabled": true, "hosts": {"a": {"readOutput":true,"openSession":true,"runCommand":true}}})).unwrap();
+        for name in [
+            SFTP_LIST,
+            SFTP_READ,
+            SFTP_WRITE,
+            HOST_RESOURCES,
+            LIST_FORWARDING,
+        ] {
+            assert!(!access.allows(name, "a"));
+        }
+        let mut p = terminal_context::AiPermissionPolicy::from_level(
+            terminal_context::AiAccessLevel::Custom,
+        );
+        p.mcp_tools.sftp_read = true;
+        access.hosts.insert("a".into(), Grant::from_policy(&p));
+        assert!(access.allows(SFTP_READ, "a"));
+        assert!(!access.allows(SFTP_WRITE, "a"));
+        p.capability_overrides.insert("sftp".into(), "deny".into());
+        access.hosts.insert("a".into(), Grant::from_policy(&p));
+        assert!(!access.allows(SFTP_READ, "a"));
+        let mut inner = Inner {
+            access,
+            ..Default::default()
+        };
+        inner.shared.insert("tab".into(), "a".into());
+        for tool in [READ, SFTP_LIST, SFTP_READ, SFTP_WRITE, HOST_RESOURCES] {
+            assert!(!inner.session_allowed(tool, "a", None));
+            assert!(!inner.session_allowed(tool, "a", Some("unshared")));
+            assert!(!inner.session_allowed(tool, "other", Some("tab")));
+            assert!(inner.session_allowed(tool, "a", Some("tab")));
+        }
+        inner.replace_access(Access::default());
+        assert!(inner.shared.is_empty());
+    }
+
     #[tokio::test]
     async fn old_session_token_cannot_use_reenabled_host_grants() {
         let server = Server {
@@ -1314,22 +1416,78 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "127.0.0.1:9122".parse().unwrap());
         headers.insert(header::AUTHORIZATION, "Bearer old-fixture".parse().unwrap());
-        assert!(grants_request(&inner, &headers, READ, "host-a"));
-        assert!(!grants_request(&inner, &headers, READ, "host-b"));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
+        inner.shared.insert("tab".into(), "host-a".into());
+        assert!(grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-b",
+            Some("tab")
+        ));
         inner.access.enabled = false;
-        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
         inner.server.as_mut().unwrap().token = "new-fixture".into();
         inner.access.enabled = true;
-        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
         headers.insert(header::AUTHORIZATION, "Bearer new-fixture".parse().unwrap());
-        assert!(grants_request(&inner, &headers, READ, "host-a"));
+        assert!(grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
         headers.insert(header::HOST, "LOCALHOST:9122".parse().unwrap());
-        assert!(grants_request(&inner, &headers, READ, "host-a"));
+        assert!(grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
         headers.insert(header::HOST, "a1.rebind.test:9122".parse().unwrap());
-        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
         headers.insert(header::HOST, "127.0.0.1:9122".parse().unwrap());
         headers.insert(header::ORIGIN, "https://fixture.example".parse().unwrap());
-        assert!(!grants_request(&inner, &headers, READ, "host-a"));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
         inner.server.unwrap().task.abort();
     }
 

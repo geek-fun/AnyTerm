@@ -468,38 +468,51 @@ pub(crate) async fn exec_local_command(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn local shell command: {e}"))?;
     let mut cancel_rx = cancel.clone();
     let deadline = Duration::from_secs(timeout_secs.clamp(5, 120));
 
-    let output_res = tokio::select! {
+    let stdout = child.stdout.take().ok_or("Missing command stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing command stderr")?;
+    let output = terminal_context::Output::default();
+    let drain = async {
+        let (status, _, _) = tokio::try_join!(
+            child.wait(),
+            drain_command_output(stdout, &output),
+            drain_command_output(stderr, &output),
+        )?;
+        Ok::<_, std::io::Error>(status)
+    };
+    let status = tokio::select! {
         biased;
-        _ = cancel_rx.wait_for(|v| *v) => Err("cancelled".to_string()),
-        res = tokio::time::timeout(deadline, child.wait_with_output()) => {
-            match res {
-                Ok(Ok(out)) => Ok(out),
-                Ok(Err(e)) => Err(format!("Local command I/O error: {e}")),
-                Err(_) => Err(format!("Local command timed out after {}s", deadline.as_secs())),
-            }
-        }
-    }?;
-
+        _ = cancel_rx.wait_for(|v| *v) => return Err("cancelled".into()),
+        res = tokio::time::timeout(deadline, drain) => res
+            .map_err(|_| format!("Local command timed out after {}s", deadline.as_secs()))?
+            .map_err(|e| format!("Local command I/O error: {e}"))?,
+    };
     let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-    let buf = terminal_context::Output::default();
-    if !output_res.stdout.is_empty() {
-        buf.append(&output_res.stdout);
-    }
-    if !output_res.stderr.is_empty() {
-        if !output_res.stdout.is_empty() {
-            buf.append(b"\n");
+    Ok((
+        output.excerpt_with_options(None, redact_secrets),
+        status.code().map(|c| c as u32),
+        elapsed_ms,
+    ))
+}
+
+async fn drain_command_output(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    output: &terminal_context::Output,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut chunk = [0; 8192];
+    loop {
+        let count = pipe.read(&mut chunk).await?;
+        if count == 0 {
+            return Ok(());
         }
-        buf.append(&output_res.stderr);
+        output.append(&chunk[..count]);
     }
-    let text = buf.excerpt_with_options(None, redact_secrets);
-    let code = output_res.status.code().map(|c| c as u32);
-    Ok((text, code, elapsed_ms))
 }
 
 #[cfg(test)]

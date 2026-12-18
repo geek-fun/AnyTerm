@@ -129,9 +129,22 @@ pub(crate) struct AiPermissionPolicy {
     pub mcp_open_session: bool,
     #[serde(default)]
     pub mcp_run_command: bool,
+    #[serde(default)]
+    pub mcp_tools: McpTools,
     /// Optional additive per-capability or per-domain overrides ("allow" | "ask" | "deny").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capability_overrides: BTreeMap<String, String>,
+}
+
+/// New MCP capabilities require separate opt-in, including on upgraded installations.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct McpTools {
+    pub sftp_list: bool,
+    pub sftp_read: bool,
+    pub sftp_write: bool,
+    pub host_resources: bool,
+    pub list_forwarding_rules: bool,
 }
 
 fn default_true() -> bool {
@@ -155,6 +168,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: false,
                 mcp_open_session: false,
                 mcp_run_command: false,
+                mcp_tools: McpTools::default(),
                 capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::ReadOnly => Self {
@@ -165,6 +179,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: false,
                 mcp_run_command: false,
+                mcp_tools: McpTools::default(),
                 capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::ReadModify => Self {
@@ -175,6 +190,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: true,
                 mcp_run_command: false,
+                mcp_tools: McpTools::default(),
                 capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::FullAccess => Self {
@@ -185,6 +201,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: true,
                 mcp_run_command: true,
+                mcp_tools: McpTools::default(),
                 capability_overrides: BTreeMap::new(),
             },
             AiAccessLevel::Custom => Self {
@@ -195,6 +212,7 @@ impl AiPermissionPolicy {
                 mcp_read_output: true,
                 mcp_open_session: true,
                 mcp_run_command: false,
+                mcp_tools: McpTools::default(),
                 capability_overrides: BTreeMap::new(),
             },
         }
@@ -256,87 +274,6 @@ static DESTRUCTIVE_PATTERNS: LazyLock<RegexSet> = LazyLock::new(|| {
     .unwrap()
 });
 
-static SAFE_SIMPLE_COMMANDS: &[&str] = &[
-    "ls",
-    "ll",
-    "la",
-    "pwd",
-    "cat",
-    "head",
-    "tail",
-    "less",
-    "more",
-    "grep",
-    "egrep",
-    "fgrep",
-    "rg",
-    "ag",
-    "wc",
-    "sort",
-    "uniq",
-    "cut",
-    "tr",
-    "column",
-    "jq",
-    "yq",
-    "ps",
-    "top",
-    "htop",
-    "pgrep",
-    "df",
-    "du",
-    "free",
-    "uptime",
-    "uname",
-    "whoami",
-    "id",
-    "w",
-    "who",
-    "last",
-    "hostname",
-    "date",
-    "cal",
-    "stat",
-    "file",
-    "which",
-    "whereis",
-    "type",
-    "readlink",
-    "realpath",
-    "basename",
-    "dirname",
-    "lsblk",
-    "lscpu",
-    "lsmem",
-    "lspci",
-    "lsusb",
-    "lsof",
-    "ss",
-    "netstat",
-    "dig",
-    "nslookup",
-    "host",
-    "ping",
-    "traceroute",
-    "tracepath",
-    "mtr",
-    "whois",
-    "journalctl",
-    "dmesg",
-    "echo",
-    "printf",
-    "true",
-    "false",
-    "test",
-    "diff",
-    "cmp",
-    "md5sum",
-    "sha256sum",
-    "shasum",
-    "tree",
-    "ncdu",
-];
-
 fn split_shell_segments(command: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0usize;
@@ -384,287 +321,90 @@ fn split_shell_segments(command: &str) -> Vec<&str> {
     segments
 }
 
-fn segment_has_output_redirect(segment: &str) -> bool {
-    let mut in_single = false;
-    let mut in_double = false;
-    let chars: Vec<char> = segment.chars().collect();
-    for (idx, &ch) in chars.iter().enumerate() {
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
-        } else if ch == '"' && !in_single {
-            in_double = !in_double;
-        } else if ch == '>' && !in_single && !in_double {
-            // Allow `2>&1` stderr-to-stdout redirection in read-only pipelines.
-            let prev = idx.checked_sub(1).and_then(|i| chars.get(i)).copied();
-            let next1 = chars.get(idx + 1).copied();
-            let next2 = chars.get(idx + 2).copied();
-            if prev == Some('2') && next1 == Some('&') && next2 == Some('1') {
-                continue;
-            }
-            return true;
-        }
-    }
-    false
-}
-
-fn has_unquoted_subshell_or_substitution(command: &str) -> bool {
-    let bytes = command.as_bytes();
-    let mut in_single = false;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && !in_single && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if b == b'\'' {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if !in_single {
-            if b == b'`' || b == b'\n' || b == b'\r' {
-                return true;
-            }
-            if matches!(bytes.get(i..i + 2), Some(b"$(") | Some(b"<(") | Some(b">(")) {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    // Unclosed single quote or unquoted subshell grouping is ambiguous -> fail closed.
-    if in_single {
-        return true;
-    }
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && !in_single && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-        } else if b == b'"' && !in_single {
-            in_double = !in_double;
-        } else if !in_single && !in_double && matches!(b, b'(' | b')' | b'&') {
-            if b == b'&' {
-                if bytes.get(i..i + 2) == Some(b"&&") {
-                    i += 2;
-                    continue;
-                }
-                // Allow `2>&1`
-                if i >= 2 && bytes.get(i - 2..=i + 1) == Some(b"2>&1") {
-                    i += 1;
-                    continue;
-                }
-            }
-            return true;
-        }
-        i += 1;
-    }
-    in_double
-}
-
+// Only accept literal argument forms we understand. A command name alone says
+// nothing about an invocation's effects (e.g. sort -o or git branch <name>).
 fn classify_segment(segment: &str) -> RiskLevel {
-    if segment.is_empty() {
-        return RiskLevel::Safe;
+    let mut words = segment.split_whitespace();
+    let Some(command) = words.next() else {
+        return RiskLevel::Elevated;
+    };
+    let args: Vec<_> = words.collect();
+    if command == "awk" {
+        static PRINT_FIELDS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^awk +'\{print +\$[0-9]+( *, *\$[0-9]+)*\}'$").unwrap());
+        return if PRINT_FIELDS.is_match(segment) {
+            RiskLevel::Safe
+        } else {
+            RiskLevel::Elevated
+        };
     }
-    if segment_has_output_redirect(segment) {
+    if segment.contains(['\'', '$', '{', '}']) {
         return RiskLevel::Elevated;
     }
-    let tokens: Vec<&str> = segment.split_whitespace().collect();
-    // Skip leading env assignments like `LC_ALL=C grep ...`
-    let cmd_index = tokens
-        .iter()
-        .position(|tok| !tok.contains('=') || tok.starts_with('-'))
-        .unwrap_or(0);
-    let Some(raw_cmd) = tokens.get(cmd_index) else {
-        return RiskLevel::Safe;
+    let simple_flags = |options: &str| {
+        args.iter().all(|arg| {
+            !arg.starts_with('-')
+                || arg
+                    .strip_prefix('-')
+                    .is_some_and(|s| s.chars().all(|c| options.contains(c)))
+        })
     };
-    let cmd = raw_cmd.rsplit('/').next().unwrap_or(raw_cmd);
-    let sub = tokens.get(cmd_index + 1).copied().unwrap_or("");
-    let rest = &tokens[cmd_index + 1..];
-
-    if SAFE_SIMPLE_COMMANDS.contains(&cmd) {
-        return RiskLevel::Safe;
-    }
-
-    match cmd {
-        "find" => {
-            let mutating = rest
-                .iter()
-                .any(|arg| matches!(*arg, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"));
-            if mutating {
-                RiskLevel::Elevated
-            } else {
-                RiskLevel::Safe
-            }
+    let safe = match command {
+        "pwd" | "whoami" | "uptime" | "true" | "false" | "date" | "hostname" => args.is_empty(),
+        "uname" | "id" | "ls" | "cat" | "wc" | "du" | "df" | "free" | "ps" | "lsblk" | "lscpu"
+        | "head" | "tail" | "grep" | "echo" | "readlink" | "basename" | "dirname" | "stat"
+        | "sha256sum" | "md5sum" | "pgrep" => true,
+        "sort" => {
+            simple_flags("bnrfku0123456789")
+                && !args
+                    .iter()
+                    .any(|s| s.to_ascii_lowercase().starts_with("/o"))
         }
-        "sed" => {
-            let mutating = rest.iter().any(|arg| {
-                *arg == "-i"
-                    || arg.starts_with("-i")
-                    || arg.contains("e;")
-                    || arg.ends_with("/e")
-                    || arg.contains("w ")
-            });
-            if mutating {
-                RiskLevel::Elevated
-            } else {
-                RiskLevel::Safe
-            }
-        }
-        "awk" | "gawk" => {
-            let lower = segment.to_ascii_lowercase();
-            if lower.contains("system(")
-                || lower.contains("getline")
-                || lower.contains('|')
-                || lower.contains('>')
-            {
-                RiskLevel::Elevated
-            } else {
-                RiskLevel::Safe
-            }
-        }
-        "ip" => {
-            if matches!(
-                sub,
-                "addr"
-                    | "a"
-                    | "address"
-                    | "route"
-                    | "r"
-                    | "link"
-                    | "l"
-                    | "neigh"
-                    | "n"
-                    | "-br"
-                    | "-4"
-                    | "-6"
-            ) && !rest
-                .iter()
-                .any(|a| matches!(*a, "add" | "del" | "delete" | "set" | "replace" | "flush"))
-            {
-                RiskLevel::Safe
-            } else {
-                RiskLevel::Elevated
-            }
-        }
-        "git" => {
-            if matches!(
-                sub,
-                "status"
-                    | "log"
-                    | "diff"
-                    | "show"
-                    | "branch"
-                    | "tag"
-                    | "rev-parse"
-                    | "remote"
-                    | "describe"
-                    | "blame"
-            ) && !rest.iter().any(|a| matches!(*a, "-d" | "-D" | "--delete"))
-            {
-                RiskLevel::Safe
-            } else {
-                RiskLevel::Elevated
-            }
+        "git" => matches!(
+            args.as_slice(),
+            ["status"]
+                | ["status", "--short"]
+                | ["branch"]
+                | ["tag"]
+                | ["remote"]
+                | ["remote", "-v"]
+                | ["rev-parse", "HEAD"]
+        ),
+        "journalctl" => simple_flags("unbf0123456789"),
+        "systemctl" => {
+            matches!(
+                args.first(),
+                Some(
+                    &"status"
+                        | &"is-active"
+                        | &"is-enabled"
+                        | &"list-units"
+                        | &"list-timers"
+                        | &"show"
+                )
+            ) && simple_flags("")
         }
         "docker" | "podman" => {
-            if matches!(
-                sub,
-                "ps" | "logs"
-                    | "inspect"
-                    | "images"
-                    | "stats"
-                    | "info"
-                    | "version"
-                    | "top"
-                    | "port"
-            ) {
-                RiskLevel::Safe
-            } else {
-                RiskLevel::Elevated
-            }
+            matches!(
+                args.first(),
+                Some(&"ps" | &"logs" | &"inspect" | &"images" | &"version" | &"info" | &"top")
+            ) && simple_flags("aqf")
         }
         "kubectl" => {
-            if matches!(
-                sub,
-                "get"
-                    | "describe"
-                    | "logs"
-                    | "top"
-                    | "explain"
-                    | "version"
-                    | "cluster-info"
-                    | "config"
-            ) && !rest
-                .iter()
-                .any(|a| matches!(*a, "set" | "delete" | "unset" | "use-context"))
-            {
-                RiskLevel::Safe
-            } else {
-                RiskLevel::Elevated
-            }
+            matches!(
+                args.first(),
+                Some(&"get" | &"describe" | &"logs" | &"version" | &"top")
+            ) && simple_flags("nA")
         }
-        "systemctl" => {
-            if matches!(
-                sub,
-                "status"
-                    | "is-active"
-                    | "is-enabled"
-                    | "is-failed"
-                    | "list-units"
-                    | "list-unit-files"
-                    | "list-timers"
-                    | "cat"
-                    | "show"
-            ) {
-                RiskLevel::Safe
-            } else {
-                RiskLevel::Elevated
-            }
-        }
-        "nginx" => {
-            if rest
-                .iter()
-                .any(|a| *a == "-t" || *a == "-T" || *a == "-v" || *a == "-V")
-                && !rest.contains(&"-s")
-            {
-                RiskLevel::Safe
-            } else {
-                RiskLevel::Elevated
-            }
-        }
-        "curl" | "wget" => {
-            let writes_or_mutates = rest.iter().any(|a| {
-                matches!(
-                    *a,
-                    "-X" | "--request"
-                        | "-d"
-                        | "--data"
-                        | "-F"
-                        | "--form"
-                        | "-o"
-                        | "-O"
-                        | "--output"
-                        | "-T"
-                        | "--upload-file"
-                )
-            });
-            if writes_or_mutates {
-                RiskLevel::Elevated
-            } else {
-                RiskLevel::Safe
-            }
-        }
-        _ => RiskLevel::Elevated,
+        "nginx" => matches!(args.as_slice(), ["-t" | "-T" | "-v" | "-V"]),
+        _ => false,
+    };
+    if safe {
+        RiskLevel::Safe
+    } else {
+        RiskLevel::Elevated
     }
 }
-
 fn max_risk(a: RiskLevel, b: RiskLevel) -> RiskLevel {
     let rank = |r: RiskLevel| match r {
         RiskLevel::Safe => 0,
@@ -685,10 +425,19 @@ pub(crate) fn classify_command_risk(command: &str) -> RiskLevel {
     if DENIED_COMMANDS.is_match(command) || DESTRUCTIVE_PATTERNS.is_match(command) {
         return RiskLevel::Destructive;
     }
-    if has_unquoted_subshell_or_substitution(command) {
+    let literal = command.strip_suffix(" 2>&1").unwrap_or(command);
+    // Exclude expansions, substitutions, redirects, shell escapes and control
+    // characters. Only the explicitly matched awk form may contain field markers.
+    if !literal
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ._/:,+-@=|;&'{}$".contains(&b))
+        || literal.replace("&&", "").contains('&')
+        || literal.contains("|||")
+        || literal.contains("|&")
+    {
         return RiskLevel::Elevated;
     }
-    let segments = split_shell_segments(command);
+    let segments = split_shell_segments(literal);
     if segments.is_empty() {
         return RiskLevel::Elevated;
     }
@@ -904,6 +653,25 @@ mod tests {
             classify_command_risk("ps aux | awk '{print $1, $2}'"),
             RiskLevel::Safe
         );
+    }
+
+    #[test]
+    fn state_changing_arguments_are_never_safe() {
+        for command in [
+            "sort -o report.txt data.txt",
+            "sort /O report.txt data.txt",
+            "git branch release-test",
+            "git tag release",
+            "date -s now",
+            "hostname updated",
+            "journalctl --rotate",
+            "/tmp/ls",
+            "ls | sort -o out",
+            "echo x > output",
+            "git remote add origin example",
+        ] {
+            assert_ne!(classify_command_risk(command), RiskLevel::Safe, "{command}");
+        }
     }
 
     #[test]

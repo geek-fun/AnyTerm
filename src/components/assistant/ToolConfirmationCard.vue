@@ -18,7 +18,13 @@
       <span class="confirmation-target-label">{{ $t('assistant.targetHost') }}</span>
       <code>{{ request.targetLabel }}</code>
     </div>
-    <pre v-if="previewText" class="confirmation-preview">{{ previewText }}</pre>
+    <FileWritePreview
+      v-if="request.toolName === 'anyterm__sftp_write'"
+      :path="String(request.arguments.path)"
+      :content="String(request.arguments.content)"
+      :revision="typeof request.arguments.revision === 'string' ? request.arguments.revision : null"
+    />
+    <pre v-else-if="previewText" class="confirmation-preview">{{ previewText }}</pre>
     <p v-if="request.explanation" class="confirmation-explanation">{{ request.explanation }}</p>
     <p v-if="request.riskLevel === 'destructive'" class="confirmation-destructive-note">
       {{ $t('assistant.destructiveAlwaysConfirm') }}
@@ -87,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import FileWritePreview from './FileWritePreview.vue';
 import { ShieldAlert } from 'lucide-vue-next';
 import { computed } from 'vue';
 import { Badge } from '@/components/ui/badge';
@@ -102,6 +109,7 @@ export type PendingToolConfirmation = {
   targetLabel: string;
   explanation?: string | null;
   direct?: boolean;
+  turnId?: string;
 };
 
 const props = defineProps<{
@@ -142,6 +150,9 @@ const riskLabelKey = computed(() => {
 
 <style scoped>
 .confirmation-card {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 45vh;
+  overflow: auto;
   display: grid;
   gap: 8px;
   border: 1px solid hsl(var(--border));

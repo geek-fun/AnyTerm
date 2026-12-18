@@ -526,7 +526,12 @@ pub(crate) async fn save_assistant_config(
     app: AppHandle,
     config: AssistantConfig,
 ) -> Result<AssistantConfig, String> {
-    storage::blocking(app, move |storage| storage.save_assistant_config(config)).await
+    let saved = storage::blocking(app.clone(), move |storage| {
+        storage.save_assistant_config(config)
+    })
+    .await?;
+    crate::mcp_bridge::refresh_grants(&app).await;
+    Ok(saved)
 }
 
 #[tauri::command]

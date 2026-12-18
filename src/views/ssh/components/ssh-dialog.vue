@@ -371,7 +371,7 @@
             <AccessLevelPicker
               v-model="hostAiPermissions"
               :allow-inherit="true"
-              :inherited-level="assistantConfig.permissionDefaults.accessLevel"
+              :inherited-policy="assistantConfig.permissionDefaults"
               :disabled="busy"
             />
           </div>

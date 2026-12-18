@@ -205,13 +205,14 @@ async fn sample_resources(
 pub(crate) async fn sample_for_session(
     sessions: &SshSessions,
     connection_id: &str,
+    identity: &crate::hosts::HostIdentity,
     session_id: &str,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<ResourceSample, String> {
     let handle = {
         let map = sessions.0.lock().await;
         map.get(session_id)
-            .filter(|s| s.connection_id == connection_id)
+            .filter(|s| s.connection_id == connection_id && &s.host_identity == identity)
             .map(|s| Arc::clone(&s.handle))
             .ok_or("SSH_SESSION_NOT_FOUND")?
     };

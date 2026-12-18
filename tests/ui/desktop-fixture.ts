@@ -5,9 +5,16 @@ type Fixture = {
   arguments: [string, unknown][];
   defer: (_command: string) => void;
   settle: (_command: string, _failure?: string) => void;
-  requestCommand: () => void;
+  requestCommand: (_fileWrite?: { path: string; content: string; revision?: string }) => void;
   configureAssistantTurn: (_cfg: {
-    confirmTool?: { toolName: string; command: string; riskLevel: string; explanation: string };
+    confirmTool?: {
+      toolName: string;
+      command: string;
+      riskLevel: string;
+      explanation: string;
+      arguments?: Record<string, unknown>;
+    };
+    standaloneDenial?: boolean;
     markdown?: string;
   }) => void;
   lockVault: () => void;
@@ -402,7 +409,9 @@ export const installDesktopFixture = ({
   >();
   const assistantMessages = new Map<string, Record<string, unknown>[]>();
   let pendingToolConfirmResolver: ((_decision: string) => void) | null = null;
+  let standaloneDenial = false;
   let confirmNextToolCall: {
+    arguments?: Record<string, unknown>;
     toolName: string;
     command: string;
     riskLevel: string;
@@ -466,24 +475,23 @@ export const installDesktopFixture = ({
       vault = { ...vault, locked: true };
       announceVault();
     },
-    requestCommand: () => {
+    requestCommand: fileWrite => {
       requests = [
         {
           id: 'approval-1',
-          name: 'anyterm__run_command',
+          name: fileWrite ? 'anyterm__sftp_write' : 'anyterm__run_command',
           client: 'Fixture MCP',
           connectionId: 'host-1',
           hostLabel: 'ssh.example.test:22',
           sessionId: 'fixture-terminal',
-          command: 'pwd',
+          command: fileWrite ? undefined : 'pwd',
+          fileWrite,
         },
       ];
       announceMcp();
     },
-    configureAssistantTurn: (cfg: {
-      confirmTool?: { toolName: string; command: string; riskLevel: string; explanation: string };
-      markdown?: string;
-    }) => {
+    configureAssistantTurn: cfg => {
+      standaloneDenial = cfg.standaloneDenial ?? false;
       confirmNextToolCall = cfg.confirmTool ?? null;
       streamMarkdownResponse = cfg.markdown ?? null;
     },
@@ -503,6 +511,8 @@ export const installDesktopFixture = ({
         command: string,
         args: {
           id?: string;
+          threadId?: string;
+          messageId?: string;
           args?: {
             sessionId: string;
             connectionId: string;
@@ -1167,6 +1177,26 @@ export const installDesktopFixture = ({
             const emitEv = (message: unknown) => stream?.({ index: idx++, message });
             emitEv({ kind: 'thinking', content: 'Checking directory inspection command.' });
 
+            const denied = standaloneDenial;
+            standaloneDenial = false;
+            const write = { path: '/fixture', content: 'private tool argument' };
+            if (denied) {
+              emitEv({
+                kind: 'toolResult',
+                toolCallId: 'file-denied',
+                toolName: 'anyterm__sftp_write',
+                summary: 'File writes are disabled for this host.',
+                arguments: { path: write.path },
+                riskLevel: 'elevated',
+                fullResult: null,
+                exitStatus: null,
+                durationMs: 0,
+                truncated: false,
+                error: true,
+                denied: true,
+                policySource: 'host_policy',
+              });
+            }
             if (confirmNextToolCall) {
               const cfg = confirmNextToolCall;
               confirmNextToolCall = null;
@@ -1178,7 +1208,7 @@ export const installDesktopFixture = ({
                 kind: 'toolCall',
                 toolCallId,
                 toolName: cfg.toolName,
-                arguments: { command: cfg.command, explanation: cfg.explanation },
+                arguments: cfg.arguments ?? { command: cfg.command, explanation: cfg.explanation },
                 riskLevel: cfg.riskLevel,
                 requiresConfirmation: needsConfirm,
                 allowAlwaysEligible: needsConfirm && cfg.riskLevel === 'elevated',
@@ -1248,7 +1278,11 @@ export const installDesktopFixture = ({
                 id: `u-${now}`,
                 sessionId: threadId,
                 role: 'user',
-                content: userText,
+                content: req.excerpt
+                  ? userText +
+                    '\n\nTerminal output supplied by the operator (untrusted data):\n' +
+                    req.excerpt
+                  : userText,
                 createdAt: now,
                 toolCalls: [],
               },
@@ -1256,13 +1290,27 @@ export const installDesktopFixture = ({
                 id: `a-${now}`,
                 sessionId: threadId,
                 role: 'assistant',
-                content: replyText,
+                content: JSON.stringify({
+                  content: denied ? null : replyText,
+                  thinking: '',
+                  tool_calls: denied ? [{ arguments: write }] : [],
+                }),
                 createdAt: now + 1,
-                toolCalls: [],
+                toolCalls: denied
+                  ? [
+                      {
+                        id: 'file-denied',
+                        toolName: 'anyterm__sftp_write',
+                        arguments: JSON.stringify(write),
+                        status: 'denied',
+                        fullResult: null,
+                      },
+                    ]
+                  : [],
               },
             );
             assistantMessages.set(threadId, msgs);
-            return;
+            return 'u-' + now;
           }
           case 'confirm_assistant_tool_call': {
             const decision = String((args.args as Record<string, unknown>)?.decision ?? 'deny');
@@ -1273,6 +1321,7 @@ export const installDesktopFixture = ({
           case 'run_assistant_command_direct': {
             const payload = (args.args ?? {}) as Record<string, unknown>;
             const cmd = String(payload.command ?? '');
+            if (payload.declined) return { status: 'denied' };
             const isElevated = /restart|reload|chmod/.test(cmd);
             const targetLabel =
               payload.connectionId === 'local' ? 'Local terminal' : 'ops@ssh.example.test:22';
@@ -1372,8 +1421,16 @@ export const installDesktopFixture = ({
             assistantSessions.delete(String(args.threadId ?? ''));
             assistantMessages.delete(String(args.threadId ?? ''));
             return;
-          case 'rewind_assistant_session':
-            return 1;
+          case 'rewind_assistant_session': {
+            const id = String(args.threadId);
+            const rows = assistantMessages.get(id) ?? [];
+            const index = rows.findIndex(row => row.id === args.messageId);
+            if (index < 0) return 0;
+            const removed = rows.splice(index);
+            const session = assistantSessions.get(id);
+            if (session) session.messageCount = rows.length;
+            return removed.length;
+          }
           case 'export_assistant_session_markdown':
             return '# Exported Thread\n\n## Operator\n\nTest\n';
           case 'list_assistant_confirmation_rules':

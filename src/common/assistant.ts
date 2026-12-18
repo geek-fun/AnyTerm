@@ -1,3 +1,4 @@
+import type { McpTools } from './mcp';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { computed, ref } from 'vue';
 import { accountErrorKey } from './account';
@@ -354,6 +355,7 @@ export type AiPermissionPolicy = {
   allowSafe: boolean;
   allowElevated: boolean;
   allowDestructive: boolean;
+  mcpTools?: McpTools;
   mcpReadOutput: boolean;
   mcpOpenSession: boolean;
   mcpRunCommand: boolean;
@@ -412,6 +414,8 @@ export type AssistantEvent =
     }
   | {
       kind: 'toolResult';
+      arguments?: Record<string, unknown>;
+      riskLevel?: CommandRiskLevel | 'unknown';
       toolCallId: string;
       toolName: string;
       summary: string;
@@ -924,8 +928,8 @@ export const createAssistantSession = (params: {
     modelId: params.modelId ?? null,
   });
 
-export const getAssistantSessionMessages = (threadId: string) =>
-  invoke<HydratedMessage[]>('get_assistant_session_messages', { threadId });
+export const getAssistantSessionMessages = (scopeId: string, threadId: string) =>
+  invoke<HydratedMessage[]>('get_assistant_session_messages', { scopeId, threadId });
 
 export const renameAssistantSession = (threadId: string, title: string) =>
   invoke<AssistantSessionSummary | null>('rename_assistant_session', { threadId, title });
@@ -945,11 +949,11 @@ export const archiveAssistantSession = (threadId: string, archived: boolean) =>
 export const deleteAssistantSession = (threadId: string) =>
   invoke<void>('delete_assistant_session', { threadId });
 
-export const rewindAssistantSession = (threadId: string, messageId: string) =>
-  invoke<number>('rewind_assistant_session', { threadId, messageId });
+export const rewindAssistantSession = (scopeId: string, threadId: string, messageId: string) =>
+  invoke<number>('rewind_assistant_session', { scopeId, threadId, messageId });
 
-export const exportAssistantSessionMarkdown = (threadId: string) =>
-  invoke<string>('export_assistant_session_markdown', { threadId });
+export const exportAssistantSessionMarkdown = (scopeId: string, threadId: string) =>
+  invoke<string>('export_assistant_session_markdown', { scopeId, threadId });
 
 export const confirmAssistantToolCall = (args: {
   toolCallId: string;
@@ -966,6 +970,7 @@ export const runAssistantCommandDirect = (args: {
   command: string;
   approvalMode?: ApprovalMode;
   confirmed?: boolean;
+  declined?: 'deny' | 'insert_instead' | 'cancel';
 }) => invoke<DirectRunResult>('run_assistant_command_direct', { args });
 
 export const listAssistantConfirmationRules = (threadId: string) =>
