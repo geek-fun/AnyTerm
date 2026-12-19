@@ -1,0 +1,461 @@
+import { expect, test, type Page } from '@playwright/test';
+import { installDesktopFixture } from './desktop-fixture';
+
+const defer = (page: Page) => page.evaluate(() => window.anytermFixture.defer('desktop_open'));
+const reject = (page: Page, code: string) =>
+  page.evaluate(value => window.anytermFixture.settle('desktop_open', value), code);
+const packet = (page: Page, bytes: number[]) =>
+  page.evaluate(data => {
+    const calls = window.anytermFixture.arguments.filter(([cmd]) => cmd === 'desktop_open');
+    const { output } = calls[calls.length - 1][1] as {
+      output: { onmessage: (_bytes: ArrayBuffer) => void };
+    };
+    output.onmessage(new Uint8Array(data).buffer);
+  }, bytes);
+const calls = (page: Page, name: string) =>
+  page.evaluate(
+    cmd => window.anytermFixture.arguments.filter(([key]) => key === cmd).map(([, args]) => args),
+    name,
+  );
+const events = (page: Page) =>
+  page.evaluate(() =>
+    window.anytermFixture.arguments
+      .filter(([key]) => key === 'desktop_input')
+      .flatMap(([, args]) => (args as { events: unknown[] }).events),
+  );
+const standalone = async (page: Page, ultimate = true) => {
+  await page.addInitScript(installDesktopFixture, { ultimate });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('button', { name: 'Remote desktop', exact: true }).click();
+};
+
+test('gates both desktop protocols with the same Ultimate account', async ({ page }) => {
+  await standalone(page, false);
+  await expect(page.getByText(/VNC and RDP require/)).toBeVisible();
+  const connect = page.getByRole('button', { name: 'Connect', exact: true });
+  await expect(connect).toBeDisabled();
+  await page.getByRole('button', { name: 'RDP', exact: true }).click();
+  await expect(connect).toBeDisabled();
+  expect(await calls(page, 'desktop_open')).toHaveLength(0);
+  await page.getByRole('link', { name: 'Account', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+});
+
+test('checks the certificate before connecting and preserves account, profile and recovery state', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.getByRole('button', { name: 'RDP', exact: true }).press('Enter');
+  await expect(page.getByRole('spinbutton')).toHaveValue('3389');
+  await page.getByLabel('Host', { exact: true }).fill('rdp.example.test');
+  await page.getByLabel('Windows account').fill('EXAMPLE\\user');
+  await page.getByLabel('Password', { exact: true }).fill('one-use');
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved');
+  const saved = await calls(page, 'save_desktop_profile');
+  expect(saved).toHaveLength(1);
+  expect(JSON.stringify(saved)).not.toContain('one-use');
+  await defer(page);
+  const connect = page.getByRole('button', { name: 'Connect', exact: true });
+  const bounds = await connect.boundingBox();
+  await connect.hover();
+  await page.mouse.down();
+  await expect
+    .poll(() => connect.evaluate(el => getComputedStyle(el, '::after').content))
+    .toBe('""');
+  await page.mouse.up();
+  const pending = page.locator('form button[type=submit]');
+  await expect(pending).toHaveAttribute('aria-busy', 'true');
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(bounds);
+  await page.keyboard.press('Enter');
+  expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  const pin = 'AB'.repeat(32);
+  await reject(page, 'VNC_TRUST:' + pin);
+  const trust = page.getByRole('button', { name: 'Trust and connect' });
+  await expect(trust).toBeFocused();
+  await expect(page.getByText('SHA-256 ' + pin)).toBeVisible();
+  await defer(page);
+  const trustBounds = await trust.boundingBox();
+  await trust.press('Enter');
+  await expect(pending).toHaveAttribute('aria-busy', 'true');
+  expect(await pending.boundingBox()).toEqual(trustBounds);
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(2);
+  expect((await calls(page, 'desktop_open'))[1]).toMatchObject({
+    target: { protocol: 'rdp', trust: pin, tls: true, username: 'EXAMPLE\\user' },
+  });
+  await reject(page, 'VNC_CHANGED');
+  await expect(page.getByRole('alert')).toContainText('certificate changed');
+  await expect(page.getByRole('button', { name: 'Trust and connect' })).toHaveCount(0);
+  await expect(connect).toBeEnabled();
+  await defer(page);
+  await connect.click();
+  await packet(page, [1, 5, 0, 3, 32]);
+  const screen = page.locator('canvas[data-desktop-input]');
+  await expect(screen).toBeFocused();
+  const share = page.getByRole('button', { name: 'Share text' });
+  await expect(share).toBeDisabled();
+  await packet(page, [4, 1]);
+  await expect(share).toBeEnabled();
+  await share.click();
+  await packet(page, [3, ...new TextEncoder().encode('Aé中文')]);
+  await expect.poll(() => calls(page, 'write_terminal_clipboard')).toEqual([{ text: 'Aé中文' }]);
+  await packet(page, [4, 0]);
+  await expect(share).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('server has not enabled');
+  await screen.click();
+  await page.keyboard.press('a');
+  await expect
+    .poll(() => events(page))
+    .toContainEqual({ kind: 'key', down: true, keysym: 97, scan: 30 });
+  await page.getByRole('button', { name: 'Disconnect desktop' }).click();
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Windows account')).toHaveValue('EXAMPLE\\user');
+});
+
+for (const compact of [false, true]) {
+  test(
+    'shares SSH and renders desktop updates with isolated controls ' +
+      (compact ? 'compact' : 'normal'),
+    async ({ page }) => {
+      if (compact) {
+        await page.setViewportSize({ width: 760, height: 620 });
+        await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+        await page.addInitScript(() => {
+          localStorage.lang = 'zhCN';
+          localStorage.setItem('theme-type', '1');
+        });
+      }
+      await page.addInitScript(installDesktopFixture, {});
+      await page.goto('/');
+      await page
+        .getByRole('button', { name: compact ? '连接 Example host' : 'Connect to Example host' })
+        .click();
+      const terminal = page.locator('.xterm-helper-textarea');
+      await expect(terminal).toBeFocused();
+      await page
+        .getByRole('button', { name: compact ? '新建终端会话' : 'New terminal session' })
+        .click();
+      await page.getByRole('menuitem', { name: compact ? '远程桌面' : 'Remote desktop' }).click();
+      await expect(page.getByLabel(compact ? '主机' : 'Host', { exact: true })).toBeDisabled();
+      const setup = page.locator('.setup');
+      await setup.getByRole('combobox').last().selectOption({ label: 'Example keychain' });
+      await defer(page);
+      await setup.getByRole('button', { name: compact ? '连接' : 'Connect', exact: true }).click();
+      await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+      expect((await calls(page, 'desktop_open'))[0]).toMatchObject({
+        target: {
+          sshSession: expect.any(String),
+          sshHostId: 'host-1',
+          host: '127.0.0.1',
+          tls: false,
+          keychainId: 'key-1',
+          password: '',
+        },
+      });
+      await packet(page, [1, 5, 0, 3, 32]);
+      const canvas = page.locator('[data-desktop-input]');
+      await expect(canvas).toBeFocused();
+      await packet(
+        page,
+        [
+          0, 2, 0, 0, 0, 0, 6, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 20, 40, 60, 255, 1, 0, 2, 0, 2,
+          0, 1, 0, 1, 0, 0, 0, 0,
+        ],
+      );
+      await expect(canvas).toHaveAttribute('width', '1536');
+      expect(
+        await canvas.evaluate((c: HTMLCanvasElement) => [
+          ...c.getContext('2d')!.getImageData(2, 2, 1, 1).data,
+        ]),
+      ).toEqual([20, 40, 60, 255]);
+      const fitted = (await canvas.boundingBox())!;
+      expect(fitted.width).toBeLessThan(1536);
+      await canvas.click();
+      await page.keyboard.down('Shift');
+      await page.keyboard.press('Control+Alt+g');
+      await page.keyboard.up('Shift');
+      await expect(canvas).not.toBeFocused();
+      await expect
+        .poll(() => events(page))
+        .toContainEqual(expect.objectContaining({ kind: 'key', keysym: 65505, down: false }));
+      expect(await events(page)).toContainEqual(
+        expect.objectContaining({ kind: 'pointer', mask: 1 }),
+      );
+      await page.getByRole('button', { name: '1:1' }).click();
+      await expect(canvas).toHaveCSS('width', '1536px');
+      await page.getByRole('button', { name: compact ? '拖动平移' : 'Drag to pan' }).click();
+      await page.mouse.move(fitted.x + 240, fitted.y + 220);
+      await page.mouse.down();
+      await page.mouse.move(fitted.x + 140, fitted.y + 140, { steps: 3 });
+      await page.mouse.up();
+      await expect
+        .poll(() => canvas.evaluate(el => el.closest('.viewport')!.scrollLeft))
+        .toBeGreaterThan(0);
+      await packet(page, [2, 65]);
+      expect(await calls(page, 'write_terminal_clipboard')).toHaveLength(0);
+      await page.evaluate(() => window.anytermFixture.setClipboard('local'));
+      await page.getByRole('button', { name: compact ? '共享文本' : 'Share text' }).click();
+      await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'local' });
+      await packet(page, [2, 65, 233]);
+      await expect.poll(() => calls(page, 'write_terminal_clipboard')).toEqual([{ text: 'Aé' }]);
+      await page.locator('[id^=session-tab-]').first().click();
+      await expect(terminal).toBeFocused();
+      await packet(page, [2, 66]);
+      expect(await calls(page, 'write_terminal_clipboard')).toHaveLength(1);
+      await page.keyboard.press('Control+Tab');
+      await expect(page.locator('[id^=desktop-tab-]')).toBeFocused();
+      await page.locator('.session-tab[data-active=true] .session-tab-close').click();
+      await expect(terminal).toBeFocused();
+      expect(await calls(page, 'desktop_close')).toHaveLength(1);
+      expect(await calls(page, 'ssh_disconnect')).toHaveLength(0);
+    },
+  );
+}
+
+test('requires confirmation to remove the displayed certificate and restores keyboard focus', async ({
+  page,
+}) => {
+  await standalone(page);
+  const open = page.getByRole('button', { name: 'Certificates' });
+  await open.press('Enter');
+  const dialog = page.getByRole('dialog');
+  const remove = dialog.getByRole('button', { name: 'Remove pin' });
+  await remove.click();
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toContainText('rdp/direct/desktop.example.test/3389');
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  expect(await calls(page, 'remove_desktop_certificate')).toHaveLength(0);
+  await remove.click();
+  await confirm.getByRole('button', { name: 'Remove pin' }).click();
+  await expect(dialog).toContainText('No pinned desktop certificates');
+  expect(await calls(page, 'remove_desktop_certificate')).toEqual([
+    {
+      certificate: {
+        endpoint: 'rdp/direct/desktop.example.test/3389',
+        fingerprint: 'AB'.repeat(32),
+      },
+    },
+  ]);
+  await page.keyboard.press('Escape');
+  await expect(open).toBeFocused();
+});
+
+test('allows metadata-only profiles and cancels pending sessions without reviving late frames', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.getByRole('button', { name: 'RDP', exact: true }).click();
+  await page.getByLabel('Host', { exact: true }).fill('host.example.test');
+  await page.getByLabel('Windows account').fill('demo');
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved');
+  const connect = page.getByRole('button', { name: 'Connect', exact: true });
+  await connect.click();
+  await expect(page.getByRole('alert')).toContainText('Enter a Windows password');
+  await page.getByLabel('Password', { exact: true }).fill('once');
+  await defer(page);
+  await connect.click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await packet(page, [1, 5, 0, 3, 32]);
+  await reject(page, 'VNC_CLOSED');
+  await expect(page.locator('canvas[data-desktop-input]')).toBeHidden();
+  await expect(connect).toBeEnabled();
+  expect(await calls(page, 'desktop_close')).toHaveLength(1);
+});
+
+const update = (page: Page, kind: number, value: unknown) =>
+  packet(page, [kind, ...new TextEncoder().encode(JSON.stringify(value))]);
+
+test('keeps RDP device consent session-only and uses explicit clipboard actions', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.getByRole('button', { name: 'RDP', exact: true }).click();
+  await page.getByLabel('Host', { exact: true }).fill('windows.test');
+  await page.getByLabel('Windows account').fill('user');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  const resources = page.getByRole('button', { name: 'Displays, audio and folders' });
+  await resources.press('Enter');
+  const mic = page.getByRole('switch', { name: 'Share microphone' });
+  await expect(mic).not.toBeChecked();
+  await expect(page.getByText(String.raw`\\tsclient\Shared`)).toBeVisible();
+  await mic.click();
+  await page.getByRole('switch', { name: 'Play remote audio here' }).click();
+  await page.getByRole('switch', { name: /Use all local/ }).click();
+  await expect(page.getByLabel('Resolution')).toBeDisabled();
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await expect(page.getByText('Reports')).toBeVisible();
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  const saved = await calls(page, 'save_desktop_profile');
+  expect(saved[0]).toMatchObject({ profile: { preferences: { span: true, sound: true } } });
+  expect(JSON.stringify(saved)).not.toMatch(/session-grant|Reports|microphone/);
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  expect((await calls(page, 'desktop_open'))[0]).toMatchObject({
+    target: { folder: 'session-grant', microphone: true },
+  });
+  await packet(page, [1, 5, 0, 3, 32]);
+  await packet(page, [4, 1]);
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'microphone', enabled: true });
+  await page.getByRole('button', { name: 'Mute microphone' }).click();
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'microphone', enabled: false });
+  await expect(page.getByText(/Shared folder ·/)).toBeVisible();
+  const status = { state: 'idle', files: true, receive: true, bytes: 0 };
+  await update(page, 6, status);
+  await page.getByRole('button', { name: 'Files available' }).press('Enter');
+  expect(await calls(page, 'desktop_offer')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Receive files' }).click();
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'receiveFiles' });
+  await update(page, 6, { ...status, state: 'receiving', bytes: 1048576 });
+  await expect(page.getByText('Receiving · 1.0 MiB')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Share text' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'cancelTransfer' });
+  await update(page, 6, { ...status, receive: false });
+  await page.getByRole('button', { name: 'Transfer', exact: true }).click();
+  await page.evaluate(() => window.anytermFixture.defer('desktop_offer'));
+  const send = page.getByRole('button', { name: 'Send clipboard' });
+  await send.hover();
+  await send.evaluate(async el => {
+    await Promise.all(
+      el
+        .closest('[role=dialog]')!
+        .getAnimations()
+        .map(animation => animation.finished),
+    );
+  });
+  const box = await send.boundingBox();
+  await send.click();
+  const waiting = page.locator('[role=dialog] button[aria-busy=true]');
+  await expect(waiting).toBeDisabled();
+  expect(await waiting.boundingBox()).toEqual(box);
+  await page.keyboard.press('Enter');
+  expect(await calls(page, 'desktop_offer')).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.settle('desktop_offer', 'RDP_EMPTY'));
+  await expect(page.getByRole('alert')).toContainText('Copy a file');
+  await page.getByRole('button', { name: 'Choose files…' }).click();
+  await expect.poll(() => calls(page, 'desktop_offer')).toHaveLength(2);
+  await update(page, 6, { ...status, state: 'offered', receive: false });
+  await expect(page.getByText(/Ready to paste on/)).toBeVisible();
+  await page.getByRole('button', { name: 'Stop sharing' }).click();
+  await page.getByRole('button', { name: 'Disconnect desktop' }).click();
+  await expect(mic).not.toBeChecked();
+  await expect(page.getByText('Reports')).toHaveCount(0);
+});
+
+test('switches displays and selects a fallback region without leaking drag events', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.getByLabel('Host', { exact: true }).fill('vnc.test');
+  await page.getByRole('combobox', { name: 'VNC security' }).selectOption('encrypted');
+  await page.getByLabel('VNC username').fill('test');
+  await page.getByLabel('Password', { exact: true }).fill('fixture-long-password');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  expect((await calls(page, 'desktop_open'))[0]).toMatchObject({
+    target: { tls: false, username: 'test', preferences: { rsa: 'encrypted' } },
+  });
+  await packet(page, [1, 5, 0, 3, 32]);
+  await update(page, 5, [
+    { id: 0, x: 0, y: 0, width: 640, height: 800 },
+    { id: 1, x: 640, y: 0, width: 640, height: 800 },
+  ]);
+  const select = page.getByRole('combobox', { name: 'Remote display' });
+  const canvas = page.locator('canvas[data-desktop-input]');
+  await select.selectOption('1');
+  await expect(canvas).toBeFocused();
+  const crop = page.locator('.crop');
+  await crop.click();
+  const pointer = (await events(page)).find((event: any) => event.kind === 'pointer') as {
+    x: number;
+  };
+  expect(pointer.x).toBeGreaterThan(900);
+  await select.selectOption('select');
+  const bounds = (await crop.boundingBox())!;
+  const count = async () =>
+    (await events(page)).filter((event: any) => event.kind === 'pointer').length;
+  const before = await count();
+  await page.mouse.move(bounds.x + 20, bounds.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 180, bounds.y + 180);
+  await expect(page.locator('.selection')).toBeVisible();
+  await page.mouse.up();
+  await expect(select).toHaveValue('custom');
+  expect(await count()).toBe(before);
+  await select.selectOption('select');
+  await page.keyboard.press('Escape');
+  await expect(select).toHaveValue('all');
+  await page.evaluate(() =>
+    Object.assign(Reflect.get(window, '__TAURI_INTERNALS__'), {
+      metadata: { currentWindow: { label: 'main' } },
+    }),
+  );
+  await page.keyboard.press('Control+Alt+Enter');
+  await expect(page.locator('.desktop.full')).toBeVisible();
+  await page.keyboard.press('Control+Alt+Enter');
+  await expect(page.locator('.desktop.full')).toHaveCount(0);
+  expect(await calls(page, 'plugin:window|set_fullscreen')).toHaveLength(2);
+});
+
+test('restores a spanned desktop and reports microphone access in a compact Chinese workspace', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 620 });
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  await page.addInitScript(() => {
+    localStorage.lang = 'zhCN';
+    localStorage.setItem('theme-type', '1');
+  });
+  await page.addInitScript(installDesktopFixture, { ultimate: true });
+  await page.goto('/');
+  await page.evaluate(() =>
+    Object.assign(Reflect.get(window, '__TAURI_INTERNALS__'), {
+      metadata: { currentWindow: { label: 'main' } },
+    }),
+  );
+  await page.getByRole('link', { name: '终端', exact: true }).click();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('远程桌面').click();
+  await button('RDP').click();
+  await page.getByLabel('主机', { exact: true }).fill('windows.test');
+  await page.getByLabel('Windows 账户').fill('user');
+  await page.getByLabel('密码', { exact: true }).fill('fixture');
+  const expand = button('显示器、音频与文件夹');
+  await expand.press('Enter');
+  await expand.press('Enter');
+  await expand.press('Space');
+  await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('switch', { name: '全屏时使用所有本地显示器' }).click();
+  await page.getByRole('switch', { name: '共享麦克风' }).click();
+  const settings = (await page.locator('.setup .fields').boundingBox())!;
+  const connect = button('连接');
+  await expect(connect).toBeInViewport({ ratio: 1 });
+  expect((await connect.boundingBox())!.y).toBeGreaterThanOrEqual(settings.y + settings.height);
+  await defer(page);
+  await button('连接').click();
+  await packet(page, [1, 10, 0, 3, 32]);
+  await packet(page, [7, 2]);
+  await expect(page.getByText(/麦克风不可用/)).toBeVisible();
+  await button('静音麦克风').press('Enter');
+  await expect(page.getByText('麦克风已静音')).toBeVisible();
+  await packet(page, [4, 1]);
+  await button('剪贴板传输').press('Enter');
+  await expect(button('接收文件')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(button('剪贴板传输')).toBeFocused();
+  await button('全屏').click();
+  await expect(page.locator('.desktop.full')).toBeVisible();
+  await button('显示桌面控制栏').click();
+  await expect(button('显示桌面控制栏')).toHaveAttribute('aria-expanded', 'true');
+  await button('断开桌面连接').click();
+  await expect.poll(() => calls(page, 'plugin:window|set_position')).toHaveLength(2);
+  expect(await calls(page, 'plugin:window|set_decorations')).toMatchObject([
+    { value: false },
+    { value: true },
+  ]);
+  expect(await calls(page, 'plugin:window|set_size')).toHaveLength(2);
+  await expect(page.getByRole('switch', { name: '共享麦克风' })).not.toBeChecked();
+});
