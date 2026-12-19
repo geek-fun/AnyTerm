@@ -806,6 +806,8 @@ const remove = async () => {
     pending.value = undefined;
   } catch (failure) {
     const failures: Record<string, string> = {
+      DESKTOP_HOST_IN_USE: 'desktop.errors.DESKTOP_HOST_IN_USE',
+      DESKTOP_KEYCHAIN_IN_USE: 'desktop.errors.DESKTOP_KEYCHAIN_IN_USE',
       SSH_JUMP_IN_USE: 'forwarding.jumpInUse',
       FORWARD_RULE_RUNNING: 'forwarding.hostRulesRunning',
     };

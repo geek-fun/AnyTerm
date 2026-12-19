@@ -192,6 +192,7 @@ mod tests {
         db.execute_batch(
             "DROP TABLE terminal_snippets; DROP TABLE terminal_history;
              DROP TABLE sftp_bookmarks; DROP TABLE sftp_transfers;
+             DROP TABLE desktop_certificates; DROP TABLE desktop_profiles;
              UPDATE schema_version SET version = 6;
              INSERT INTO host_groups VALUES ('g', 'Existing group');",
         )

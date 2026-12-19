@@ -367,7 +367,9 @@ const onShortcut = (event: KeyboardEvent) => {
 let webviewClipboard = false;
 const syncClipboardAccelerators = () => {
   const enabled = Boolean(
-    document.activeElement?.closest('[data-terminal-input], [data-shortcut-recorder]'),
+    document.activeElement?.closest(
+      '[data-terminal-input], [data-shortcut-recorder], [data-desktop-input]',
+    ),
   );
   if (enabled === webviewClipboard) return;
   webviewClipboard = enabled;

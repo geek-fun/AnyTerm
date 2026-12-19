@@ -1,0 +1,638 @@
+//! Direct TLS + CredSSP sessions. No legacy RDP security or automatic broker redirects.
+mod clipboard;
+pub(crate) mod devices;
+pub(crate) mod files;
+mod microphone;
+use devices::Devices;
+
+use super::{approve, security, Input, Stream, Target, CLOSED};
+use ironrdp::{
+    cliprdr::CliprdrClient,
+    connector::{
+        self, connection_activation::ConnectionActivationState, ClientConnector,
+        ClientConnectorState, ConnectionOutcome, Credentials, DesktopSize,
+    },
+    core::WriteBuf,
+    graphics::image_processing::PixelFormat,
+    input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations},
+    pdu::{
+        gcc::{ConnectionType, KeyboardType, RdpVersion},
+        nego::{Cookie, NegoRequestData, SecurityProtocol},
+        rdp::capability_sets::MajorPlatformType,
+    },
+    session::{image::DecodedImage, ActiveStageBuilder, ActiveStageOutput},
+};
+use ironrdp_tokio::{FramedWrite, NetworkClient, TokioFramed};
+use std::{
+    io::{Error, Result},
+    sync::Arc,
+    time::Duration,
+};
+use tauri::{
+    ipc::{Channel, Response},
+    AppHandle,
+};
+use tokio::{
+    sync::{mpsc, Notify},
+    time::timeout,
+};
+use x509_cert::der::Decode;
+
+fn protocol_error() -> Error {
+    Error::other("RDP_PROTOCOL")
+}
+
+// CredSSP uses the negotiated TLS public key. Keep authentication on this stream.
+struct LocalAuth;
+impl NetworkClient for LocalAuth {
+    async fn send(
+        &mut self,
+        _: &connector::sspi::generator::NetworkRequest,
+    ) -> connector::ConnectorResult<Vec<u8>> {
+        Err(connector::general_err!(
+            "External authentication services are disabled"
+        ))
+    }
+}
+
+#[allow(deprecated)]
+fn config(target: &Target) -> Result<connector::Config> {
+    let profile = &target.profile;
+    let (domain, username) = match profile.username.split_once('\\') {
+        Some((domain, user)) => (Some(domain.to_owned()), user),
+        None => (None, profile.username.as_str()),
+    };
+    if username.is_empty() || target.password.is_empty() {
+        return Err(Error::other("RDP_AUTH"));
+    }
+    let (width, height) = profile
+        .resolution
+        .split_once('x')
+        .ok_or_else(protocol_error)?;
+    Ok(connector::Config {
+        credentials: Credentials::UsernamePassword {
+            username: username.to_owned(),
+            password: target.password.to_string(),
+        },
+        domain,
+        // enable_tls is the TLS-only fallback. HYBRID itself always requires TLS.
+        enable_tls: false,
+        enable_credssp: true,
+        enable_standard_rdp_security: false,
+        request_data: Some(NegoRequestData::Cookie(Cookie("AnyTerm".into()))),
+        desktop_size: DesktopSize {
+            width: width.parse().map_err(|_| protocol_error())?,
+            height: height.parse().map_err(|_| protocol_error())?,
+        },
+        client_name: "AnyTerm".into(),
+        client_dir: String::new(),
+        client_build: 0,
+        platform: if cfg!(windows) {
+            MajorPlatformType::WINDOWS
+        } else if cfg!(target_os = "macos") {
+            MajorPlatformType::MACINTOSH
+        } else {
+            MajorPlatformType::UNIX
+        },
+        keyboard_type: KeyboardType::IBM_ENHANCED,
+        keyboard_functional_keys_count: 12,
+        keyboard_subtype: 0,
+        keyboard_layout: 0,
+        connection_type: ConnectionType::Lan,
+        rdp_version: RdpVersion::V5_PLUS,
+        enable_server_pointer: true,
+        pointer_software_rendering: true,
+        performance_flags: Default::default(),
+        timezone_info: Default::default(),
+        rail_support_level: ironrdp::pdu::rdp::capability_sets::RailSupportLevel::empty(),
+        ime_file_name: String::new(),
+        dig_product_id: String::new(),
+        alternate_shell: String::new(),
+        work_dir: String::new(),
+        monitor_layout: None,
+        monitor_extended_layout: None,
+        desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        relative_mouse_input: false,
+        bitmap: None,
+        remote_application_mode: false,
+        hardware_id: None,
+        autologon: true,
+        enable_audio_playback: profile.preferences.sound,
+        enable_audio_capture: target.microphone,
+        redirect_multiple_audio_devices: false,
+        audio_playback_mode: None,
+        license_cache: None,
+        dynamic_time_zone: None,
+        compression_type: None,
+        multitransport_flags: None,
+        support_dyn_vc_gfx_protocol: false,
+    })
+}
+
+async fn connect(
+    stream: Stream,
+    target: Target,
+    devices: &mut Devices,
+    verify: impl AsyncFnOnce(&str, Option<String>) -> Result<()>,
+) -> Result<(TokioFramed<Stream>, connector::ConnectionResult, String)> {
+    let mut cfg = config(&target)?;
+    devices.configure(&target, &mut cfg)?;
+    let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
+        CliprdrClient::new(Box::new(clipboard::Clipboard::new(
+            devices.destination.clone(),
+        ))),
+    );
+    let mut connector = devices.attach(connector, &target)?;
+    let mut plain = TokioFramed::new(stream);
+    let upgrade = ironrdp_tokio::connect_begin(&mut plain, &mut connector)
+        .await
+        .map_err(|_| Error::other("RDP_NLA"))?;
+    let ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } = &connector.state
+    else {
+        return Err(protocol_error());
+    };
+    if !selected_protocol.intersects(SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX) {
+        return Err(Error::other("RDP_NLA"));
+    }
+    let (stream, extra) = plain.into_inner();
+    if !extra.is_empty() {
+        return Err(protocol_error());
+    }
+    let (tls, pin, der) = security::upgrade(stream, &target.profile.host).await?;
+    verify(&pin, target.trust).await?;
+    devices.consume(target.folder)?;
+    let cert = x509_cert::Certificate::from_der(&der).map_err(|_| protocol_error())?;
+    let key = cert
+        .tbs_certificate()
+        .subject_public_key_info()
+        .subject_public_key
+        .as_bytes()
+        .ok_or_else(protocol_error)?
+        .to_vec();
+    let upgraded = ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector);
+    let mut framed = TokioFramed::new(tls);
+    let connected = ironrdp_tokio::connect_finalize(
+        upgraded,
+        connector,
+        &mut framed,
+        &mut LocalAuth,
+        target.profile.host.into(),
+        key,
+        None,
+    )
+    .await
+    .and_then(ConnectionOutcome::into_connected)
+    .map_err(|_| Error::other("RDP_AUTH"))?;
+    Ok((framed, connected, pin))
+}
+
+fn image(size: DesktopSize) -> Result<DecodedImage> {
+    if size.width == 0
+        || size.height == 0
+        || size.width > 8192
+        || size.height > 8192
+        || usize::from(size.width) * usize::from(size.height) > 16 * 1024 * 1024
+    {
+        return Err(Error::other("VNC_SIZE"));
+    }
+    Ok(DecodedImage::new(
+        PixelFormat::RgbA32,
+        size.width,
+        size.height,
+    ))
+}
+
+fn operations(event: Input, buttons: &mut u8, ops: &mut Vec<Operation>) {
+    match event {
+        Input::Key {
+            down,
+            scan: Some(code),
+            ..
+        } => {
+            let code = Scancode::from_u16(code);
+            ops.push(if down {
+                Operation::KeyPressed(code)
+            } else {
+                Operation::KeyReleased(code)
+            });
+        }
+        Input::Key { down, keysym, .. } => {
+            if let Some(c) = char::from_u32(keysym & 0xffffff) {
+                ops.push(if down {
+                    Operation::UnicodeKeyPressed(c)
+                } else {
+                    Operation::UnicodeKeyReleased(c)
+                });
+            }
+        }
+        Input::Pointer { mask, x, y } => {
+            ops.push(Operation::MouseMove(MousePosition { x, y }));
+            for (bit, button) in [
+                (1, MouseButton::Left),
+                (2, MouseButton::Middle),
+                (4, MouseButton::Right),
+            ] {
+                if (*buttons ^ mask) & bit != 0 {
+                    ops.push(if mask & bit != 0 {
+                        Operation::MouseButtonPressed(button)
+                    } else {
+                        Operation::MouseButtonReleased(button)
+                    });
+                }
+            }
+            *buttons = mask & 7;
+            for (bit, units) in [(8, 120), (16, -120), (32, -120), (64, 120)] {
+                if mask & bit != 0 {
+                    ops.push(Operation::WheelRotations(WheelRotations {
+                        is_vertical: bit < 32,
+                        rotation_units: units,
+                    }));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) async fn run(
+    app: AppHandle,
+    stream: Stream,
+    endpoint: String,
+    target: Target,
+    output: Channel<Response>,
+    ack: Arc<Notify>,
+    input: mpsc::Receiver<Vec<Input>>,
+) -> Result<()> {
+    let mut devices = Devices::new(Some(app.clone()));
+    let (framed, session, pin) = timeout(
+        Duration::from_secs(35),
+        connect(stream, target, &mut devices, async move |pin, trust| {
+            approve(app, endpoint, Some(pin), trust).await
+        }),
+    )
+    .await
+    .map_err(|_| Error::other("VNC_TIMEOUT"))??;
+    drive(framed, session, pin, devices, output, ack, input).await
+}
+
+async fn drive(
+    mut framed: TokioFramed<Stream>,
+    session: connector::ConnectionResult,
+    pin: String,
+    mut devices: Devices,
+    output: Channel<Response>,
+    ack: Arc<Notify>,
+    mut input: mpsc::Receiver<Vec<Input>>,
+) -> Result<()> {
+    let mut pixels = image(session.desktop_size)?;
+    let mut stage = ActiveStageBuilder {
+        static_channels: session.static_channels,
+        user_channel_id: session.user_channel_id,
+        io_channel_id: session.io_channel_id,
+        message_channel_id: session.message_channel_id,
+        share_id: session.share_id,
+        compression_type: session.compression_type,
+        enable_server_pointer: session.enable_server_pointer,
+        pointer_software_rendering: session.pointer_software_rendering,
+    }
+    .build();
+    let send = |bytes: Vec<u8>| {
+        output
+            .send(Response::new(bytes))
+            .map_err(|_| Error::other(CLOSED))
+    };
+    let mut init = vec![1];
+    init.extend(pixels.width().to_be_bytes());
+    init.extend(pixels.height().to_be_bytes());
+    init.extend(pin.as_bytes());
+    send(init)?;
+    let layout = session
+        .monitor_layout
+        .as_ref()
+        .map(|data| &data.monitors)
+        .or_else(|| {
+            devices
+                .requested
+                .as_ref()
+                .filter(|(_, s)| s.width == pixels.width() && s.height == pixels.height())
+                .map(|(data, _)| &data.monitors)
+        });
+    if let Some(displays) = layout
+        .filter(|l| l.len() > 1)
+        .and_then(|l| devices::displays(l, session.desktop_size).ok())
+    {
+        send(super::packet(5, &displays)?)?;
+        super::await_consumer(&ack).await?;
+    }
+    let mut state = Database::new();
+    let mut buttons = 0;
+    let mut mic_status = 0;
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    loop {
+        let results = tokio::select! {
+            pdu = framed.read_pdu() => {
+                let (action, data) = pdu?;
+                stage.process(&mut pixels, action, &data, framed.last_read_at())
+            }
+            _ = tick.tick() => Ok(Vec::new()),
+            Some(messages) = devices.mic.recv() => {
+                if devices.sending() {
+                    let data = stage.encode_dvc_messages(messages).map_err(|_| protocol_error())?;
+                    framed.write_all(&data).await?;
+                }
+                continue;
+            }
+            Some(events) = input.recv() => {
+                let mut ops = Vec::new();
+                for event in events {
+                    match event {
+                        Input::Microphone { enabled } => devices.set_mic(enabled),
+                        Input::Active { .. } | Input::Offer(_) | Input::ReceiveFiles
+                        | Input::CancelTransfer | Input::Clipboard { .. } | Input::Sharing { .. } => {
+                            clipboard::update(&mut stage, event);
+                        }
+                        _ => operations(event, &mut buttons, &mut ops),
+                    }
+                }
+                stage.process_fastpath_input(&mut pixels, &state.apply(ops))
+            }
+        }
+        .map_err(|_| protocol_error())?;
+        for result in results {
+            match result {
+                ActiveStageOutput::ResponseFrame(bytes) => framed.write_all(&bytes).await?,
+                ActiveStageOutput::GraphicsUpdate(rect) => {
+                    if rect.right >= pixels.width()
+                        || rect.bottom >= pixels.height()
+                        || rect.right < rect.left
+                        || rect.bottom < rect.top
+                    {
+                        return Err(protocol_error());
+                    }
+                    let w = rect.right - rect.left + 1;
+                    let h = rect.bottom - rect.top + 1;
+                    let mut bytes = vec![0, 0];
+                    for value in [rect.left, rect.top, w, h] {
+                        bytes.extend(value.to_be_bytes());
+                    }
+                    for row in rect.top..=rect.bottom {
+                        let start = usize::from(row) * pixels.stride() + usize::from(rect.left) * 4;
+                        bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
+                    }
+                    send(bytes)?;
+                    super::await_consumer(&ack).await?;
+                }
+                ActiveStageOutput::DeactivateAll => {
+                    let mut sequence = session.activation_factory.create();
+                    let mut buffer = WriteBuf::new();
+                    loop {
+                        ironrdp_tokio::single_sequence_step(
+                            &mut framed,
+                            &mut sequence,
+                            &mut buffer,
+                        )
+                        .await
+                        .map_err(|_| protocol_error())?;
+                        if let ConnectionActivationState::Finalized {
+                            desktop_size,
+                            share_id,
+                            enable_server_pointer,
+                            pointer_software_rendering,
+                            static_channel_chunk_size,
+                            ..
+                        } = sequence.connection_activation_state()
+                        {
+                            if !stage.reactivate(
+                                sequence.io_channel_id(),
+                                sequence.user_channel_id(),
+                                share_id,
+                                enable_server_pointer,
+                                pointer_software_rendering,
+                                static_channel_chunk_size,
+                            ) {
+                                return Err(protocol_error());
+                            }
+                            pixels = image(desktop_size)?;
+                            let mut resize = vec![0, 2, 0, 0, 0, 0];
+                            resize.extend(pixels.width().to_be_bytes());
+                            resize.extend(pixels.height().to_be_bytes());
+                            send(resize)?;
+                            super::await_consumer(&ack).await?;
+                            if let Some(displays) = sequence.monitor_layout().and_then(|layout| {
+                                devices::displays(&layout.monitors, desktop_size).ok()
+                            }) {
+                                send(super::packet(5, &displays)?)?;
+                                super::await_consumer(&ack).await?;
+                            }
+                            break;
+                        }
+                    }
+                }
+                ActiveStageOutput::Terminate(_) => return Err(Error::other(CLOSED)),
+                _ => {}
+            }
+        }
+        if mic_status != devices.forwarding.status() {
+            mic_status = devices.forwarding.status();
+            send(vec![7, mic_status])?;
+            super::await_consumer(&ack).await?;
+        }
+        let updates = clipboard::drain(&mut stage, devices.app.as_ref())?;
+        if let Some(status) = updates.status {
+            send(super::packet(6, &status)?)?;
+            super::await_consumer(&ack).await?;
+        }
+        for message in updates.frames {
+            framed.write_all(&message).await?;
+        }
+        if let Some(available) = updates.availability {
+            send(vec![4, u8::from(available)])?;
+            super::await_consumer(&ack).await?;
+        }
+        if let Some(text) = updates.remote {
+            let mut bytes = vec![3];
+            bytes.extend(text.as_bytes());
+            send(bytes)?;
+            super::await_consumer(&ack).await?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::{Profile, Protocol};
+    use tauri::ipc::InvokeResponseBody;
+
+    fn fixture() -> Target {
+        Target {
+            profile: Profile {
+                id: String::new(),
+                name: String::new(),
+                protocol: Protocol::Rdp,
+                username: "fixture".into(),
+                tls: true,
+                resolution: "1280x720".into(),
+                preferences: Default::default(),
+                port: 43389,
+                host: "127.0.0.1".into(),
+                ssh_host_id: None,
+                keychain_id: None,
+            },
+            ssh_session: None,
+            microphone: false,
+            folder: None,
+            trust: None,
+            password: String::from("sample37").into(),
+        }
+    }
+
+    #[test]
+    fn requires_nla_and_never_offers_tls_only_or_legacy_security() {
+        let mut target = fixture();
+        target.profile.username = r"DOMAIN\user".into();
+        let cfg = config(&target).unwrap();
+        assert_eq!(cfg.domain.as_deref(), Some("DOMAIN"));
+        assert!(cfg.enable_credssp && !cfg.enable_tls && !cfg.enable_standard_rdp_security);
+        assert!(cfg.request_data.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local TLS + NLA server and its test certificate"]
+    async fn real_rdp_session() {
+        let mut target = fixture();
+        target.profile.preferences.sound = std::env::var_os("ANYTERM_TEST_RDP_SOUND").is_some();
+        let mut devices = Devices::new(None);
+        let media = std::env::var_os("ANYTERM_TEST_RDP_MEDIA").is_some();
+        let dir = tempfile::tempdir().unwrap();
+        devices.destination = Some(dir.path().to_owned());
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", target.profile.port))
+            .await
+            .unwrap();
+        let (framed, session, pin) = timeout(
+            Duration::from_secs(20),
+            connect(
+                Box::new(stream),
+                target,
+                &mut devices,
+                async |fingerprint, _| {
+                    assert_eq!(fingerprint, std::env::var("ANYTERM_TEST_RDP_CERT").unwrap());
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (frames, mut rx) = mpsc::unbounded_channel();
+        let output = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                frames.send(bytes).unwrap();
+            }
+            Ok(())
+        });
+        let ack = Arc::new(Notify::new());
+        let (tx, input) = mpsc::channel(4);
+        tx.send(vec![
+            Input::Pointer {
+                x: 42,
+                y: 42,
+                mask: 0,
+            },
+            Input::Key {
+                keysym: 97,
+                down: true,
+                scan: Some(30),
+            },
+            Input::Key {
+                keysym: 97,
+                down: false,
+                scan: Some(30),
+            },
+        ])
+        .await
+        .unwrap();
+        let drive = drive(framed, session, pin, devices, output, ack.clone(), input);
+        let verify = async {
+            assert_eq!(rx.recv().await.unwrap()[0], 1);
+            let mut graphics = false;
+            let mut clipboard = false;
+            let mut round_trip = !media && std::env::var_os("ANYTERM_TEST_RDP_CLIPBOARD").is_none();
+            let mut downloading = false;
+            let mut sent_image = false;
+            while !graphics || !clipboard || !round_trip {
+                let packet = rx.recv().await.unwrap();
+                graphics |= packet.starts_with(&[0, 0]) && packet.len() > 10;
+                if packet == [4, 1] {
+                    clipboard = true;
+                    if media {
+                        let path = dir.path().join("test-upload.txt");
+                        std::fs::write(&path, "AnyTerm").unwrap();
+                        let mut upload = files::Upload::default();
+                        upload.add(&path, "").unwrap();
+                        tx.send(vec![Input::Offer(Box::new(files::Offer::Files(upload)))])
+                            .await
+                            .unwrap();
+                    } else if !round_trip {
+                        tx.send(vec![
+                            Input::Sharing { enabled: true },
+                            Input::Clipboard {
+                                text: "from-client-中文".into(),
+                            },
+                        ])
+                        .await
+                        .unwrap();
+                    }
+                }
+                if packet[0] == 6 && media {
+                    let status: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                    assert_ne!(status["state"], "failed");
+                    assert_ne!(status["state"], "unsupported");
+                    if status["receive"] == true && !downloading {
+                        downloading = true;
+                        tx.send(vec![Input::ReceiveFiles]).await.unwrap();
+                    }
+                    if status["state"] == "saved" && !sent_image {
+                        let sub = dir
+                            .path()
+                            .read_dir()
+                            .unwrap()
+                            .filter_map(|f| f.ok())
+                            .find(|e| e.path().is_dir())
+                            .unwrap();
+                        assert_eq!(
+                            std::fs::read(sub.path().join("received.txt")).unwrap(),
+                            b"server bytes"
+                        );
+                        let offer = files::image(arboard::ImageData {
+                            width: 1,
+                            height: 1,
+                            bytes: vec![255, 0, 0, 255].into(),
+                        })
+                        .unwrap();
+                        tx.send(vec![
+                            Input::Offer(Box::new(offer)),
+                            Input::Sharing { enabled: true },
+                        ])
+                        .await
+                        .unwrap();
+                        sent_image = true;
+                    }
+                }
+                if packet[0] == 3 {
+                    assert!(!media || sent_image);
+                    assert_eq!(&packet[1..], "from-server-中文".as_bytes());
+                    round_trip = true;
+                }
+                ack.notify_one();
+            }
+        };
+        tokio::select! {
+            result = drive => panic!("session exited early {result:?}"),
+            result = timeout(Duration::from_secs(10), verify) => result.unwrap(),
+        }
+    }
+}

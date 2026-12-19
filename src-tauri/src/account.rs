@@ -541,6 +541,8 @@ pub(crate) async fn sign_out_anyterm(
         ..Session::default()
     };
     drop(session);
+    app.state::<crate::desktop::Sessions>().shutdown();
+    app.state::<crate::desktop::Folders>().clear();
     app.state::<crate::agent::Runtime>().cancel_all();
     mcp_bridge::stop(&app);
     let _ = app.emit(AUTH_EVENT, ());
