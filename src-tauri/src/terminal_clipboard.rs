@@ -6,7 +6,7 @@ use tauri::State;
 pub struct TerminalClipboard(Mutex<Option<Clipboard>>);
 
 impl TerminalClipboard {
-    fn with_clipboard<T>(
+    pub(crate) fn with_clipboard<T>(
         &self,
         operation: impl FnOnce(&mut Clipboard) -> Result<T, Error>,
     ) -> Result<T, Error> {

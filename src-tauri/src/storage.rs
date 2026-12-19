@@ -23,7 +23,7 @@ pub(crate) mod terminal_data;
 
 pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 9;
+const DB_VERSION: u32 = 11;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -423,6 +423,16 @@ fn open_db(path: &Path) -> Result<Connection> {
     } else if version <= 8 {
         assistant_data::migrate_v8(&tx)?;
     }
+    if tables == 0 || version <= 9 {
+        tx.execute_batch(crate::desktop::SCHEMA)
+            .map_err(|_| DB_ERROR)?;
+    }
+    if tables != 0 && version == 10 {
+        tx.execute_batch(
+            "ALTER TABLE desktop_profiles ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'",
+        )
+        .map_err(|_| DB_ERROR)?;
+    }
     if tables == 0 || version < DB_VERSION {
         tx.execute(
             "UPDATE schema_version SET version = ?1 WHERE id = 1",
@@ -802,6 +812,9 @@ impl Storage {
             Err(error) => return Err(error),
         };
         let same_kind = previous.as_ref().is_some_and(|old| old.kind == input.kind);
+        if !same_kind && previous.is_some() && self.desktop_uses_keychain(&input.id)? {
+            return Err("DESKTOP_KEYCHAIN_IN_USE");
+        }
         let otp = input.otp.map(crate::otp::Input::prepare).transpose()?;
         if (otp.is_some() || input.clear_otp == Some(true))
             && !matches!(input.kind, SecretKind::Password | SecretKind::OtpSeed)
@@ -868,8 +881,21 @@ impl Storage {
         self.keychain(&input.id)
     }
 
+    fn desktop_uses_keychain(&self, id: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM desktop_profiles WHERE keychain_id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DB_ERROR)
+    }
+
     fn remove_keychain(&mut self, id: &str) -> Result<()> {
         self.broker.require_unlocked()?;
+        if self.desktop_uses_keychain(id)? {
+            return Err("DESKTOP_KEYCHAIN_IN_USE");
+        }
         let in_use: bool = self
             .db
             .query_row(
@@ -1108,6 +1134,20 @@ async fn vault_action(
         .map(|(_, status)| status)
 }
 
+pub(crate) async fn desktop_password(
+    app: AppHandle,
+    id: String,
+) -> std::result::Result<Zeroizing<String>, String> {
+    vault_value(app, move |storage| {
+        let keychain = storage.keychain(&id)?;
+        if keychain.kind != SecretKind::Password {
+            return Err(secrets::MISSING);
+        }
+        storage.broker.read_text(&keychain.secret_ref)
+    })
+    .await
+}
+
 pub(crate) async fn read_secret(
     app: AppHandle,
     reference: SecretRef,
@@ -1303,6 +1343,13 @@ pub(crate) async fn remove_host(
         if used {
             return Err("SSH_JUMP_IN_USE");
         }
+        let desktop_route: bool = storage.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM desktop_profiles WHERE ssh_host_id = ?1)",
+            [&id], |row| row.get(0),
+        ).map_err(|_| DB_ERROR)?;
+        if desktop_route {
+            return Err("DESKTOP_HOST_IN_USE");
+        }
         storage
             .db
             .execute("DELETE FROM hosts WHERE id = ?1", [id])
@@ -1343,6 +1390,31 @@ mod tests {
     };
 
     const FIXTURE: &str = "plain-schema-regression-fixture";
+
+    #[test]
+    fn upgrading_desktop_profiles_keeps_existing_hosts_and_disables_new_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let db = open_db(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE desktop_profiles DROP COLUMN preferences;
+            UPDATE schema_version SET version=10;
+            INSERT INTO desktop_profiles(id,name,protocol,host,port,username,tls,resolution)
+            VALUES('p','Existing','rdp','example.test',3389,'operator',1,'1600x900');",
+        )
+        .unwrap();
+        drop(db);
+        let db = open_db(&path).unwrap();
+        let json: String = db
+            .query_row(
+                "SELECT preferences FROM desktop_profiles WHERE host='example.test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let prefs: crate::desktop::Preferences = serde_json::from_str(&json).unwrap();
+        assert!(!prefs.span && !prefs.sound && prefs.rsa == crate::desktop::RsaMode::Off);
+    }
 
     #[test]
     fn sqlite_references_vault_records_and_does_not_store_credential_material() {

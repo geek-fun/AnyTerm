@@ -2,7 +2,7 @@
   <section class="terminal-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="terminal-bar-actions flex items-center justify-end gap-1">
-        <Tooltip v-if="activeSshSession && !activeFilesId">
+        <Tooltip v-if="activeSshSession && !activeWorkspaceId">
           <TooltipTrigger as-child>
             <Button
               id="terminal-forwarding"
@@ -24,7 +24,7 @@
           </TooltipTrigger>
           <TooltipContent side="bottom">{{ $t('forwarding.title') }}</TooltipContent>
         </Tooltip>
-        <Tooltip v-if="activeSshSession && !activeFilesId">
+        <Tooltip v-if="activeSshSession && !activeWorkspaceId">
           <TooltipTrigger as-child>
             <Button
               id="terminal-monitor-toggle"
@@ -43,7 +43,7 @@
           </TooltipTrigger>
           <TooltipContent side="bottom">{{ $t('monitoring.monitorHost') }}</TooltipContent>
         </Tooltip>
-        <Tooltip v-if="activeSshSession && !activeFilesId">
+        <Tooltip v-if="activeSshSession && !activeWorkspaceId">
           <TooltipTrigger as-child>
             <Button
               type="button"
@@ -62,7 +62,7 @@
           <TooltipContent side="bottom">{{ $t('files.open') }}</TooltipContent>
         </Tooltip>
         <TransferPopover />
-        <Tooltip v-if="activeSession && !activeFilesId">
+        <Tooltip v-if="activeSession && !activeWorkspaceId">
           <TooltipTrigger as-child>
             <Button
               id="terminal-assistant-toggle"
@@ -99,7 +99,7 @@
     </Teleport>
 
     <Teleport
-      v-if="isPageActive && (sessions.length || fileTabs.length)"
+      v-if="isPageActive && (sessions.length || workspaceTabs.length)"
       to="#app-main-bar-leading"
       defer
     >
@@ -122,12 +122,12 @@
             v-for="tab in tabViews"
             :key="tab.id"
             class="session-tab"
-            :data-active="!activeFilesId && activeTab?.id === tab.id"
+            :data-active="!activeWorkspaceId && activeTab?.id === tab.id"
           >
             <button
               :id="`session-tab-${tab.id}`"
               type="button"
-              :aria-pressed="!activeFilesId && activeTab?.id === tab.id"
+              :aria-pressed="!activeWorkspaceId && activeTab?.id === tab.id"
               class="session-tab-select ui-pressable"
               @click="selectPane(tab.focusedId)"
             >
@@ -138,7 +138,9 @@
               class="session-tab-close ui-pressable"
               :aria-label="$t('sessions.closeTab', { name: tab.name })"
               :title="
-                activeTab?.id === tab.id && !activeFilesId ? shortcutHint('close-tab') : undefined
+                activeTab?.id === tab.id && !activeWorkspaceId
+                  ? shortcutHint('close-tab')
+                  : undefined
               "
               @click="closeTab(tab.id)"
             >
@@ -146,28 +148,33 @@
             </button>
           </div>
           <div
-            v-for="tab in fileTabs"
+            v-for="tab in workspaceTabs"
             :key="tab.id"
             class="session-tab"
-            :data-active="activeFilesId === tab.id"
+            :data-active="activeWorkspaceId === tab.id"
           >
             <button
-              :id="`files-tab-${tab.id}`"
+              :id="`${tab.kind}-tab-${tab.id}`"
               type="button"
               class="session-tab-select files-tab-select ui-pressable"
-              :aria-pressed="activeFilesId === tab.id"
-              :title="$t('files.forHost', { name: tab.name })"
-              :aria-label="$t('files.forHost', { name: tab.name })"
-              @click="selectFiles(tab.id)"
+              :aria-pressed="activeWorkspaceId === tab.id"
+              :title="$t(`${tab.kind}.forHost`, { name: tab.name })"
+              :aria-label="$t(`${tab.kind}.forHost`, { name: tab.name })"
+              @click="selectWorkspace(tab.id)"
             >
-              <Folder :size="13" aria-hidden="true" /> <span>{{ tab.name }}</span>
+              <component
+                :is="tab.kind === 'files' ? Folder : Monitor"
+                :size="13"
+                aria-hidden="true"
+              />
+              <span>{{ tab.name }}</span>
             </button>
             <button
               type="button"
               class="session-tab-close ui-pressable"
-              :aria-label="$t('files.closeTab', { name: tab.name })"
-              :title="activeFilesId === tab.id ? shortcutHint('close-tab') : undefined"
-              @click="closeFiles(tab.id)"
+              :aria-label="$t(`${tab.kind}.closeTab`, { name: tab.name })"
+              :title="activeWorkspaceId === tab.id ? shortcutHint('close-tab') : undefined"
+              @click="closeWorkspace(tab.id)"
             >
               <X :size="13" aria-hidden="true" />
             </button>
@@ -181,7 +188,6 @@
               variant="ghost"
               class="h-7 w-7 shrink-0"
               :aria-label="$t('sessions.newTab')"
-              :disabled="sessions.length >= MAX_TERMINAL_SESSIONS"
             >
               <Plus :size="16" aria-hidden="true" />
             </Button>
@@ -191,11 +197,19 @@
             class="max-h-72 w-56 overflow-auto"
             @close-auto-focus="focusAfterMenu"
           >
-            <LocalShellItems @launch="openLocalFromMenu" />
+            <DropdownMenuItem @select="openDesktop">
+              <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <LocalShellItems
+              v-if="sessions.length < MAX_TERMINAL_SESSIONS"
+              @launch="openLocalFromMenu"
+            />
             <DropdownMenuSeparator />
             <DropdownMenuItem
               v-for="host in hostStore.connections"
               :key="host.id"
+              :disabled="sessions.length >= MAX_TERMINAL_SESSIONS"
               @select="openTabFromMenu(host)"
             >
               {{ host.name }}
@@ -213,7 +227,7 @@
 
     <p v-if="filesError" class="page-notice" role="alert">{{ filesError }}</p>
 
-    <div v-if="!sessions.length && !fileTabs.length" class="empty-page">
+    <div v-if="!sessions.length && !workspaceTabs.length" class="empty-page">
       <Terminal :size="22" aria-hidden="true" />
       <h2>{{ $t('sessions.empty') }}</h2>
       <p>{{ $t('sessions.emptyDescription') }}</p>
@@ -230,16 +244,19 @@
         >
           {{ $t('localTerminal.title') }}
         </Button>
+        <Button variant="outline" @click="openDesktop">
+          <Monitor :size="15" aria-hidden="true" /> {{ $t('desktop.open') }}
+        </Button>
       </div>
     </div>
 
     <div
       v-else
       class="terminal-columns"
-      :data-single-column="!!activeFilesId || !activeSession || !compactDock || !dockOpen"
+      :data-single-column="!!activeWorkspaceId || !activeSession || !compactDock || !dockOpen"
     >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
-        <template v-if="activeSession && !activeFilesId">
+        <template v-if="activeSession && !activeWorkspaceId">
           <div class="session-header">
             <strong>
               {{
@@ -405,7 +422,7 @@
         </template>
 
         <div
-          v-if="!activeFilesId && activeTerminal?.transferProtocol"
+          v-if="!activeWorkspaceId && activeTerminal?.transferProtocol"
           class="page-notice terminal-transfer-notice"
         >
           <span role="status">{{
@@ -416,31 +433,39 @@
           }}</Button>
         </div>
         <p
-          v-else-if="!activeFilesId && activeTerminal?.transferNotice"
+          v-else-if="!activeWorkspaceId && activeTerminal?.transferNotice"
           class="page-notice"
           role="status"
         >
           {{ activeTerminal.transferNotice }}
         </p>
         <p
-          v-if="!activeFilesId && activeTerminal?.recordingPath"
+          v-if="!activeWorkspaceId && activeTerminal?.recordingPath"
           class="page-notice recording-notice"
           role="status"
         >
           <span class="recording-dot" aria-hidden="true"></span>
           {{ $t('terminalExperience.recordingTo', { path: activeTerminal.recordingPath }) }}
         </p>
-        <p v-if="!activeFilesId && activeTerminal?.recordingError" class="page-notice" role="alert">
+        <p
+          v-if="!activeWorkspaceId && activeTerminal?.recordingError"
+          class="page-notice"
+          role="alert"
+        >
           {{ $t(activeTerminal.recordingError) }}
         </p>
-        <p v-if="!activeFilesId && activeSession?.routeSkipped" class="page-notice" role="status">
+        <p
+          v-if="!activeWorkspaceId && activeSession?.routeSkipped"
+          class="page-notice"
+          role="status"
+        >
           {{ $t('sshRoute.skipped') }}
         </p>
-        <p v-if="!activeFilesId && activeSession?.error" class="page-notice" role="alert">
+        <p v-if="!activeWorkspaceId && activeSession?.error" class="page-notice" role="alert">
           {{ activeSession.error }}
         </p>
 
-        <div v-show="!activeFilesId" class="terminal-workspace" :data-monitor="monitorVisible">
+        <div v-show="!activeWorkspaceId" class="terminal-workspace" :data-monitor="monitorVisible">
           <div ref="terminalBody" class="terminal-body">
             <div class="terminal-grid" :style="gridMinimum">
               <section
@@ -494,12 +519,14 @@
                     :ref="element => registerTerminal(pane.session.id, element)"
                     :session="pane.session"
                     :active="
-                      !activeFilesId &&
+                      !activeWorkspaceId &&
                       route.name === 'Terminal' &&
                       pane.session.tabId === activeTab?.id
                     "
                     :focused="
-                      !activeFilesId && route.name === 'Terminal' && pane.session.id === activeId
+                      !activeWorkspaceId &&
+                      route.name === 'Terminal' &&
+                      pane.session.id === activeId
                     "
                     @focus="sessionStore.activate(pane.session.id)"
                     @paste="text => pasteTerminal(pane.session.id, text)"
@@ -567,18 +594,26 @@
             @close="closeMonitor"
           />
         </div>
-        <FileBrowser
-          v-for="tab in fileTabs"
-          v-show="activeFilesId === tab.id"
-          :key="tab.id"
-          :tab="tab"
-          :active="activeFilesId === tab.id && route.name === 'Terminal'"
-        />
+        <template v-for="tab in workspaceTabs" :key="tab.id">
+          <FileBrowser
+            v-if="tab.kind === 'files'"
+            v-show="activeWorkspaceId === tab.id"
+            :tab="tab"
+            :active="activeWorkspaceId === tab.id && route.name === 'Terminal'"
+          />
+          <RemoteDesktop
+            v-else
+            v-show="activeWorkspaceId === tab.id"
+            :initial-session="tab.sessionId"
+            :active="activeWorkspaceId === tab.id && route.name === 'Terminal'"
+            @title="tab.name = $event"
+          />
+        </template>
       </section>
 
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-show="isPageActive && !compactDock && !activeFilesId && activeSession && dockOpen"
+          v-show="isPageActive && !compactDock && !activeWorkspaceId && activeSession && dockOpen"
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
@@ -670,7 +705,7 @@
 
       <aside
         v-if="compactDock"
-        v-show="!activeFilesId && activeSession && dockOpen"
+        v-show="!activeWorkspaceId && activeSession && dockOpen"
         class="terminal-dock terminal-dock--compact"
         :aria-label="$t('sessions.tools')"
       >
@@ -773,6 +808,7 @@ import {
   Circle,
   Folder,
   Keyboard,
+  Monitor,
   PanelRight,
   PanelsLeftRight,
   PanelsTopBottom,
@@ -845,6 +881,7 @@ import { useMonitoringStore } from '@/store/monitoringStore';
 import TerminalMonitor from '@/views/monitoring/terminal-monitor.vue';
 import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
+import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
 import TransferPopover from './components/transfer-popover.vue';
 import TerminalPaneView from './components/terminal-pane.vue';
@@ -860,7 +897,7 @@ defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
 const hostStore = useConnectionStore();
-const { sessions, tabs, activeId, activeSession, activeTab, activeFilesId } =
+const { sessions, tabs, activeId, activeSession, activeTab, activeWorkspaceId } =
   storeToRefs(sessionStore);
 const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
@@ -974,7 +1011,7 @@ const askAiFromSelection = (sessionId: string, selectedText: string) => {
 };
 
 const showDockInRightPane = computed(
-  () => !compactDock.value && !activeFilesId.value && Boolean(activeSession.value),
+  () => !compactDock.value && !activeWorkspaceId.value && Boolean(activeSession.value),
 );
 const syncTerminalRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
@@ -1009,7 +1046,7 @@ const app = useAppStore();
 const monitoring = useMonitoringStore();
 const monitorOpen = ref(false);
 const monitorVisible = computed(
-  () => monitorOpen.value && !!activeSshSession.value?.connection.id && !activeFilesId.value,
+  () => monitorOpen.value && !!activeSshSession.value?.connection.id && !activeWorkspaceId.value,
 );
 const reducedMotion = usePreferredReducedMotion();
 const monitorRendered = ref(false);
@@ -1070,22 +1107,43 @@ const toggleMonitor = () => {
   monitorOpen.value = true;
 };
 
-const fileTabs = ref<FileTab[]>([]);
+type WorkspaceTab =
+  (FileTab & { kind: 'files' }) | { kind: 'desktop'; id: string; name: string; sessionId: string };
+const workspaceTabs = ref<WorkspaceTab[]>([]);
+const workspaceButton = (id: string) => {
+  const tab = workspaceTabs.value.find(entry => entry.id === id);
+  return document.getElementById(`${tab?.kind}-tab-${id}`);
+};
+const openDesktop = async () => {
+  const id = ulid();
+  const session = activeSshSession.value;
+  workspaceTabs.value.push({
+    id,
+    name: t('desktop.open'),
+    kind: 'desktop',
+    sessionId: session?.status === 'connected' ? session.id : '',
+  });
+  await selectWorkspace(id);
+};
 const openingFiles = ref(false);
 const filesError = ref('');
-const selectFiles = async (id: string) => {
+const selectWorkspace = async (id: string) => {
   closeSearch(false);
   library.value?.close(true, false);
-  activeFilesId.value = id;
+  activeWorkspaceId.value = id;
   await nextTick();
-  document.getElementById(`files-tab-${id}`)?.focus();
+  const button = workspaceButton(id);
+  button?.focus();
+  button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
 const openFiles = async () => {
   const session = activeSshSession.value;
   if (session?.status !== 'connected' || !session.connection.id || openingFiles.value) return;
-  const existing = fileTabs.value.find(tab => tab.sessionId === session.id);
+  const existing = workspaceTabs.value.find(
+    tab => tab.kind === 'files' && tab.sessionId === session.id,
+  );
   if (existing) {
-    await selectFiles(existing.id);
+    await selectWorkspace(existing.id);
     return;
   }
   openingFiles.value = true;
@@ -1098,25 +1156,27 @@ const openFiles = async () => {
   };
   try {
     await invoke('sftp_attach', { tab: tab.id, sessionId: session.id });
-    fileTabs.value.push(tab);
-    if (activeId.value === session.id && route.name === 'Terminal') await selectFiles(tab.id);
+    workspaceTabs.value.push({ ...tab, kind: 'files' });
+    if (activeId.value === session.id && route.name === 'Terminal') await selectWorkspace(tab.id);
   } catch (error) {
     filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
   } finally {
     openingFiles.value = false;
   }
 };
-const closeFiles = async (id: string) => {
-  const index = fileTabs.value.findIndex(tab => tab.id === id);
-  fileTabs.value.splice(index, 1);
-  if (activeFilesId.value === id) {
-    const next = fileTabs.value[Math.min(index, fileTabs.value.length - 1)];
-    if (next) await selectFiles(next.id);
+const closeWorkspace = async (id: string) => {
+  const index = workspaceTabs.value.findIndex(tab => tab.id === id);
+  if (index < 0) return;
+  const [tab] = workspaceTabs.value.splice(index, 1);
+  if (activeWorkspaceId.value === id) {
+    const next = workspaceTabs.value[Math.min(index, workspaceTabs.value.length - 1)];
+    if (next) await selectWorkspace(next.id);
     else {
-      activeFilesId.value = '';
+      activeWorkspaceId.value = '';
       await restoreAfterClose(true);
     }
   }
+  if (tab.kind === 'desktop') return;
   await invoke('sftp_detach', { tab: id }).catch(error => {
     filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
   });
@@ -1184,9 +1244,9 @@ const {
     sessionTabsRef.value?.querySelector<HTMLElement>('.session-tab[data-active="true"]') ?? null,
   watchSources: [
     () => activeTab.value?.id,
-    () => activeFilesId.value,
+    () => activeWorkspaceId.value,
     () => tabViews.value.length,
-    () => fileTabs.value.length,
+    () => workspaceTabs.value.map(tab => tab.name).join(),
   ],
   copyBorderRadius: true,
 });
@@ -1332,8 +1392,9 @@ const reconnectLabel = computed(() =>
 );
 const restoreAfterClose = async (wasActive: boolean) => {
   await nextTick();
-  if (activeFilesId.value) document.getElementById(`files-tab-${activeFilesId.value}`)?.focus();
-  else if (!activeId.value && fileTabs.value.length) await selectFiles(fileTabs.value[0].id);
+  if (activeWorkspaceId.value) workspaceButton(activeWorkspaceId.value)?.focus();
+  else if (!activeId.value && workspaceTabs.value.length)
+    await selectWorkspace(workspaceTabs.value[0].id);
   else if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
   else if (wasActive) activeTerminal.value?.focus();
   else document.getElementById(`session-tab-${activeTab.value?.id}`)?.focus();
@@ -1353,7 +1414,9 @@ type PasteRequest = { id: string; target: string; text?: string };
 const pasteRequest = shallowRef<PasteRequest>();
 const clipboardError = ref<{ id: string; message: string }>();
 const pasteTargetId = computed(() =>
-  route.name === 'Terminal' && !activeFilesId.value && activeSession.value?.status === 'connected'
+  route.name === 'Terminal' &&
+  !activeWorkspaceId.value &&
+  activeSession.value?.status === 'connected'
     ? activeId.value
     : '',
 );
@@ -1430,21 +1493,22 @@ const pasteTerminal = async (id: string, suppliedText?: string) => {
 const cycleTabs = async (direction: 1 | -1) => {
   const tabsInOrder = [
     ...tabViews.value.map(tab => ({ id: tab.id, pane: tab.focusedId })),
-    ...fileTabs.value.map(tab => ({ id: tab.id, pane: '' })),
+    ...workspaceTabs.value.map(tab => ({ id: tab.id, pane: '' })),
   ];
   if (tabsInOrder.length < 2) return;
-  const id = activeFilesId.value || activeTab.value?.id;
+  const id = activeWorkspaceId.value || activeTab.value?.id;
   const index = tabsInOrder.findIndex(tab => tab.id === id);
   if (index === -1) return;
   const target = tabsInOrder[(index + direction + tabsInOrder.length) % tabsInOrder.length];
   if (target.pane) await selectPane(target.pane);
-  else await selectFiles(target.id);
-  document
-    .getElementById(`${target.pane ? 'session' : 'files'}-tab-${target.id}`)
-    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  else await selectWorkspace(target.id);
+  const button = target.pane
+    ? document.getElementById(`session-tab-${target.id}`)
+    : workspaceButton(target.id);
+  button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
 const closeActiveTab = () => {
-  if (activeFilesId.value) return closeFiles(activeFilesId.value);
+  if (activeWorkspaceId.value) return closeWorkspace(activeWorkspaceId.value);
   if (activeTab.value) return closeTab(activeTab.value.id);
 };
 
@@ -1462,12 +1526,13 @@ watchEffect(() => {
   const shortcut = (id: TerminalShortcut, run: PaletteAction['run']) =>
     action(id, shortcutActionKey(id), run);
   const tabActions = [
+    action('desktop', 'desktop.open', openDesktop),
     shortcut('close-tab', closeActiveTab),
     shortcut('next-tab', () => cycleTabs(1)),
     shortcut('previous-tab', () => cycleTabs(-1)),
   ];
   const session = activeSession.value;
-  if (!session || activeFilesId.value) {
+  if (!session || activeWorkspaceId.value) {
     paletteActions.value = tabActions;
     return;
   }

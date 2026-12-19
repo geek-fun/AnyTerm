@@ -25,6 +25,7 @@ mod account;
 mod agent;
 mod agent_provider;
 mod ai_permissions;
+mod desktop;
 mod device_identity;
 mod entitlement;
 mod host_transfer;
@@ -676,6 +677,8 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(storage::Runtime::default())
         .manage(SshSessions::default())
+        .manage(desktop::Sessions::default())
+        .manage(desktop::Folders::default())
         .manage(local_terminal::Sessions::default())
         .manage(monitoring::Runtime::default())
         .manage(sftp::Runtime::default())
@@ -710,6 +713,18 @@ fn main() {
             storage::vault_change_mode,
             storage::vault_retry_keychain_cleanup,
             storage::list_hosts,
+            desktop::desktop_profiles,
+            desktop::save_desktop_profile,
+            desktop::remove_desktop_profile,
+            desktop::desktop_certificates,
+            desktop::remove_desktop_certificate,
+            desktop::desktop_offer,
+            desktop::desktop_pick_folder,
+            desktop::desktop_release_folder,
+            desktop::desktop_read_text,
+            desktop::desktop_open,
+            desktop::desktop_input,
+            desktop::desktop_close,
             ssh_host_fingerprint,
             unpin_ssh_host,
             host_transfer::list_ssh_config_hosts,
@@ -836,6 +851,7 @@ fn main() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<desktop::Sessions>().shutdown();
                 app.state::<local_terminal::Sessions>().shutdown();
                 app.state::<terminal_clipboard::TerminalClipboard>()
                     .shutdown();

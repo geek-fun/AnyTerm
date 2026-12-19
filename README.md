@@ -67,6 +67,10 @@ Use **Home → + → Import hosts** to preview named OpenSSH aliases, saved PuTT
 
 - **xterm.js terminal** — type a command and AnyTerm runs it on the remote host over SSH, printing the output in the tab
 
+### Remote desktop
+
+Open **Terminal → + → Remote desktop** to use VNC or RDP in a separate tab with **Ultimate**. Connect directly or use an open SSH session to reach a desktop on the server’s loopback interface. Save profiles with a password keychain or enter your password each time. Switch displays or select an area on either protocol. RDP also supports audio playback, microphone sharing, a shared folder and clipboard file transfers. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing and supported authentication methods.
+
 ### Assistant and MCP
 
 - Sign in with GEEKFUN under **Settings → Account** and check that Ultimate is active. Regular SSH connections work without signing in.

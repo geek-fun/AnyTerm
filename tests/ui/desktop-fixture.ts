@@ -153,6 +153,9 @@ export const installDesktopFixture = ({
   let update: { rid: number; version: string; notes: string } | null = null;
   const argumentsList: [string, unknown][] = [];
   const deferred = new Map<string, Promise<void>>();
+  const desktopPins = [
+    { endpoint: 'rdp/direct/desktop.example.test/3389', fingerprint: 'AB'.repeat(32) },
+  ];
   let clipboard = '';
   const settlers = new Map<string, (_failure?: string) => void>();
   const callbacks = new Map<number, (_payload: unknown) => void>();
@@ -578,8 +581,44 @@ export const installDesktopFixture = ({
         if (pending && command !== 'local_open') await pending;
 
         switch (command) {
+          case 'desktop_release_folder':
+            return;
+          case 'desktop_pick_folder':
+            return { name: 'Reports', token: 'session-grant' };
+          case 'desktop_offer':
+            return true;
+          case 'plugin:window|available_monitors':
+            return [-1280, 0].map(x => {
+              const size = { width: 1280, height: 800 };
+              const position = { x, y: 0 };
+              return { position, size, scaleFactor: 1, workArea: { position, size } };
+            });
+          case 'plugin:window|is_decorated':
+            return true;
+          case 'plugin:window|inner_size':
+            return { width: 1024, height: 720 };
+          case 'plugin:window|outer_position':
+            return { x: 40, y: 20 };
+          case 'plugin:window|set_size':
+          case 'plugin:window|set_position':
+          case 'plugin:window|set_decorations':
+          case 'plugin:window|set_fullscreen':
+            return;
+          case 'desktop_profiles':
+            return [];
+          case 'desktop_certificates':
+            return desktopPins.slice();
+          case 'remove_desktop_certificate':
+            desktopPins.splice(0, 1);
+            return;
+          case 'desktop_open':
+          case 'desktop_close':
+          case 'desktop_input':
+          case 'save_desktop_profile':
+          case 'remove_desktop_profile':
           case 'use_webview_clipboard_shortcuts':
             return;
+          case 'desktop_read_text':
           case 'read_terminal_clipboard':
             return clipboard;
           case 'write_terminal_clipboard':

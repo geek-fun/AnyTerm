@@ -72,7 +72,7 @@ fn detail(error: impl std::fmt::Display) -> String {
     format!("TERMINAL_TRANSFER_IO: {error}")
 }
 
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     !name.is_empty()
         && name.len() <= 240

@@ -1,0 +1,282 @@
+use super::{invalid, storage, AppHandle, Protocol};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RsaMode {
+    #[default]
+    Off,
+    Encrypted,
+    LoginOnly,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Preferences {
+    pub rsa: RsaMode,
+    pub sound: bool,
+    pub span: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Profile {
+    pub id: String,
+    pub name: String,
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub tls: bool,
+    pub ssh_host_id: Option<String>,
+    pub keychain_id: Option<String>,
+    pub resolution: String,
+    #[serde(default)]
+    pub preferences: Preferences,
+}
+
+impl Protocol {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
+        }
+    }
+}
+
+impl Profile {
+    pub(super) fn validate(&self) -> io::Result<()> {
+        if self.host.trim().is_empty()
+            || self.host.len() > 255
+            || self.host.contains(['/', '\\'])
+            || self.host.chars().any(char::is_whitespace)
+            || self.host.chars().any(char::is_control)
+            || self.port == 0
+            || (self.preferences.rsa != RsaMode::Off
+                && (self.protocol != Protocol::Vnc || self.tls))
+            || (self.preferences.rsa == RsaMode::LoginOnly && self.ssh_host_id.is_none())
+            || self.username.len() > 256
+            || self.username.chars().any(char::is_control)
+            || (self.ssh_host_id.is_some() && self.host != "127.0.0.1")
+            || (self.protocol == Protocol::Rdp && (!self.tls || self.username.trim().is_empty()))
+            || !matches!(
+                self.resolution.as_str(),
+                "1280x720" | "1600x900" | "1920x1080" | "2560x1440"
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+fn list_profiles(db: &Connection) -> rusqlite::Result<Vec<Profile>> {
+    let mut statement = db.prepare(
+        "SELECT id, name, protocol, host, port, username, tls, ssh_host_id, keychain_id, resolution, preferences
+         FROM desktop_profiles ORDER BY name COLLATE NOCASE, id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(Profile {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            protocol: match row.get::<_, String>(2)?.as_str() {
+                "rdp" => Protocol::Rdp,
+                "vnc" => Protocol::Vnc,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            },
+            host: row.get(3)?,
+            port: row.get(4)?,
+            username: row.get(5)?,
+            tls: row.get(6)?,
+            ssh_host_id: row.get(7)?,
+            keychain_id: row.get(8)?,
+            resolution: row.get(9)?,
+            preferences: serde_json::from_str(&row.get::<_, String>(10)?)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[tauri::command]
+pub(crate) async fn desktop_profiles(app: AppHandle) -> Result<Vec<Profile>, String> {
+    storage::blocking(app, |storage| {
+        storage.require_unlocked()?;
+        list_profiles(&storage.db).map_err(|_| storage::DB_ERROR)
+    })
+    .await
+}
+
+fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
+    profile.validate().map_err(|_| "DESKTOP_INVALID")?;
+    if profile.name.trim().is_empty()
+        || profile.name.len() > 256
+        || profile.name.chars().any(char::is_control)
+        || profile.id.len() > 64
+        || profile.id.is_empty()
+    {
+        return Err("DESKTOP_INVALID");
+    }
+    if let Some(id) = &profile.keychain_id {
+        let is_password: bool = db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM keychains WHERE id = ?1 AND kind = 'PASSWORD')",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| storage::DB_ERROR)?;
+        if !is_password {
+            return Err("SSH_CREDENTIAL_MISSING");
+        }
+    }
+    db.execute(
+        "INSERT INTO desktop_profiles
+         (id, name, protocol, host, port, username, tls, ssh_host_id, keychain_id, resolution, preferences)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(id) DO UPDATE SET
+         name=excluded.name, protocol=excluded.protocol, host=excluded.host, port=excluded.port,
+         username=excluded.username, tls=excluded.tls, ssh_host_id=excluded.ssh_host_id,
+         keychain_id=excluded.keychain_id, resolution=excluded.resolution, preferences=excluded.preferences",
+        params![
+            profile.id,
+            profile.name.trim(),
+            profile.protocol.name(),
+            profile.host,
+            profile.port,
+            profile.username,
+            profile.tls,
+            profile.ssh_host_id,
+            profile.keychain_id,
+            profile.resolution,
+            serde_json::to_string(&profile.preferences).map_err(|_| storage::DB_ERROR)?,
+        ],
+    )
+    .map_err(|_| storage::DB_ERROR)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn save_desktop_profile(app: AppHandle, profile: Profile) -> Result<(), String> {
+    storage::blocking(app, move |storage| {
+        storage.require_unlocked()?;
+        save_profile(&storage.db, profile)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn remove_desktop_profile(app: AppHandle, id: String) -> Result<(), String> {
+    storage::blocking(app, move |storage| {
+        storage.require_unlocked()?;
+        storage
+            .db
+            .execute("DELETE FROM desktop_profiles WHERE id=?1", [id])
+            .map_err(|_| storage::DB_ERROR)?;
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Certificate {
+    endpoint: String,
+    fingerprint: String,
+}
+
+#[tauri::command]
+pub(crate) async fn desktop_certificates(app: AppHandle) -> Result<Vec<Certificate>, String> {
+    storage::blocking(app, |storage| {
+        storage.require_unlocked()?;
+        let mut statement = storage
+            .db
+            .prepare("SELECT endpoint,fingerprint FROM desktop_certificates ORDER BY endpoint")
+            .map_err(|_| storage::DB_ERROR)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Certificate {
+                    endpoint: row.get(0)?,
+                    fingerprint: row.get(1)?,
+                })
+            })
+            .map_err(|_| storage::DB_ERROR)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(|_| storage::DB_ERROR)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn remove_desktop_certificate(
+    app: AppHandle,
+    certificate: Certificate,
+) -> Result<(), String> {
+    storage::blocking(app, move |storage| {
+        storage.require_unlocked()?;
+        storage
+            .db
+            .execute(
+                "DELETE FROM desktop_certificates WHERE endpoint=?1 AND fingerprint=?2",
+                params![certificate.endpoint, certificate.fingerprint],
+            )
+            .map_err(|_| storage::DB_ERROR)?;
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_round_trip_requires_password_keychains_and_preserves_route() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+            CREATE TABLE hosts (id TEXT PRIMARY KEY);
+            CREATE TABLE keychains (id TEXT PRIMARY KEY, kind TEXT);
+            INSERT INTO hosts VALUES ('ssh');
+            INSERT INTO keychains VALUES ('pw', 'PASSWORD'), ('key', 'SSH_KEY');",
+        )
+        .unwrap();
+        db.execute_batch(crate::desktop::SCHEMA).unwrap();
+        let profile = |key: &str| Profile {
+            id: "id".into(),
+            name: "work".into(),
+            protocol: Protocol::Rdp,
+            host: "127.0.0.1".into(),
+            port: 3389,
+            username: "user".into(),
+            tls: true,
+            ssh_host_id: Some("ssh".into()),
+            keychain_id: Some(key.into()),
+            resolution: "1600x900".into(),
+            preferences: Preferences {
+                sound: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            save_profile(&db, profile("key")),
+            Err("SSH_CREDENTIAL_MISSING")
+        );
+        save_profile(&db, profile("pw")).unwrap();
+        let mut saved = list_profiles(&db).unwrap().pop().unwrap();
+        assert_eq!(saved.ssh_host_id.as_deref(), Some("ssh"));
+        assert_eq!(saved.keychain_id.as_deref(), Some("pw"));
+        assert!(db
+            .execute("DELETE FROM keychains WHERE id='pw'", [])
+            .is_err());
+        assert!(saved.preferences.sound);
+        saved.port = 3390;
+        save_profile(&db, saved).unwrap();
+        let profiles = list_profiles(&db).unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].port, 3390);
+        assert!(db.execute("DELETE FROM hosts", []).is_err());
+        db.execute("DELETE FROM desktop_profiles", []).unwrap();
+        db.execute("DELETE FROM hosts", []).unwrap();
+    }
+}
