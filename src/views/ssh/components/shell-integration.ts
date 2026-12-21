@@ -87,6 +87,20 @@ export const integrateShell = (
   const cwd = ref('');
   const blocks = ref<CommandBlock[]>([]);
   const prompt = ref(false);
+  let dirty = false;
+  const canRun = () => {
+    const buffer = terminal.buffer.active;
+    return (
+      !!input &&
+      !input.marker.isDisposed &&
+      !dirty &&
+      prompt.value &&
+      buffer.type === 'normal' &&
+      buffer.baseY + buffer.cursorY === input.marker.line &&
+      buffer.cursorX === input.column &&
+      !buffer.getLine(input.marker.line)?.translateToString(true, input.column)
+    );
+  };
   let marker: IMarker | undefined;
   let column = 0;
   let sequence = 0;
@@ -170,6 +184,7 @@ export const integrateShell = (
     const [kind, value] = data.split(';', 2);
     if (kind === 'A' || kind === 'B') {
       if (kind === 'A') finish();
+      if (!prompt.value) dirty = false;
       prompt.value = true;
       resetInput();
       if (kind === 'B') {
@@ -240,6 +255,8 @@ export const integrateShell = (
     cwd,
     blocks,
     prompt,
+    canRun,
+    markInput: () => (dirty = true),
     reset,
     finish,
     submitted: (text: string) => {

@@ -304,6 +304,26 @@
               :aria-label="$t('terminalExperience.toolbar')"
             >
               <Button
+                v-if="!touchTerminal"
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                class="terminal-icon"
+                :aria-label="$t('terminalInput.command')"
+                :aria-pressed="!!activeTerminal?.commandMode"
+                :title="
+                  $t(
+                    activeTerminal?.commandMode
+                      ? 'terminalInput.terminal'
+                      : 'terminalInput.command',
+                  )
+                "
+                :disabled="!activeTerminal?.canSwitchMode"
+                @click="activeTerminal?.toggleMode()"
+              >
+                <TextCursorInput :size="16" aria-hidden="true" />
+              </Button>
+              <Button
                 id="terminal-find"
                 class="terminal-icon"
                 type="button"
@@ -533,6 +553,14 @@
                   <TerminalPaneView
                     :ref="element => registerTerminal(pane.session.id, element)"
                     :session="pane.session"
+                    :target="
+                      [
+                        sessionName(pane.session),
+                        pane.split && $t('terminalExperience.pane', { number: pane.number }),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    "
                     :active="
                       !activeWorkspaceId &&
                       route.name === 'Terminal' &&
@@ -839,6 +867,7 @@ import {
   Search,
   Square,
   Terminal,
+  TextCursorInput,
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
@@ -908,6 +937,7 @@ import ForwardingDialog from './components/forwarding-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
 import TransferPopover from './components/transfer-popover.vue';
+import { touchTerminal } from '@/composables/usePlatform';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
 import {
@@ -939,9 +969,9 @@ const DOCK_DEFAULT_WIDTH = 360;
 const readSavedDockOpen = () => {
   try {
     const raw = localStorage.getItem(DOCK_OPEN_KEY);
-    return raw === null ? true : raw !== 'false';
+    return raw === null ? !touchTerminal : raw !== 'false';
   } catch {
-    return true;
+    return !touchTerminal;
   }
 };
 const readSavedDockWidth = () => {
@@ -1443,7 +1473,7 @@ const closePane = (id: string) => {
   void restoreAfterClose(wasActive);
 };
 
-type PasteRequest = { id: string; target: string; text?: string };
+type PasteRequest = { id: string; target: string; text?: string; commandMode: boolean };
 const pasteRequest = shallowRef<PasteRequest>();
 const clipboardError = ref<{ id: string; message: string }>();
 const pasteTargetId = computed(() =>
@@ -1501,7 +1531,7 @@ const pasteTerminal = async (id: string, suppliedText?: string) => {
   const target = pane?.split
     ? `${name} · ${t('terminalExperience.pane', { number: pane.number })}`
     : name;
-  const request = { id, target };
+  const request = { id, target, commandMode: !!terminalFor(id)?.commandMode };
   pasteRequest.value = request;
   try {
     const text =
@@ -1510,7 +1540,8 @@ const pasteTerminal = async (id: string, suppliedText?: string) => {
         ? invoke<string>('read_terminal_clipboard')
         : navigator.clipboard.readText()));
     if (pasteRequest.value !== request) return;
-    if (text && /[\r\n]/.test(text)) {
+    if (request.commandMode !== terminalFor(id)?.commandMode) return cancelPaste();
+    if (!request.commandMode && text && /[\r\n]/.test(text)) {
       pasteDialogTarget = id;
       pasteRequest.value = { ...request, text };
     } else {

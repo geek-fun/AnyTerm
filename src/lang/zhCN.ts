@@ -1,4 +1,23 @@
 export const zhCN = {
+  terminalInput: {
+    command: '命令模式',
+    terminal: '终端模式',
+    editor: '命令草稿',
+    placeholder: '编辑命令',
+    help: '输入密码或操作交互程序时请切换到终端模式。',
+    insertOnly: '无法确认提示符为空。请先插入，核对终端后再按回车。',
+    invalid: '请检查控制字符和 64 KiB 长度限制。制表符或换行需要括号粘贴支持。',
+    insert: '插入',
+    run: '执行',
+    sending: '发送中',
+    failed: '无法确认是否送达，请先检查终端再重试。',
+    review: '请核对即将发送到「{target}」的所有行。',
+    keys: '终端按键',
+    up: '向上',
+    down: '向下',
+    left: '向左',
+    right: '向右',
+  },
   continuity: {
     title: '会话活动',
     blocks: '命令',

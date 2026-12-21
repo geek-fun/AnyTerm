@@ -1,17 +1,80 @@
 <template>
-  <div class="terminal-pane-root" @contextmenu="handleContextMenu">
+  <div class="terminal-pane-root" @focusout="clearModifier">
     <div
       ref="container"
       class="terminal-container"
       data-terminal-input
       :style="{ backgroundColor: theme.background }"
+      @contextmenu="handleContextMenu"
+      @click="focusDraft"
       @focusin="emit('focus')"
       @pointerdown="handlePointerDown"
       @paste.capture.stop.prevent="pasteFromMenu"
       @copy.capture.stop.prevent="copyFromMenu"
     ></div>
+    <div
+      v-show="commandMode || touchTerminal"
+      class="input-bar"
+      :class="{ 'input-bar--live': !commandMode }"
+    >
+      <Button
+        v-if="touchTerminal"
+        class="mode-switch"
+        type="button"
+        size="sm"
+        variant="outline"
+        :disabled="!canSwitchMode"
+        :aria-label="$t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command')"
+        :title="$t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command')"
+        @pointerdown.prevent
+        @click="toggleMode"
+      >
+        <component
+          :is="commandMode ? TerminalIcon : TextCursorInput"
+          :size="18"
+          aria-hidden="true"
+        />
+        <span>{{ $t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command') }}</span>
+      </Button>
+      <CommandInput
+        v-show="commandMode"
+        ref="editor"
+        :target="draftTarget"
+        :touch="touchTerminal"
+        :connected="connected"
+        :active="active && focused && commandMode"
+        :can-run="canRun"
+        :bracketed="bracketed"
+        :history="app.terminalHistoryEnabled && !store.activeTab?.broadcast ? history : []"
+        :write="writeDraft"
+        @focus="emit('focus')"
+        @inserted="setMode(false)"
+      />
+      <div
+        v-if="touchTerminal && !commandMode"
+        role="group"
+        class="terminal-keys"
+        :aria-label="$t('terminalInput.keys')"
+      >
+        <Button
+          v-for="key in keys"
+          :key="key"
+          type="button"
+          size="sm"
+          variant="secondary"
+          :aria-pressed="
+            key === 'Ctrl' || key === 'Alt' ? modifier === key.toLowerCase() : undefined
+          "
+          :aria-label="keyLabels[key] || key"
+          :disabled="!connected && !(transferProtocol && key === 'Ctrl+C')"
+          @pointerdown.prevent
+          @click="press(key)"
+          >{{ key }}</Button
+        >
+      </div>
+    </div>
     <Button
-      v-if="completion && focused && active"
+      v-if="!commandMode && completion && focused && active"
       type="button"
       size="sm"
       variant="secondary"
@@ -55,7 +118,18 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Terminal } from '@xterm/xterm';
 import { SearchAddon } from '@xterm/addon-search';
 import { toast } from 'vue-sonner';
-import { FitAddon } from 'xterm-addon-fit';
+import { FitAddon } from '@xterm/addon-fit';
+import { Terminal as TerminalIcon, TextCursorInput } from 'lucide-vue-next';
+import { touchTerminal } from '@/composables/usePlatform';
+import CommandInput from './command-input.vue';
+import { bindTouchKeyboard } from './touch-keyboard';
+import {
+  draftPayload,
+  modifiedText,
+  terminalKey,
+  type TerminalKey,
+  type Modifier,
+} from './terminal-input';
 import '@xterm/xterm/css/xterm.css';
 import { useLang } from '@/lang';
 import { sftpError } from '@/common/sftp';
@@ -82,7 +156,12 @@ import {
 import type { TerminalSession } from '@/store';
 import { createSshAuthentication, sshErrorText } from '@/common';
 
-const props = defineProps<{ session: TerminalSession; active: boolean; focused: boolean }>();
+const props = defineProps<{
+  session: TerminalSession;
+  target: string;
+  active: boolean;
+  focused: boolean;
+}>();
 const emit = defineEmits<{
   focus: [];
   paste: [text: string];
@@ -94,6 +173,36 @@ const { t, te } = useLang();
 const store = useSessionStore();
 const app = useAppStore();
 const container = ref<HTMLElement>();
+const editor = ref<InstanceType<typeof CommandInput>>();
+const commandMode = ref(touchTerminal);
+const draftTarget = computed(() => {
+  const session = props.session;
+  if (session.kind === 'local') return props.target;
+  const user = session.username || session.connection.username;
+  return [props.target, (user ? user + '@' : '') + session.connection.host].join(' · ');
+});
+const canRun = ref(false);
+const bracketed = ref(false);
+let keyboard: ReturnType<typeof bindTouchKeyboard> | undefined;
+const modifier = ref<Modifier>();
+const clearModifier = () => (modifier.value = undefined);
+const keys: (TerminalKey | 'Ctrl' | 'Alt')[] = [
+  'Esc',
+  'Tab',
+  'Ctrl',
+  'Alt',
+  'Ctrl+C',
+  '←',
+  '↑',
+  '↓',
+  '→',
+];
+const keyLabels = computed<Record<string, string>>(() => ({
+  '←': t('terminalInput.left'),
+  '↑': t('terminalInput.up'),
+  '↓': t('terminalInput.down'),
+  '→': t('terminalInput.right'),
+}));
 const sessionId = props.session.id;
 const local = props.session.kind === 'local';
 const backend = local ? 'local' : 'ssh';
@@ -221,6 +330,15 @@ const shell = integrateShell(
     if (canPaste()) emit('openFile', path);
   },
 );
+const updateInput = () => {
+  bracketed.value = terminal.modes.bracketedPasteMode;
+  canRun.value = enabled() && shell.canRun();
+};
+terminal.onWriteParsed(updateInput);
+terminal.buffer.onBufferChange(() => {
+  shell.markInput();
+  updateInput();
+});
 const history = shallowRef<string[]>([]);
 const completion = ref('');
 let dismissed = '';
@@ -260,6 +378,7 @@ const acceptCompletion = () => {
   completion.value = '';
 };
 terminal.attachCustomKeyEventHandler(event => {
+  if (commandMode.value) return false;
   if (!completion.value || event.type !== 'keydown' || event.isComposing) return true;
   if (
     event.key === 'ArrowRight' &&
@@ -297,6 +416,7 @@ watch([() => app.terminalHistoryEnabled, () => settings.value.mode], () => {
   capture.clear();
   completion.value = '';
   if (!enabled()) shell.reset();
+  updateInput();
   void refreshHistory();
 });
 
@@ -315,7 +435,7 @@ const toggleRecording = async () => {
       const path = await invoke<string | null>('start_terminal_recording', { sessionId });
       if (!disposed && !disconnected && path && !recordingError.value) {
         recordingPath.value = path;
-        if (props.focused) terminal.focus();
+        if (props.focused) focusInput();
       }
     }
   } catch {
@@ -327,9 +447,14 @@ const toggleRecording = async () => {
     recordingPending.value = false;
   }
 };
-const enqueue = (command: string, args: Record<string, string | number | boolean>) => {
+const enqueue = (
+  command: string,
+  args: Record<string, string | number | boolean>,
+  beforeWrite?: () => void,
+) => {
   if (props.session.status !== 'connected') return Promise.resolve();
   const request = queue.then(async () => {
+    beforeWrite?.();
     if (!disposed && !disconnected) await invoke(command, { sessionId, ...args });
   });
   queue = request.catch(() => {});
@@ -337,6 +462,64 @@ const enqueue = (command: string, args: Record<string, string | number | boolean
 };
 const transferProtocol = ref('');
 const transferNotice = ref('');
+const connected = computed(() => props.session.status === 'connected' && !transferProtocol.value);
+const canSwitchMode = computed(
+  () => connected.value && !editor.value?.pending && !editor.value?.composing,
+);
+const focusDraft = () => {
+  if (commandMode.value && !terminal.hasSelection()) editor.value?.focus();
+};
+const focusInput = () => {
+  if (!opened || !props.active || disposed) return;
+  if (commandMode.value) editor.value?.focus();
+  else terminal.focus();
+};
+const syncMode = () => {
+  // disableStdin also suppresses protocol replies, including cursor reports.
+  if (terminal.textarea) {
+    terminal.textarea.readOnly = commandMode.value;
+    terminal.textarea.tabIndex = commandMode.value ? -1 : 0;
+  }
+  clearModifier();
+  keyboard?.reset();
+  updateInput();
+};
+const setMode = (command: boolean) => {
+  commandMode.value = command;
+  syncMode();
+  if (props.active && props.focused) void nextTick(focusInput);
+};
+const toggleMode = () => {
+  if (!canSwitchMode.value) return;
+  emit('focus');
+  setMode(!commandMode.value);
+};
+const sendText = (text: string) => {
+  const data = modifiedText(text, modifier.value);
+  clearModifier();
+  terminal.input(data, true);
+};
+const press = (key: TerminalKey | 'Ctrl' | 'Alt') => {
+  if (!props.focused || !props.active || commandMode.value) return;
+  terminal.focus();
+  if (key === 'Ctrl' || key === 'Alt') {
+    const next = key === 'Ctrl' ? 'ctrl' : 'alt';
+    modifier.value = modifier.value === next ? undefined : next;
+    return;
+  }
+  const data = terminalKey(key, terminal.modes.applicationCursorKeysMode, modifier.value);
+  clearModifier();
+  terminal.input(data, true);
+};
+watch(
+  () => props.focused && props.active && connected.value,
+  available => {
+    if (!available) {
+      keyboard?.reset();
+      clearModifier();
+    }
+  },
+);
 const transfers = local
   ? undefined
   : terminalTransfers(sessionId, {
@@ -426,24 +609,50 @@ channel.onmessage = output => {
   else showOutput(output);
 };
 
-const send = (data: string, recordInput = true) => {
-  if (props.session.status !== 'connected' || transfers?.busy()) return;
-  if (!local && (app.terminalHistoryEnabled || enabled()) && broadcastableInput(data)) {
+const trackInput = (data: string, recordInput = true) => {
+  if (local || !broadcastableInput(data)) return;
+  shell.markInput();
+  canRun.value = false;
+  if (app.terminalHistoryEnabled || enabled()) {
     capture.input(data, recordInput);
     completion.value = '';
   }
+};
+const send = (data: string, recordInput = true) => {
+  if (props.session.status !== 'connected' || transfers?.busy()) return;
+  trackInput(data, recordInput);
   void enqueue(`${backend}_write`, { data }).catch(() => {});
+};
+
+const writeDraft = async (draft: string, run: boolean) => {
+  const payload = draftPayload(draft, terminal.modes.bracketedPasteMode);
+  if (!payload || !canPaste()) throw new Error('INPUT_UNAVAILABLE');
+  // Check again at the head of the PTY queue. Send the paste and Return atomically,
+  // without feeding a targeted draft back through onData or split broadcast.
+  await enqueue(`${backend}_write`, { data: payload + (run ? '\r' : '') }, () => {
+    if (
+      !canPaste() ||
+      !commandMode.value ||
+      (run && (!enabled() || !shell.canRun())) ||
+      payload !== draftPayload(draft, terminal.modes.bracketedPasteMode)
+    )
+      throw new Error('INPUT_CHANGED');
+    trackInput(payload);
+    if (run) trackInput('\r');
+  });
 };
 
 let targetedPaste = false;
 const pasteIntoPane = (command: string) => {
+  if (commandMode.value) return editor.value?.insert(command) ?? false;
   targetedPaste = true;
   try {
     terminal.paste(command);
   } finally {
     targetedPaste = false;
   }
-  terminal.focus();
+  focusInput();
+  return true;
 };
 
 const selection = () => terminal.getSelection();
@@ -451,7 +660,7 @@ const contextMenu = ref<{ x: number; y: number; text: string } | null>(null);
 
 const closeContextMenu = () => {
   contextMenu.value = null;
-  terminal.focus();
+  focusInput();
 };
 
 const handlePointerDown = () => {
@@ -510,12 +719,14 @@ const pasteClipboard = (text: string) => {
 };
 
 terminal.onData(data => {
+  if (commandMode.value && broadcastableInput(data)) return;
   if (transfers?.busy()) {
     if (data === '\x03') transfers.stop();
     return;
   }
   send(data);
-  if (!targetedPaste && props.focused && broadcastableInput(data)) emit('broadcast', data);
+  if (!commandMode.value && !targetedPaste && props.focused && broadcastableInput(data))
+    emit('broadcast', data);
 });
 
 const receiveBroadcast = (data: string) => {
@@ -539,7 +750,7 @@ terminal.onResize(({ cols, rows }) => {
 
 const fit = (focus = false) => {
   if (disposed || !opened || !props.active) return;
-  if (focus) terminal.focus();
+  if (focus) focusInput();
   if (!container.value?.clientWidth || !container.value.clientHeight) return;
   const size = fitAddon.proposeDimensions();
   if (!size || size.cols < 2 || size.rows < 1) return;
@@ -553,7 +764,7 @@ watch(
     await nextTick();
     if (!props.active || !opened) return;
     if (!wasActive) fit();
-    if (props.focused) terminal.focus();
+    if (props.focused) focusInput();
   },
   { flush: 'post' },
 );
@@ -578,27 +789,19 @@ const releaseChannel = () => {
 
 const insertSuggestion = async (command: string) => {
   const connectionId = props.session.kind === 'ssh' ? props.session.connection.id : 'local';
-  if (!connectionId || !props.focused || props.session.status !== 'connected')
-    throw new Error('SSH_SESSION_NOT_FOUND');
-  if (props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
+  const drafting = commandMode.value;
+  if (!connectionId || !canPaste()) throw new Error('SSH_SESSION_NOT_FOUND');
+  if (!drafting && props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
     throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
   await invoke('validate_assistant_suggestion', { connectionId, sessionId, command });
-  if (disposed || disconnected || !props.focused) throw new Error('SSH_SESSION_NOT_FOUND');
-  if (props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
+  if (!canPaste() || drafting !== commandMode.value) throw new Error('SSH_SESSION_NOT_FOUND');
+  if (!drafting && props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
     throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
-  pasteIntoPane(command);
+  if (!pasteIntoPane(command)) throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
 };
 
 const insertCommand = (command: string) => {
-  if (
-    !props.focused ||
-    disconnected ||
-    props.session.status !== 'connected' ||
-    !insertableCommand(command)
-  )
-    return false;
-  pasteIntoPane(command);
-  return true;
+  return canPaste() && insertableCommand(command) && pasteIntoPane(command);
 };
 
 defineExpose({
@@ -618,9 +821,10 @@ defineExpose({
   receiveBroadcast,
   search,
   searchResults,
-  focus: () => {
-    if (opened && props.active) terminal.focus();
-  },
+  focus: focusInput,
+  commandMode,
+  canSwitchMode,
+  toggleMode,
   toggleRecording,
   recordingPath,
   recordingPending,
@@ -633,6 +837,8 @@ defineExpose({
 
 onUnmounted(() => {
   disposed = true;
+  keyboard?.dispose();
+  window.removeEventListener('blur', clearModifier);
   shell.dispose();
   clearTimeout(retry);
   unlistenExit?.();
@@ -661,6 +867,16 @@ onUnmounted(() => {
 onMounted(async () => {
   if (!container.value) return;
   terminal.open(container.value);
+  if (touchTerminal && terminal.textarea) {
+    keyboard = bindTouchKeyboard(
+      container.value,
+      terminal.textarea,
+      () => !commandMode.value && canPaste(),
+      sendText,
+    );
+    window.addEventListener('blur', clearModifier);
+  }
+  syncMode();
   cursorMotion.addEventListener('change', updateCursorMotion);
   opened = true;
   // The parent may still be revealing the terminal workspace after a Files tab.
@@ -787,14 +1003,52 @@ onMounted(async () => {
   box-shadow: 0 1px 4px hsl(var(--border));
 }
 .terminal-pane-root {
+  display: flex;
+  flex-direction: column;
   position: relative;
   width: 100%;
   height: 100%;
 }
 
+.input-bar,
+.terminal-keys {
+  display: flex;
+  align-items: end;
+  gap: 5px;
+}
+.input-bar {
+  flex: none;
+  background: hsl(var(--surface));
+  border-top: 1px solid hsl(var(--workspace-divider));
+  padding: 6px 8px;
+}
+.input-bar--live,
+.terminal-keys {
+  align-items: center;
+}
+.terminal-keys {
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px;
+}
+.input-bar button {
+  min-height: 40px;
+  min-width: 40px;
+  gap: 5px;
+}
+.terminal-keys button[aria-pressed='true'] {
+  background: var(--list-active-bg);
+  box-shadow: inset 0 0 0 1px hsl(var(--ring));
+}
+@media (max-width: 720px) {
+  .mode-switch span {
+    display: none;
+  }
+}
 .terminal-container {
   width: 100%;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   padding: 8px 10px;
   overflow: hidden;
   box-sizing: border-box;
