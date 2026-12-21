@@ -274,7 +274,13 @@ test('copies retained text from a disconnected pane and reports clipboard write 
   });
   await expect(page.getByRole('status').filter({ hasText: 'Disconnected' })).toBeVisible();
   const output = page.locator('.xterm-rows > div').filter({ hasText: 'copymarker' });
-  await output.dblclick({ position: { x: 12, y: 8 } });
+  // xterm 6 delegates pointer events to the screen. Hit the word at its rendered position.
+  await expect(output).toBeVisible();
+  const word = await output.evaluate(row => {
+    const rect = row.getBoundingClientRect();
+    return { x: rect.left + 12, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.dblclick(word.x, word.y);
   await expect(terminal(page)).toBeFocused();
   await page.evaluate(() => window.anytermFixture.defer('write_terminal_clipboard'));
   await page.keyboard.press(platformClipboard('C'));

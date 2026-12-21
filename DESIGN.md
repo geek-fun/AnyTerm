@@ -23,6 +23,9 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 ## Views and interactions
 
 - Terminal keeps active PTYs and scrollback alive while the user visits other views. Status and recovery actions belong next to the host identity. The session tools panel links to Agents.
+- Default to Terminal Mode on desktop. Use it for interactive programs and password prompts. On a mobile keyboard, start in Command Mode and keep the mode switch above the keyboard. Provide Esc, Tab, arrows, one-shot Ctrl and Alt, and a separate Ctrl+C in Terminal Mode.
+- Keep each Command Mode draft in memory in its own pane. Stage pasted text, snippets, history and validated assistant suggestions for review. Enter edits the draft. Insert sends text only and returns to Terminal Mode. Run or Ctrl/Command + Enter requires a confirmed empty shell prompt. Review multiline text before sending and require bracketed paste for tabs and line breaks.
+- Do not submit while an input method is composing or when focus changes. Never broadcast a draft. Keep terminal protocol replies active in both modes.
 - Keep Session activity beside terminal search. Scope command blocks, file links and shell settings to the initiating pane. Show the command, elapsed time and exit status together. Stage failed commands for review and preserve an existing Assistant draft.
 - Accept a visible history suggestion with Alt + Right or a click. Insert the suffix in one pane and leave execution to the operator. Keep alternate-screen and broadcast input independent of suggestions.
 - Offer workspace recovery on Home before opening connections. Recreate the split tree with fresh terminal IDs and broadcast off. Distinguish a tmux attachment from a new shell in its tab and keep both recovery actions available after a failed attachment.

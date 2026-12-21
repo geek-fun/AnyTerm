@@ -1,5 +1,7 @@
 <template>
   <div
+    ref="shellElement"
+    :data-touch="touchTerminal || undefined"
     class="app-shell"
     :class="{ 'app-shell--ready': shellReady }"
     :data-sidebar-collapsed="app.sidebarCollapsed"
@@ -81,6 +83,7 @@
 </template>
 
 <script setup lang="ts">
+import { touchTerminal } from '@/composables/usePlatform';
 import { useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -139,6 +142,26 @@ watch(
 );
 const compactShell = useMediaQuery('(max-width: 790px)');
 const reducedMotion = usePreferredReducedMotion();
+const shellElement = ref<HTMLElement>();
+const mobileViewport = window.visualViewport;
+if (touchTerminal && mobileViewport) {
+  // WKWebView shrinks and may pan the visual viewport when the software keyboard opens.
+  const fitViewport = () => {
+    if (!shellElement.value || mobileViewport.scale !== 1) return;
+    shellElement.value.style.height = `${mobileViewport.height}px`;
+    shellElement.value.style.top = `${mobileViewport.offsetTop}px`;
+  };
+  onMounted(() => {
+    fitViewport();
+    mobileViewport.addEventListener('resize', fitViewport);
+    mobileViewport.addEventListener('scroll', fitViewport);
+  });
+  onUnmounted(() => {
+    mobileViewport.removeEventListener('resize', fitViewport);
+    mobileViewport.removeEventListener('scroll', fitViewport);
+  });
+}
+
 const { isMac, platformReady } = usePlatform();
 const { isFullscreen } = useWindowControls();
 
@@ -464,6 +487,11 @@ onBeforeUnmount(() => {
   background: hsl(var(--chrome));
 }
 
+.app-shell[data-touch] {
+  position: fixed;
+  inset-inline: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
 .app-shell[data-sidebar-collapsed='true'] {
   --sidebar-width: 52px;
   --sidebar-duration: 150ms;

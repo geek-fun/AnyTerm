@@ -1,4 +1,24 @@
 export const enUS = {
+  terminalInput: {
+    command: 'Command Mode',
+    terminal: 'Terminal Mode',
+    editor: 'Command draft',
+    placeholder: 'Draft a command',
+    help: 'Use Terminal Mode for passwords and interactive apps.',
+    insertOnly: 'No verified empty prompt. Insert, then check the terminal before pressing Enter.',
+    invalid:
+      'Check for control characters or text over 64 KiB. Tabs and newlines require bracketed paste.',
+    insert: 'Insert',
+    run: 'Run',
+    sending: 'Sending',
+    failed: 'Could not confirm delivery. Check the terminal before retrying.',
+    review: 'Review all lines for {target} before sending.',
+    keys: 'Terminal keys',
+    up: 'Up arrow',
+    down: 'Down arrow',
+    left: 'Left arrow',
+    right: 'Right arrow',
+  },
   continuity: {
     title: 'Session activity',
     blocks: 'Commands',
