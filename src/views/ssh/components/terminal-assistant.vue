@@ -968,6 +968,7 @@ watch(
   () => stagedTerminalSelection.value,
   staged => {
     if (!staged || staged.sessionId !== props.session.id) return;
+    if (staged.prompt && !message.value.trim()) message.value = staged.prompt;
     excerpt.value = staged.text;
     excerptKind.value = 'selection';
     nextTick(() => composerInput.value?.focus());
@@ -1053,6 +1054,7 @@ const riskLabelKey = (risk: ToolStepItem['riskLevel']) => {
 
 const toolLabel = (name: string) => {
   const keys: Record<string, string> = {
+    anyterm__command_job: 'continuity.job',
     anyterm__run_command: 'assistant.toolRunCommand',
     anyterm__read_terminal_output: 'assistant.toolReadOutput',
     anyterm__suggest_command: 'assistant.toolSuggestCommand',

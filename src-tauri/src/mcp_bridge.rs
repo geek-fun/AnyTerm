@@ -143,6 +143,7 @@ struct RequestView {
     host_label: String,
     session_id: Option<String>,
     command: Option<String>,
+    background: bool,
     file_write: Option<sftp::FileWrite>,
 }
 
@@ -326,7 +327,13 @@ pub(crate) fn catalog() -> Vec<Value> {
             "name": RUN,
             "description": "Request execution of one command in an active SSH connection. An operator must approve the exact command in AnyTerm.",
             "metadata": {"riskLevel": "destructive"},
-            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "command": {"type": "string"}}, "required": ["connection_id", "session_id", "command"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"connection_id": {"type": "string"}, "session_id": {"type": "string"}, "command": {"type": "string"}, "background":{"type":"boolean","description":"Return a job_id after approval. Runs until SSH disconnect or 24 hours."}}, "required": ["connection_id", "session_id", "command"], "additionalProperties": false}
+        }),
+        json!({
+            "name": crate::jobs::JOB,
+            "description": "Read recent redacted output or cancel a job started by this client in this SSH session.",
+            "metadata": {"riskLevel":"elevated"},
+            "inputSchema": {"type":"object","properties":{"connection_id":{"type":"string"},"session_id":{"type":"string"},"job_id":{"type":"string"},"action":{"type":"string","enum":["status","cancel"]}},"required":["connection_id","session_id","job_id","action"],"additionalProperties":false}
         }),
         json!({
             "name": SFTP_LIST,
@@ -529,7 +536,14 @@ async fn dispatch(
     }
     if !matches!(
         name,
-        OPEN | READ | RUN | SFTP_LIST | SFTP_READ | SFTP_WRITE | HOST_RESOURCES | LIST_FORWARDING
+        OPEN | READ
+            | RUN
+            | crate::jobs::JOB
+            | SFTP_LIST
+            | SFTP_READ
+            | SFTP_WRITE
+            | HOST_RESOURCES
+            | LIST_FORWARDING
     ) {
         return Response::error(404, "Unknown AnyTerm capability.");
     }
@@ -539,7 +553,13 @@ async fn dispatch(
     let session_id = input.args.get("session_id").and_then(Value::as_str);
     let is_granted = || {
         let inner = state.inner.lock().unwrap();
-        grants_request(&inner, headers, name, connection_id, session_id)
+        grants_request(
+            &inner,
+            headers,
+            if name == crate::jobs::JOB { RUN } else { name },
+            connection_id,
+            session_id,
+        )
     };
     if !is_granted() {
         return Response::error(
@@ -557,6 +577,28 @@ async fn dispatch(
     let still_same_host =
         || hosts::review_identity(app, connection_id).ok().as_ref() == Some(&target);
 
+    let owner = crate::jobs::Owner::Mcp(
+        client.into(),
+        header_value(headers, "x-data-studio-session", 100),
+    );
+    if name == crate::jobs::JOB {
+        let Some(id) = session_id else {
+            return Response::error(400, "session_id is required.");
+        };
+        if !sessions.0.lock().await.get(id).is_some_and(is_target)
+            || !is_granted()
+            || !still_same_host()
+        {
+            return Response::error(403, "Job access revoked.");
+        }
+        return match app
+            .state::<crate::jobs::Jobs>()
+            .access(&owner, id, &input.args)
+        {
+            Ok(value) => Response::ok(value),
+            Err(e) => Response::error(404, e),
+        };
+    }
     if name == LIST_FORWARDING {
         let changes = app.state::<port_forwarding::RuleChanges>();
         return match port_forwarding::list_rules_for_host(app, &changes, connection_id).await {
@@ -658,7 +700,9 @@ async fn dispatch(
     };
     // Request review presents the actual endpoint. A saved host can be edited
     // while a confirmation is open, so its identity is checked again afterward.
+    let background = name == RUN && input.args["background"] == true;
     let request = RequestView {
+        background,
         id: Uuid::new_v4().to_string(),
         name: name.into(),
         client: client.into(),
@@ -735,6 +779,29 @@ async fn dispatch(
             && command_policy.validate(command).is_ok()
             && crate::account::check_current(app)
     };
+    if background {
+        let auth = headers.clone();
+        let host = connection_id.to_owned();
+        let id = approved_id.clone();
+        return match crate::jobs::start(
+            app,
+            owner,
+            connection_id,
+            &approved_id,
+            target.clone(),
+            command,
+            move |app| {
+                let state = app.state::<Runtime>();
+                let inner = state.inner.lock().unwrap();
+                grants_request(&inner, &auth, RUN, &host, Some(&id))
+            },
+        )
+        .await
+        {
+            Ok(value) => Response::ok(value),
+            Err(e) => Response::error(409, e),
+        };
+    }
     match exec_approved(&sessions, &is_target, &is_allowed, &approved_id, command).await {
         Ok(data) => Response::ok(data),
         Err(error) => Response::error(409, error),
@@ -1644,6 +1711,34 @@ mod tests {
         .unwrap();
         assert_eq!(response["exit_status"], 0);
         assert_eq!(response["output"], "MCP_FIXTURE_OK\nAPI_TOKEN=[redacted]");
+        let progress = crate::jobs::Progress::default();
+        let (cancel, rx) = tokio::sync::watch::channel(false);
+        let cancel_on_output = async {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while !progress.output.excerpt().contains("working") {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+                cancel.send_replace(true);
+            })
+            .await
+            .unwrap();
+        };
+        let (stopped, ()) = tokio::join!(
+            ai_permissions::run_channel(
+                &sessions,
+                &matches_host,
+                &|| true,
+                "active-tab",
+                "printf 'working\\nAPI_TOKEN=example\\n'; sleep 15",
+                &rx,
+                60,
+                true,
+                Some(&progress)
+            ),
+            cancel_on_output
+        );
+        assert_eq!(stopped.unwrap_err(), "cancelled");
+        assert!(progress.output.excerpt().contains("[redacted]"));
 
         write
             .data(&b"printf 'PTY_%s\\n' 'ACTIVE'\n"[..])

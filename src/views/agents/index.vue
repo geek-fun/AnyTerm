@@ -122,7 +122,10 @@
             <dt>{{ $t('mcp.target') }}</dt>
             <dd>{{ active.hostLabel }}</dd>
             <dt>{{ $t('mcp.operation') }}</dt>
-            <dd>{{ $t(mcpOperationKey(active.name)) }}</dd>
+            <dd>
+              {{ $t(mcpOperationKey(active.name)) }}
+              <strong v-if="active.background">{{ $t('continuity.background') }}</strong>
+            </dd>
           </dl>
           <FileWritePreview v-if="active.fileWrite" v-bind="active.fileWrite" />
           <pre v-else-if="active.command" class="review-command">{{ active.command }}</pre>

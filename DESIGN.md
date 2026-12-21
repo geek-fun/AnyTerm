@@ -23,6 +23,10 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 ## Views and interactions
 
 - Terminal keeps active PTYs and scrollback alive while the user visits other views. Status and recovery actions belong next to the host identity. The session tools panel links to Agents.
+- Keep Session activity beside terminal search. Scope command blocks, file links and shell settings to the initiating pane. Show the command, elapsed time and exit status together. Stage failed commands for review and preserve an existing Assistant draft.
+- Accept a visible history suggestion with Alt + Right or a click. Insert the suffix in one pane and leave execution to the operator. Keep alternate-screen and broadcast input independent of suggestions.
+- Offer workspace recovery on Home before opening connections. Recreate the split tree with fresh terminal IDs and broadcast off. Distinguish a tmux attachment from a new shell in its tab and keep both recovery actions available after a failed attachment.
+- Label background execution before approval. Show the target, elapsed time, output volume and cancellation state in Agent jobs. Keep command text and output out of system notifications.
 - Terminal's Monitor panel follows the active SSH shell. Keep the terminal mounted as the panel opens and closes, and stop polling when the panel or terminal is hidden.
 - Monitoring shows saved watched hosts, including hosts without terminal tabs. Start and Pause control collection. Keep rows and numeric columns steady, show the last successful sample time, and let each host update independently. Open terminal focuses or connects the host.
 - Agents provides Activity for reviewing requests and their outcomes, and Client access for managing host permissions and sharing terminal output.

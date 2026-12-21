@@ -96,6 +96,7 @@ import {
 } from '@/composables';
 import AppSidebar from './components/the-aside.vue';
 import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
+import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
 import CommandPalette from '@/components/terminal/command-palette.vue';
@@ -130,6 +131,12 @@ const router = useRouter();
 const { t } = useLang();
 const hostStore = useConnectionStore();
 const sessions = useSessionStore();
+useJobEvents();
+watch(
+  () => [sessions.tabs.map(t => [t.tree, t.focusedId]), sessions.activeId, app.rememberLayout],
+  () => sessions.saveLayout(app.rememberLayout),
+  { deep: true, immediate: true },
+);
 const compactShell = useMediaQuery('(max-width: 790px)');
 const reducedMotion = usePreferredReducedMotion();
 const { isMac, platformReady } = usePlatform();

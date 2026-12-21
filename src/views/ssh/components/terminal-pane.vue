@@ -10,6 +10,18 @@
       @paste.capture.stop.prevent="pasteFromMenu"
       @copy.capture.stop.prevent="copyFromMenu"
     ></div>
+    <Button
+      v-if="completion && focused && active"
+      type="button"
+      size="sm"
+      variant="secondary"
+      class="history-completion"
+      :title="$t('continuity.complete')"
+      @pointerdown.prevent
+      @click="acceptCompletion"
+    >
+      <code class="truncate">{{ completion }}</code><kbd>Alt →</kbd>
+    </Button>
     <div
       v-if="contextMenu"
       class="terminal-context-menu"
@@ -49,7 +61,17 @@ import { useLang } from '@/lang';
 import { sftpError } from '@/common/sftp';
 import { terminalTransfers } from '@/common/terminal-transfer';
 import { cancelled, decode, encode } from '@/common/terminal-transfer/io';
-import { useAppStore, useSessionStore } from '@/store';
+import {
+  useAppStore,
+  useSessionStore,
+  defaultShellSettings,
+  type Multiplexer,
+  useConnectionStore,
+  MAX_TERMINAL_SESSIONS,
+} from '@/store';
+import { Button } from '@/components/ui/button';
+import { integrateShell, historyCompletion } from './shell-integration';
+import { notifyCompletion } from '@/common/terminalJobs';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
 import {
   bracketedPaste,
@@ -66,6 +88,7 @@ const emit = defineEmits<{
   paste: [text: string];
   broadcast: [data: string];
   askAi: [text: string];
+  openFile: [path: string];
 }>();
 const { t, te } = useLang();
 const store = useSessionStore();
@@ -147,21 +170,135 @@ const search = (query: string, previous: boolean, incremental: boolean) => {
   if (!found) searchResults.value = { resultIndex: -1, resultCount: 0 };
 };
 
+const hostId = props.session.kind === 'ssh' ? (props.session.connection.id ?? '') : '';
+const settings = computed(() => app.shellSettings[hostId] ?? defaultShellSettings);
+const enabled = () => !!hostId && settings.value.mode !== 'off' && !disposed && !disconnected;
+const hosts = useConnectionStore();
+const tmux = ref<Multiplexer[]>([]);
+const discovering = ref(false);
+const discoveryError = ref('');
+const attach = (target: Multiplexer) => {
+  if (props.session.kind !== 'ssh' || disposed || props.session.status !== 'connected')
+    return false;
+  if (store.openTab({ kind: 'ssh', connection: { ...props.session.connection }, tmux: target }))
+    return true;
+  discoveryError.value = t('sessions.limit');
+  return false;
+};
+const discover = async (create = false) => {
+  if (discovering.value || !hostId || props.session.status !== 'connected') return;
+  if (create && store.sessions.length >= MAX_TERMINAL_SESSIONS) {
+    discoveryError.value = t('sessions.limit');
+    return;
+  }
+  discovering.value = true;
+  discoveryError.value = '';
+  try {
+    const found = await invoke<Multiplexer[]>('ssh_tmux_sessions', { sessionId, create });
+    if (disposed || disconnected) return;
+    if (create && found?.length) {
+      tmux.value = [found[0], ...tmux.value];
+      attach(found[0]);
+    } else {
+      tmux.value = found ?? [];
+      store.refreshMultiplexer(sessionId, tmux.value);
+    }
+  } catch {
+    discoveryError.value = t('continuity.noTmux');
+  } finally {
+    discovering.value = false;
+  }
+};
+const shell = integrateShell(
+  terminal,
+  enabled,
+  () => capture.check(),
+  block => {
+    if ((block.duration ?? 0) >= 10000 && !disconnected && block.exit !== undefined)
+      notifyCompletion(t('continuity.finished'), t('continuity.exit', { code: block.exit }));
+  },
+  path => {
+    if (canPaste()) emit('openFile', path);
+  },
+);
+const history = shallowRef<string[]>([]);
+const completion = ref('');
+let dismissed = '';
+const suggest = () => {
+  const prefix = capture.prefix();
+  if (prefix !== dismissed) dismissed = '';
+  completion.value =
+    enabled() &&
+    app.terminalHistoryEnabled &&
+    shell.prompt.value &&
+    !store.activeTab?.broadcast &&
+    prefix !== dismissed
+      ? historyCompletion(prefix, history.value)
+      : '';
+};
+let revision = 0;
+const refreshHistory = async () => {
+  const request = ++revision;
+  if (!enabled() || !app.terminalHistoryEnabled) {
+    history.value = [];
+    return;
+  }
+  const all = await invoke<{ hostId?: string; command: string }[]>('list_terminal_history').catch(
+    () => [],
+  );
+  if (request === revision && !disposed) {
+    history.value = (all ?? [])
+      .filter(entry => entry.hostId === hostId)
+      .map(entry => entry.command);
+    suggest();
+  }
+};
+const acceptCompletion = () => {
+  suggest();
+  if (!completion.value || !canPaste()) return;
+  pasteIntoPane(completion.value);
+  completion.value = '';
+};
+terminal.attachCustomKeyEventHandler(event => {
+  if (!completion.value || event.type !== 'keydown' || event.isComposing) return true;
+  if (
+    event.key === 'ArrowRight' &&
+    event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey
+  ) {
+    event.preventDefault();
+    acceptCompletion();
+    return false;
+  }
+  if (event.key === 'Escape') {
+    dismissed = capture.prefix();
+    completion.value = '';
+    return false;
+  }
+  return true;
+});
 let historyError = false;
 const capture = captureCommands(terminal, command => {
+  shell.submitted(command);
   if (!app.terminalHistoryEnabled || props.session.kind !== 'ssh') return;
   const connectionId = props.session.connection.id;
   if (!connectionId) return;
-  void invoke('remember_terminal_command', { connectionId, command }).catch(() => {
-    if (disposed || historyError) return;
-    historyError = true;
-    toast.error(t('terminalExperience.historyFailed'));
-  });
+  void invoke('remember_terminal_command', { connectionId, command })
+    .then(refreshHistory)
+    .catch(() => {
+      if (disposed || historyError) return;
+      historyError = true;
+      toast.error(t('terminalExperience.historyFailed'));
+    });
 });
-watch(
-  () => app.terminalHistoryEnabled,
-  () => capture.clear(),
-);
+watch([() => app.terminalHistoryEnabled, () => settings.value.mode], () => {
+  capture.clear();
+  completion.value = '';
+  if (!enabled()) shell.reset();
+  void refreshHistory();
+});
 
 const recordingPath = ref('');
 const recordingPending = ref(false);
@@ -205,7 +342,11 @@ const transfers = local
   : terminalTransfers(sessionId, {
       write: data => enqueue('ssh_write', { data: encode(data), binary: true }),
       display: data => {
-        if (!disposed) terminal.write(data, capture.check);
+        if (!disposed)
+          terminal.write(data, () => {
+            capture.check();
+            suggest();
+          });
       },
       maskOutput: active => enqueue('ssh_transfer_mode', { active }),
       status: (protocol, result) => {
@@ -225,11 +366,35 @@ const transfers = local
         }
       },
     });
+let exited = false;
+let connectedAt = 0;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let unlistenExit: UnlistenFn | undefined;
 const handleClose = () => {
   if (disposed || disconnected) return;
   disconnected = true;
   transfers?.stop();
   store.update(sessionId, 'disconnected');
+  completion.value = '';
+  shell.finish();
+  if (
+    props.session.kind === 'ssh' &&
+    props.session.tmux &&
+    (!props.session.retried || Date.now() - connectedAt > 30000)
+  ) {
+    retry = setTimeout(() => {
+      if (disposed || exited || props.session.status !== 'disconnected') return;
+      const host = hosts.connections.find(h => h.id === hostId);
+      if (
+        host &&
+        props.session.kind === 'ssh' &&
+        host.host === props.session.connection.host &&
+        host.port === props.session.connection.port &&
+        host.username === props.session.connection.username
+      )
+        store.reconnect(sessionId, host, 'retry');
+    }, 2000);
+  }
   recordingPath.value = '';
   capture.clear();
   terminal.writeln(
@@ -263,8 +428,10 @@ channel.onmessage = output => {
 
 const send = (data: string, recordInput = true) => {
   if (props.session.status !== 'connected' || transfers?.busy()) return;
-  if (!local && app.terminalHistoryEnabled && broadcastableInput(data))
+  if (!local && (app.terminalHistoryEnabled || enabled()) && broadcastableInput(data)) {
     capture.input(data, recordInput);
+    completion.value = '';
+  }
   void enqueue(`${backend}_write`, { data }).catch(() => {});
 };
 
@@ -436,6 +603,13 @@ const insertCommand = (command: string) => {
 
 defineExpose({
   sessionId,
+  cwd: shell.cwd,
+  blocks: shell.blocks,
+  tmux,
+  discover,
+  discovering,
+  discoveryError,
+  attach,
   insertSuggestion,
   insertCommand,
   selection,
@@ -459,6 +633,10 @@ defineExpose({
 
 onUnmounted(() => {
   disposed = true;
+  shell.dispose();
+  clearTimeout(retry);
+  unlistenExit?.();
+  window.removeEventListener('terminal-history-cleared', refreshHistory);
   transfers?.dispose();
   authentication?.cancel();
   cursorMotion.removeEventListener('change', updateCursorMotion);
@@ -502,6 +680,13 @@ onMounted(async () => {
   try {
     if (!isTauri()) throw new Error('DESKTOP_REQUIRED');
     if (!local) {
+      unlistenExit = await listen<string>('ssh-shell-exited', event => {
+        if (event.payload === sessionId) exited = true;
+      });
+      if (disposed) {
+        unlistenExit();
+        return;
+      }
       unlisten = await listen<string>('ssh-closed', event => {
         if (event.payload === sessionId) handleClose();
       });
@@ -536,7 +721,15 @@ onMounted(async () => {
         if (!disposed) store.setRouteSkipped(sessionId, skipped);
       };
       connect = invoke<string>('ssh_connect', {
-        args: { ...dimensions, connectionId },
+        args: {
+          ...dimensions,
+          connectionId,
+          ...(props.session.tmux
+            ? { tmux: props.session.tmux }
+            : ['bash', 'zsh', 'fish'].includes(settings.value.mode)
+              ? { integration: settings.value.mode }
+              : {}),
+        },
         onEvent: channel,
         onAuth: authentication.onAuth,
         onRoute,
@@ -550,7 +743,13 @@ onMounted(async () => {
       await disconnect();
       return;
     }
+    connectedAt = Date.now();
     store.update(sessionId, 'connected', { username });
+    if (!local) {
+      window.addEventListener('terminal-history-cleared', refreshHistory);
+      void refreshHistory();
+      if (settings.value.discover) void discover();
+    }
     startupOutput.forEach(showOutput);
     startupOutput.length = 0;
     void enqueue(`${backend}_resize`, { cols: terminal.cols, rows: terminal.rows }).catch(() => {});
@@ -565,7 +764,9 @@ onMounted(async () => {
               ? 'localTerminal.shellMissing'
               : 'localTerminal.openFailed',
           )
-        : sshErrorText(error, (key, values) => t(key, values ?? {}));
+        : String(error).startsWith('TMUX_')
+          ? t('continuity.gone')
+          : sshErrorText(error, (key, values) => t(key, values ?? {}));
     store.update(sessionId, 'error', { error: detail });
     terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
   } finally {
@@ -575,6 +776,16 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.history-completion {
+  position: absolute;
+  inset-inline-end: 12px;
+  inset-block-end: 8px;
+  z-index: 4;
+  max-width: 85%;
+  display: flex;
+  gap: 12px;
+  box-shadow: 0 1px 4px hsl(var(--border));
+}
 .terminal-pane-root {
   position: relative;
   width: 100%;

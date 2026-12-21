@@ -20,6 +20,7 @@ export type McpRequest = {
   hostLabel: string;
   sessionId?: string;
   command?: string;
+  background?: boolean;
   fileWrite?: FileWrite | null;
 };
 export type McpStatus = {
@@ -57,6 +58,7 @@ export const mcpOperationKey = (operation: string) => {
     anyterm__list_connections: 'mcp.listHosts',
     anyterm__open_session: 'mcp.openSession',
     anyterm__read_terminal_output: 'mcp.readOutput',
+    anyterm__command_job: 'continuity.job',
     anyterm__run_command: 'mcp.runCommand',
     anyterm__suggest_command: 'assistant.toolSuggestCommand',
     anyterm__read_tool_output: 'assistant.toolReadToolOutput',

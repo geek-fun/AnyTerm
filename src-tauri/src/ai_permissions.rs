@@ -378,6 +378,32 @@ pub(crate) async fn exec_ssh_command(
     timeout_secs: u64,
     redact_secrets: bool,
 ) -> Result<Value, String> {
+    run_channel(
+        sessions,
+        is_target,
+        is_allowed,
+        session_id,
+        command,
+        cancel,
+        timeout_secs.clamp(5, 120),
+        redact_secrets,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_channel(
+    sessions: &SshSessions,
+    is_target: &(impl Fn(&crate::SshSession) -> bool + Sync),
+    is_allowed: &(impl Fn() -> bool + Sync),
+    session_id: &str,
+    command: &str,
+    cancel: &watch::Receiver<bool>,
+    timeout_secs: u64,
+    redact_secrets: bool,
+    progress: Option<&crate::jobs::Progress>,
+) -> Result<Value, String> {
     if *cancel.borrow() {
         return Err("cancelled".into());
     }
@@ -398,10 +424,17 @@ pub(crate) async fn exec_ssh_command(
         return Err("Host access was revoked.".into());
     }
     let mut cancel_rx = cancel.clone();
-    let exec_timeout = Duration::from_secs(timeout_secs.clamp(5, 120));
+    let exec_timeout = Duration::from_secs(timeout_secs);
     let result: Result<(String, Option<u32>), String> = tokio::select! {
         biased;
         _ = cancel_rx.wait_for(|stopped| *stopped) => Err("cancelled".into()),
+        _ = async {
+            if progress.is_none() { std::future::pending::<()>().await; }
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !is_allowed() || !sessions.0.lock().await.get(session_id).is_some_and(is_target) { break; }
+            }
+        } => Err("Host access was revoked.".into()),
         res = tokio::time::timeout(exec_timeout, async {
             channel
                 .exec(true, command)
@@ -411,12 +444,13 @@ pub(crate) async fn exec_ssh_command(
                 .eof()
                 .await
                 .map_err(|_| "SSH execution channel closed.".to_owned())?;
-            let output = terminal_context::Output::default();
+            let output = progress.map(|p| p.output.clone()).unwrap_or_default();
             let mut status = None;
             while let Some(message) = channel.wait().await {
                 match message {
                     ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                        output.append(&data)
+                        output.append(&data);
+                        if let Some(p) = progress {p.add(data.len());}
                     }
                     ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
                     ChannelMsg::Failure => return Err("The host declined the command.".into()),
@@ -430,7 +464,7 @@ pub(crate) async fn exec_ssh_command(
             Err(_) => Err(format!("The SSH execution channel timed out after {}s.", exec_timeout.as_secs())),
         }
     };
-    let should_signal = matches!(&result, Err(e) if e == "cancelled" || e.contains("timed out"));
+    let should_signal = matches!(&result, Err(e) if e == "cancelled" || e.contains("timed out") || e.contains("revoked"));
     let _ = tokio::time::timeout(Duration::from_millis(150), async {
         if should_signal {
             let _ = channel.signal(Sig::TERM).await;

@@ -1008,6 +1008,7 @@ export const exportAiAuditLog = (
   });
 
 export type StagedTerminalSelection = {
+  prompt?: string;
   sessionId: string;
   text: string;
   seq: number;
@@ -1016,11 +1017,11 @@ export type StagedTerminalSelection = {
 let selectionSeq = 0;
 export const stagedTerminalSelection = ref<StagedTerminalSelection | null>(null);
 
-export const stageTerminalSelection = (sessionId: string, text: string) => {
+export const stageTerminalSelection = (sessionId: string, text: string, prompt?: string) => {
   const trimmed = text.trim();
   if (!trimmed) return;
   selectionSeq += 1;
-  stagedTerminalSelection.value = { sessionId, text: trimmed, seq: selectionSeq };
+  stagedTerminalSelection.value = { sessionId, prompt, text: trimmed, seq: selectionSeq };
 };
 
 export const errorCategoryKey = (category?: ErrorCategory | string | null) => {

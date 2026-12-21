@@ -11,6 +11,9 @@
         <span class="confirmation-title">{{ $t('assistant.confirmationTitle') }}</span>
       </div>
       <div class="confirmation-badges">
+        <Badge v-if="request.arguments.background === true">{{
+          $t('continuity.background')
+        }}</Badge>
         <Badge :variant="riskVariant">{{ $t(riskLabelKey) }}</Badge>
       </div>
     </div>

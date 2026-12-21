@@ -39,7 +39,12 @@ import {
 import { useLang } from '@/lang';
 const RemoteEditor = defineAsyncComponent(() => import('./remote-editor.vue'));
 
-const props = defineProps<{ tab: FileTab; active: boolean }>();
+const props = defineProps<{
+  tab: FileTab;
+  active: boolean;
+  cwd?: string;
+  requestedFile?: { path: string };
+}>();
 const { t, te, locale } = useLang();
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
 const { transfers, load } = useTransfers();
@@ -222,10 +227,39 @@ const openEntry = (entry: RemoteEntry, viaMenu = false) => {
   }
 };
 
+let followed = '';
+let openedFile: typeof props.requestedFile;
+const followTerminal = () => {
+  if (!props.active || pending.value || editPath.value || saving.value || staging.value) return;
+  if (props.requestedFile && openedFile !== props.requestedFile) {
+    openedFile = props.requestedFile;
+    editPath.value = openedFile.path;
+    editorEnabled.value = true;
+    return;
+  }
+  if (props.cwd && followed !== props.cwd) {
+    followed = props.cwd;
+    if (path.value !== followed) void browse(followed);
+  }
+};
+watch(
+  () => [
+    props.active,
+    props.cwd,
+    props.requestedFile,
+    pending.value,
+    editPath.value,
+    saving.value,
+    staging.value,
+  ],
+  followTerminal,
+  { flush: 'post' },
+);
 let unmounted = false;
 let stopDrag: (() => void) | undefined;
 onMounted(async () => {
-  void browse();
+  followed = props.cwd ?? '';
+  void browse(props.cwd || undefined);
   void invoke<string[]>('sftp_bookmarks', { hostId: props.tab.hostId })
     .then(result => (bookmarks.value = result))
     .catch(cause => (error.value = describe(cause)));

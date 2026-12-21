@@ -260,6 +260,7 @@ pub(crate) fn register(registry: &mut CapabilityRegistry) {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Single-line shell command to run" },
+                "background": {"type":"boolean","description":"For long SSH commands, request explicit approval to return a job_id immediately. Stays active while the SSH tab is connected, up to 24 hours."},
                 "explanation": { "type": "string", "description": "Why this command is needed" }
             },
             "required": ["command", "explanation"],
@@ -269,6 +270,17 @@ pub(crate) fn register(registry: &mut CapabilityRegistry) {
         required_permission: "run_command",
         source_kind: SourceKind::AppLocal,
         tags: &["agent", "mcp"],
+        parallel_ok: false,
+    });
+    registry.register(Capability {
+        name: crate::jobs::JOB,
+        description: "Get recent redacted output and status, or cancel a background job started in this conversation and terminal. Never poll in a loop.",
+        handler: host_handler.clone(),
+        input_schema: json!({"type":"object","properties":{"job_id":{"type":"string"},"action":{"type":"string","enum":["status","cancel"]}},"required":["job_id","action"],"additionalProperties":false}),
+        risk_level: RiskLevel::Safe,
+        required_permission: "run_command",
+        source_kind: SourceKind::AppLocal,
+        tags: &["agent","mcp"],
         parallel_ok: false,
     });
     registry.register(Capability {
@@ -422,6 +434,7 @@ fn assistant_tool_names(is_local: bool) -> &'static [&'static str] {
             SUGGEST,
             READ_OUTPUT,
             RUN_COMMAND,
+            crate::jobs::JOB,
             READ_TOOL_OUTPUT,
             SFTP_LIST,
             SFTP_READ,
@@ -440,12 +453,18 @@ fn build_tools_schema(is_local: bool, context_lines: usize) -> Result<Value, Str
             continue;
         }
         let cap = reg.get(name).ok_or("ASSISTANT_TOOL_UNAVAILABLE")?;
+        let mut parameters = cap.input_schema.clone();
+        if is_local && *name == RUN_COMMAND {
+            if let Some(props) = parameters["properties"].as_object_mut() {
+                props.remove("background");
+            }
+        }
         tools.push(json!({
             "type": "function",
             "function": {
                 "name": cap.name,
                 "description": cap.description,
-                "parameters": cap.input_schema
+                "parameters": parameters
             }
         }));
     }
@@ -675,7 +694,9 @@ impl EventEmitter for OutputEvents<'_> {
                     .get("confirmation_required")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let allow_always_eligible = requires_confirmation && risk_level == "elevated";
+                let allow_always_eligible = requires_confirmation
+                    && risk_level == "elevated"
+                    && arguments["background"] != true;
                 let decision = if requires_confirmation {
                     "pending"
                 } else {
@@ -973,7 +994,19 @@ impl TerminalAgentExecutor<'_> {
     }
 
     fn evaluate_tool(&self, name: &str, args: &Value) -> Result<(RiskLevel, bool), String> {
-        let session_rule = session_rule(&self.db, &self.thread_id, name)?;
+        if name == RUN_COMMAND
+            && args
+                .get("background")
+                .is_some_and(|b| !b.is_boolean() || self.connection_id == LOCAL_CONNECTION_ID)
+        {
+            return Err("Background execution requires SSH.".into());
+        }
+        let policy_name = if name == crate::jobs::JOB {
+            RUN_COMMAND
+        } else {
+            name
+        };
+        let session_rule = session_rule(&self.db, &self.thread_id, policy_name)?;
         if name == SFTP_WRITE {
             sftp::FileWrite::parse(args)?;
         }
@@ -1019,7 +1052,7 @@ impl TerminalAgentExecutor<'_> {
                 let outcome = ai_permissions::evaluate_confirmation(
                     self.approval_mode,
                     cap_risk,
-                    name,
+                    policy_name,
                     session_rule.as_deref(),
                     &self.permissions,
                 );
@@ -1028,7 +1061,9 @@ impl TerminalAgentExecutor<'_> {
         };
 
         match outcome {
-            ConfirmationOutcome::AutoApprove => Ok((risk, false)),
+            ConfirmationOutcome::AutoApprove => {
+                Ok((risk, name == RUN_COMMAND && args["background"] == true))
+            }
             ConfirmationOutcome::RequireConfirmation { .. } => Ok((risk, true)),
             ConfirmationOutcome::PolicyDenied { reason, source } => {
                 Err(format!("POLICY_DENIED[{source}]: {reason}"))
@@ -1093,7 +1128,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
     }
 
     fn is_tool_idempotent(&self, tool_name: &str, risk: Option<RiskLevel>) -> bool {
-        !matches!(tool_name, RUN_COMMAND | SFTP_WRITE)
+        !matches!(tool_name, RUN_COMMAND | SFTP_WRITE | crate::jobs::JOB)
             && !matches!(risk, Some(RiskLevel::Elevated | RiskLevel::Destructive))
     }
 
@@ -1233,6 +1268,18 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     payload.to_string(),
                 ))
             }
+            crate::jobs::JOB => {
+                let app = self
+                    .app
+                    .as_ref()
+                    .ok_or_else(|| "Host runtime unavailable.".to_owned())?;
+                let view = app.state::<crate::jobs::Jobs>().access(
+                    &crate::jobs::Owner::Assistant(self.thread_id.clone()),
+                    &self.terminal_session_id,
+                    args,
+                )?;
+                Ok((view.to_string(), view.to_string()))
+            }
             RUN_COMMAND => {
                 let Some(ref app) = self.app else {
                     return Err(ToolExecutionError::Failed(
@@ -1271,6 +1318,23 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                         format!("Command completed ({status_label}):\n{output}")
                     };
                     Ok((summary, full))
+                } else if args["background"] == true {
+                    let policy = self.permissions.clone();
+                    let connection = self.connection_id.clone();
+                    let view = crate::jobs::start(
+                        app,
+                        crate::jobs::Owner::Assistant(self.thread_id.clone()),
+                        &self.connection_id,
+                        &self.terminal_session_id,
+                        self.expected_identity()?.clone(),
+                        command,
+                        move |app| {
+                            ai_permissions::effective_policy_for_target(app, &connection)
+                                .is_ok_and(|(_, _, p)| p == policy)
+                        },
+                    )
+                    .await?;
+                    Ok((view.to_string(), view.to_string()))
                 } else {
                     let expected_identity = self.expected_identity()?;
                     let sessions = app.state::<SshSessions>();
@@ -1543,6 +1607,7 @@ fn build_layered_system_prompt(
         );
     } else if let Some(label) = target_label.filter(|s| !s.is_empty()) {
         parts.push(format!("Active SSH target: {label}."));
+        parts.push("When asked to run an SSH command in the background, set background=true in anyterm__run_command. After approval, report the returned job_id and stop. Use anyterm__command_job to check progress or cancel only on request. Never restart a job to check its status. Jobs require this SSH session to remain connected.".to_owned());
     }
     let global = global_prompt.trim();
     if !global.is_empty() {
@@ -2688,6 +2753,7 @@ mod tests {
                         .collect();
                     assert!(tool_names.contains(&SUGGEST));
                     assert!(tool_names.contains(&RUN_COMMAND));
+                    assert!(tool_names.contains(&crate::jobs::JOB));
                     assert!(tool_names.contains(&READ_OUTPUT));
                     assert!(tool_names.contains(&SFTP_LIST));
                     assert!(tool_names.contains(&HOST_RESOURCES));
@@ -2697,6 +2763,7 @@ mod tests {
                             ("proposal", SUGGEST, json!({"command":"pwd","explanation":"Print the current directory"})),
                             ("run", RUN_COMMAND, json!({"command":"pwd","explanation":"Show path"})),
                             ("write", SFTP_WRITE, json!({"path":"/fixture","content":"test"})),
+                            ("background", RUN_COMMAND, json!({"command":"pwd","explanation":"Run in background","background":true})),
                             ("lookup", READ_TOOL_OUTPUT, json!({"tool_call_id":"unavailable"})),
                             ("approved", READ_TOOL_OUTPUT, json!({"tool_call_id":"earlier"})),
                             ("declined", RUN_COMMAND, json!({"command":"git branch test","explanation":"New branch"})),
@@ -2888,7 +2955,12 @@ mod tests {
         assert!(audit
             .iter()
             .any(|e| e.tool_name == HOST_RESOURCES && e.decision == "denied"));
-        assert_eq!(audit.len(), 7);
+        assert!(captured.iter().any(|e| e["kind"] == "toolCall"
+            && e["toolName"] == RUN_COMMAND
+            && e["arguments"]["background"] == true
+            && e["requiresConfirmation"] == true
+            && e["allowAlwaysEligible"] == false));
+        assert_eq!(audit.len(), 8);
         for tool in [RUN_COMMAND, SFTP_WRITE, READ_TOOL_OUTPUT] {
             assert!(audit
                 .iter()
@@ -3002,5 +3074,7 @@ mod tests {
         assert!(names.contains(&READ_OUTPUT));
         assert!(!names.contains(&SFTP_LIST));
         assert!(!names.contains(&HOST_RESOURCES));
+        assert!(!names.contains(&crate::jobs::JOB));
+        assert!(!local_tools.to_string().contains("background"));
     }
 }

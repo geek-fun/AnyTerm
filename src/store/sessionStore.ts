@@ -51,7 +51,41 @@ export const sessionStatusTone = (status?: SessionStatus) => {
   return undefined;
 };
 
-type SshTarget = { kind: 'ssh'; connection: Connection };
+export type Multiplexer = {
+  id: number;
+  server: number;
+  created: number;
+  name: string;
+  attached: number;
+};
+type SshTarget = { kind: 'ssh'; connection: Connection; tmux?: Multiplexer; retried?: boolean };
+const layoutKey = 'anyterm.terminalLayout.v1';
+type Layout = {
+  tabs: Pick<TerminalTab, 'tree' | 'focusedId'>[];
+  panes: {
+    id: string;
+    host?: string;
+    shell?: string;
+    tmux?: Pick<Multiplexer, 'id' | 'server' | 'created'>;
+  }[];
+  activeId: string;
+};
+
+const readLayout = (): Layout | undefined => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(layoutKey) ?? 'null');
+    if (
+      Array.isArray(parsed?.tabs) &&
+      parsed.tabs.length <= MAX_TERMINAL_SESSIONS &&
+      Array.isArray(parsed.panes) &&
+      parsed.panes.length <= MAX_TERMINAL_SESSIONS &&
+      parsed.panes.length > 0
+    )
+      return parsed;
+  } catch {
+    /* An invalid snapshot must never block startup. */
+  }
+};
 type LocalTarget = { kind: 'local'; shell: LocalShell };
 
 type SessionInfo = {
@@ -72,6 +106,7 @@ export const useSessionStore = defineStore('terminalSessions', {
     tabs: [] as TerminalTab[],
     activeId: '',
     activeWorkspaceId: '',
+    previousLayout: readLayout(),
   }),
   getters: {
     sshSessions: state => state.sessions.filter(session => session.kind === 'ssh'),
@@ -81,6 +116,98 @@ export const useSessionStore = defineStore('terminalSessions', {
     },
   },
   actions: {
+    saveLayout(remember: boolean) {
+      if (!remember) {
+        this.discardLayout();
+        return;
+      }
+      if (!this.sessions.length && this.previousLayout) return;
+      const layout: Layout = {
+        tabs: this.tabs.map(({ tree, focusedId }) => ({ tree, focusedId })),
+        panes: this.sessions.map(s =>
+          s.kind === 'local'
+            ? { id: s.id, shell: s.shell.id }
+            : {
+                id: s.id,
+                host: s.connection.id,
+                tmux: s.tmux
+                  ? { id: s.tmux.id, server: s.tmux.server, created: s.tmux.created }
+                  : undefined,
+              },
+        ),
+        activeId: this.activeId,
+      };
+      try {
+        if (layout.panes.length) localStorage.setItem(layoutKey, JSON.stringify(layout));
+        else localStorage.removeItem(layoutKey);
+        this.previousLayout = undefined;
+      } catch {
+        /* Storage can be disabled by the webview. */
+      }
+    },
+    discardLayout() {
+      this.previousLayout = undefined;
+      localStorage.removeItem(layoutKey);
+    },
+    restoreLayout(hosts: Connection[], shells: readonly LocalShell[]) {
+      const snapshot = this.previousLayout;
+      if (!snapshot || this.sessions.length) return 0;
+      const ids = new Map<string, string>();
+      let remaining = MAX_TERMINAL_SESSIONS * 2;
+      for (const tab of snapshot.tabs) {
+        const tabId = ulid();
+        const restore = (node: PaneTree): PaneTree | undefined => {
+          if (--remaining < 0 || !node) return;
+          if (typeof node === 'string') {
+            if (ids.has(node)) return;
+            const pane = snapshot.panes.find(p => p?.id === node);
+            if (!pane) return;
+            const id = ulid();
+            const info = { id, tabId, status: 'connecting' as const };
+            const shell = shells.find(s => s.id === pane.shell);
+            const connection = hosts.find(c => c.id && c.id === pane.host);
+            if (shell) this.sessions.push({ ...info, kind: 'local', shell: { ...shell } });
+            else if (connection) {
+              const tmux = pane.tmux;
+              if (
+                tmux &&
+                ![tmux.id, tmux.server, tmux.created].every(n => Number.isSafeInteger(n) && n >= 0)
+              )
+                return;
+              this.sessions.push({
+                ...info,
+                kind: 'ssh',
+                connection: { ...connection },
+                tmux: tmux
+                  ? {
+                      id: tmux.id,
+                      server: tmux.server,
+                      created: tmux.created,
+                      attached: 0,
+                      name: '$' + tmux.id,
+                    }
+                  : undefined,
+              });
+            } else return;
+            ids.set(node, id);
+            return id;
+          }
+          if (node.direction !== 'side' && node.direction !== 'below') return;
+          const first = restore(node.first);
+          const second = restore(node.second);
+          return first && second ? { direction: node.direction, first, second } : (first ?? second);
+        };
+        const tree = restore(tab?.tree);
+        if (!tree) continue;
+        const panes = terminalPanes(tree);
+        const focusedId = panes.find(p => p.id === ids.get(tab.focusedId))?.id ?? panes[0].id;
+        this.tabs.push({ id: tabId, tree, focusedId, broadcast: false });
+      }
+      const skipped = snapshot.panes.length - ids.size;
+      this.activeId = ids.get(snapshot.activeId) ?? this.tabs[0]?.focusedId ?? '';
+      this.discardLayout();
+      return skipped;
+    },
     activate(id: string) {
       const session = this.sessions.find(entry => entry.id === id);
       const tab = this.tabs.find(entry => entry.id === session?.tabId);
@@ -151,7 +278,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (tab.focusedId === id) tab.focusedId = terminalPanes(tree)[0].id;
       if (this.activeId === id) this.activate(tab.focusedId);
     },
-    reconnect(id: string, connection?: Connection) {
+    reconnect(id: string, connection?: Connection, mode: 'manual' | 'retry' | 'plain' = 'manual') {
       const index = this.sessions.findIndex(session => session.id === id);
       const session = this.sessions[index];
       if (!session) return;
@@ -162,7 +289,12 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (!tree) return;
       const target: SshTarget | LocalTarget =
         session.kind === 'ssh'
-          ? { kind: 'ssh', connection: { ...(connection ?? session.connection) } }
+          ? {
+              kind: 'ssh',
+              connection: { ...(connection ?? session.connection) },
+              tmux: mode === 'plain' ? undefined : session.tmux,
+              retried: mode === 'retry',
+            }
           : { kind: 'local', shell: session.shell };
       this.sessions[index] = { ...target, id: replacement, tabId: tab.id, status: 'connecting' };
       tab.tree = tree;
@@ -174,6 +306,18 @@ export const useSessionStore = defineStore('terminalSessions', {
       const tab = this.activeTab;
       if (!tab || typeof tab.tree === 'string') return;
       tab.broadcast = !tab.broadcast;
+    },
+    refreshMultiplexer(id: string, found: Multiplexer[]) {
+      const session = this.sessions.find(s => s.id === id);
+      if (session?.kind !== 'ssh' || !session.tmux) return;
+      const current = session.tmux;
+      const match = found.find(
+        item =>
+          item.server === current.server &&
+          item.id === current.id &&
+          item.created === current.created,
+      );
+      if (match) session.tmux = match;
     },
     setRouteSkipped(id: string, skipped: boolean) {
       const session = this.sessions.find(entry => entry.id === id);
