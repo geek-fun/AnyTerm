@@ -23,7 +23,7 @@ pub(crate) mod terminal_data;
 
 pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 11;
+const DB_VERSION: u32 = 12;
 const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
@@ -432,6 +432,14 @@ fn open_db(path: &Path) -> Result<Connection> {
             "ALTER TABLE desktop_profiles ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'",
         )
         .map_err(|_| DB_ERROR)?;
+    }
+    if (tables == 0 || version < 12)
+        && !tx
+            .column_exists(None, "terminal_history", "host_id")
+            .map_err(|_| DB_ERROR)?
+    {
+        tx.execute_batch("ALTER TABLE terminal_history ADD COLUMN host_id TEXT")
+            .map_err(|_| DB_ERROR)?;
     }
     if tables == 0 || version < DB_VERSION {
         tx.execute(
@@ -2368,9 +2376,21 @@ mod tests {
              INSERT INTO assistant_provider VALUES (1, 'anthropic', 'claude-sonnet-4-6', '11111111-1111-4111-8111-111111111111', 1700000000, 0);",
         )
         .unwrap();
+        db.execute_batch(terminal_data::SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO terminal_history(host_name,command) VALUES('sample','pwd')",
+            [],
+        )
+        .unwrap();
         drop(db);
 
         let migrated = open_db(&path_mig).unwrap();
+        let previous: (String, Option<String>) = migrated
+            .query_row("SELECT command,host_id FROM terminal_history", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(previous, ("pwd".to_owned(), None));
         let (kind, model, secret_id, model_count): (String, String, String, i64) = migrated
             .query_row(
                 "SELECT p.kind, p.selected_model, p.secret_id,

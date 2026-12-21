@@ -30,6 +30,7 @@ mod device_identity;
 mod entitlement;
 mod host_transfer;
 mod hosts;
+mod jobs;
 mod local_terminal;
 mod mcp_bridge;
 mod mcp_stdio;
@@ -39,6 +40,7 @@ mod port_forwarding;
 mod screen_lock;
 mod secrets;
 mod sftp;
+mod shell_integration;
 mod ssh_auth;
 mod storage;
 mod terminal_clipboard;
@@ -138,6 +140,8 @@ struct AuthArgs {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectArgs {
+    tmux: Option<shell_integration::Multiplexer>,
+    integration: Option<shell_integration::Shell>,
     session_id: String,
     connection_id: String,
     cols: u32,
@@ -348,6 +352,8 @@ async fn ssh_connect(
     on_route: Channel<bool>,
 ) -> Result<String, String> {
     let ConnectArgs {
+        tmux,
+        integration,
         session_id,
         connection_id,
         cols,
@@ -386,10 +392,17 @@ async fn ssh_connect(
             .await
             .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
         expect_reply(&mut read, "pty", &on_event, &output).await?;
-        write
-            .request_shell(true)
-            .await
-            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+        let command = if let Some(target) = tmux {
+            Some(shell_integration::attach(&handle, &target).await?)
+        } else {
+            integration.map(shell_integration::launch)
+        };
+        if let Some(command) = command {
+            write.exec(true, command).await
+        } else {
+            write.request_shell(true).await
+        }
+        .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
         expect_reply(&mut read, "shell", &on_event, &output).await?;
         Ok::<_, String>((read, write))
     };
@@ -446,6 +459,9 @@ async fn ssh_connect(
                         emit_terminal_data(&on_event, &output, &data);
                         recorder.output(&app, &session_id, &data);
                     }
+                }
+                ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. } => {
+                    let _ = app.emit("ssh-shell-exited", &session_id);
                 }
                 ChannelMsg::Close => break,
                 _ => {}
@@ -529,6 +545,7 @@ async fn ssh_disconnect(
     session_id: String,
 ) -> Result<(), String> {
     runtime.cancel(&session_id);
+    app.state::<jobs::Jobs>().cancel_session(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
     if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
         recorder.close(&app, &session_id).await;
@@ -671,6 +688,7 @@ fn main() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(updates::diagnostic_logger())
@@ -687,6 +705,7 @@ fn main() {
         .manage(ssh_auth::Pending::default())
         .manage(account::Runtime::default())
         .manage(agent::Runtime::default())
+        .manage(jobs::Jobs::default())
         .manage(mcp_bridge::Runtime::default())
         .manage(terminal_context::CommandPolicy::default())
         .manage(terminal_clipboard::TerminalClipboard::default())
@@ -707,6 +726,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             host_platform,
+            jobs::terminal_jobs,
+            jobs::cancel_terminal_job,
+            shell_integration::ssh_tmux_sessions,
+            shell_integration::redact_terminal_block,
+            shell_integration::notify_terminal_completion,
             storage::vault_status,
             storage::vault_unlock,
             storage::vault_lock,

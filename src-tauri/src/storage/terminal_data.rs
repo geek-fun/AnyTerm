@@ -27,6 +27,7 @@ pub(crate) struct Snippet {
 pub(crate) struct HistoryEntry {
     id: i64,
     host_name: String,
+    host_id: Option<String>,
     command: String,
     entered_at: i64,
 }
@@ -113,13 +114,14 @@ pub(crate) async fn remove_terminal_snippet(
 
 fn history(db: &Connection) -> Result<Vec<HistoryEntry>> {
     let mut stmt = db
-        .prepare("SELECT id, host_name, command, entered_at FROM terminal_history ORDER BY id DESC LIMIT ?1")
+        .prepare("SELECT id, host_name, command, entered_at, host_id FROM terminal_history ORDER BY id DESC LIMIT ?1")
         .map_err(|_| DB_ERROR)?;
     let rows = stmt
         .query_map([HISTORY_LIMIT], |row| {
             Ok(HistoryEntry {
                 id: row.get(0)?,
                 host_name: row.get(1)?,
+                host_id: row.get(4)?,
                 command: row.get(2)?,
                 entered_at: row.get(3)?,
             })
@@ -150,8 +152,8 @@ pub(crate) async fn remember_terminal_command(
     blocking(app, move |storage| {
         let tx = storage.db.transaction().map_err(|_| DB_ERROR)?;
         tx.execute(
-            "INSERT INTO terminal_history (host_name, command)
-             SELECT name, ?2 FROM hosts WHERE id = ?1",
+            "INSERT INTO terminal_history (host_name, command, host_id)
+             SELECT name, ?2, id FROM hosts WHERE id = ?1",
             params![connection_id, command],
         )
         .map_err(|_| DB_ERROR)?;

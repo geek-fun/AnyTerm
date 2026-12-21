@@ -22,6 +22,7 @@ type Fixture = {
   setClipboard: (_text: string) => void;
   localExit: (_pane: number) => void;
   terminalOutput: (_text: string, _pane?: number) => void;
+  emitSessionEvent: (_event: string, _pane: number) => void;
   terminalRecordingError: (_pane: number) => void;
 };
 
@@ -51,6 +52,7 @@ export const installDesktopFixture = ({
   echoTerminalInput = false,
   localCursorReport = false,
   monitoringHosts = 0,
+  backgroundJob = false,
   platform = undefined as 'macos' | 'windows' | 'linux' | undefined,
 }) => {
   const hosts = new Map<string, unknown>([
@@ -132,9 +134,8 @@ export const installDesktopFixture = ({
   };
   type Snippet = { id: string; name: string; command: string };
   const snippets: Snippet[] = JSON.parse(sessionStorage.getItem('fixture-snippets') ?? '[]');
-  const terminalHistory: { id: number; hostName: string; command: string }[] = JSON.parse(
-    sessionStorage.getItem('fixture-history') ?? '[]',
-  );
+  const terminalHistory: { id: number; hostName: string; hostId?: string; command: string }[] =
+    JSON.parse(sessionStorage.getItem('fixture-history') ?? '[]');
   let fingerprint: string | null = 'SHA256:fixture-host-key';
   const keychains = new Map<string, unknown>([
     [
@@ -468,6 +469,10 @@ export const installDesktopFixture = ({
     terminalOutput: (text, pane = 0) => {
       const sessionId = Array.from(terminalChannels.keys())[pane];
       if (sessionId) writeTerminal(sessionId, text);
+    },
+    emitSessionEvent: (event, pane) => {
+      const payload = Array.from(terminalChannels.keys())[pane];
+      listeners.get(event)?.forEach(id => callbacks.get(id)?.({ payload }));
     },
     terminalRecordingError: pane => {
       const payload = Array.from(terminalChannels.keys())[pane];
@@ -821,12 +826,37 @@ export const installDesktopFixture = ({
             sessionStorage.setItem('fixture-snippets', JSON.stringify(snippets));
             return [...snippets];
           }
+          case 'ssh_tmux_sessions':
+            return [{ name: 'build', server: 123, id: 7, created: 123456, attached: 0 }];
+          case 'terminal_jobs':
+            return backgroundJob
+              ? [
+                  {
+                    job_id: 'job1',
+                    target: 'Example host',
+                    command: 'make test',
+                    status: 'running',
+                    source: 'assistant',
+                    output: 'Running tests',
+                    bytes: 13,
+                    duration_ms: 3001,
+                  },
+                ]
+              : [];
+          case 'cancel_terminal_job':
+            backgroundJob = false;
+            return;
+          case 'notify_terminal_completion':
+            return;
+          case 'redact_terminal_block':
+            return (args as { text: string }).text.replace('token=hidden', 'token=[redacted]');
           case 'list_terminal_history':
             return [...terminalHistory];
           case 'remember_terminal_command':
             terminalHistory.unshift({
               id: terminalHistory.length + 1,
               hostName: 'Example host',
+              hostId: args.connectionId,
               command: args.command!,
             });
             sessionStorage.setItem('fixture-history', JSON.stringify(terminalHistory));

@@ -4,7 +4,7 @@ use tauri::AppHandle;
 
 pub(crate) use storage::HostTarget;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct HostIdentity {
     saved: HostTarget,
     username: String,

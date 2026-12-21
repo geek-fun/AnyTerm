@@ -7,12 +7,21 @@ import {
   type TerminalShortcut,
   type TerminalShortcuts,
 } from '@/common/terminalShortcuts';
+export type ShellSettings = {
+  mode: 'auto' | 'off' | 'bash' | 'zsh' | 'fish';
+  follow: boolean;
+  discover: boolean;
+};
+export const defaultShellSettings: ShellSettings = { mode: 'auto', follow: true, discover: true };
 export const useAppStore = defineStore('app', {
   state() {
     return {
       sidebarCollapsed: false,
       terminalScrollback: DEFAULT_SCROLLBACK,
       terminalHistoryEnabled: true,
+      shellSettings: {} as Record<string, ShellSettings>,
+      desktopNotifications: false,
+      rememberLayout: true,
       terminalSchemes: { light: 'default', dark: 'default' } as Record<SchemeMode, string>,
       terminalShortcuts: {} as Partial<TerminalShortcuts>,
       keychainsCollapsed: false,
@@ -64,6 +73,9 @@ export const useAppStore = defineStore('app', {
       'sidebarCollapsed',
       'terminalScrollback',
       'terminalHistoryEnabled',
+      'shellSettings',
+      'rememberLayout',
+      'desktopNotifications',
       'terminalSchemes',
       'terminalShortcuts',
       'keychainsCollapsed',

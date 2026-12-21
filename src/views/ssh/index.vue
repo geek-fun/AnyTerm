@@ -53,7 +53,7 @@
               :aria-label="$t('files.open')"
               :disabled="activeSession?.status !== 'connected' || openingFiles"
               :pending="openingFiles"
-              @click="openFiles"
+              @click="openFiles()"
             >
               <Spinner v-if="openingFiles" size="sm" />
               <Folder v-else :size="15" aria-hidden="true" />
@@ -290,6 +290,13 @@
               >
                 {{ $t(reconnectLabel) }}
               </Button>
+              <Button
+                v-if="canReconnect && activeSshSession?.tmux"
+                variant="outline"
+                size="sm"
+                @click="openPlain"
+                >{{ $t('continuity.plain') }}</Button
+              >
             </div>
             <div
               class="terminal-actions"
@@ -310,6 +317,14 @@
               >
                 <Search :size="16" aria-hidden="true" />
               </Button>
+              <SessionActivity
+                v-if="activeSshSession && activeTerminal"
+                :key="activeSshSession.id"
+                :session="activeSshSession"
+                :pane="activeTerminal"
+                @ask-ai="text => askAiFromSelection(activeId, text, t('continuity.analysis'))"
+                @plain="openPlain"
+              />
               <CommandLibrary
                 ref="library"
                 :can-insert="activeSession.status === 'connected'"
@@ -532,6 +547,7 @@
                     @paste="text => pasteTerminal(pane.session.id, text)"
                     @broadcast="data => broadcast(pane.session.id, data)"
                     @ask-ai="text => askAiFromSelection(pane.session.id, text)"
+                    @open-file="path => openPath(pane.session.id, path)"
                   />
                   <Transition name="search-slide">
                     <div
@@ -599,6 +615,12 @@
             v-if="tab.kind === 'files'"
             v-show="activeWorkspaceId === tab.id"
             :tab="tab"
+            :cwd="
+              app.shellSettings[tab.hostId]?.follow === false
+                ? undefined
+                : terminalFor(tab.sessionId)?.cwd
+            "
+            :requested-file="tab.requestedFile"
             :active="activeWorkspaceId === tab.id && route.name === 'Terminal'"
           />
           <RemoteDesktop
@@ -879,6 +901,8 @@ import {
 } from '@/common/localShells';
 import { useMonitoringStore } from '@/store/monitoringStore';
 import TerminalMonitor from '@/views/monitoring/terminal-monitor.vue';
+import { toast } from 'vue-sonner';
+import SessionActivity from './components/session-activity.vue';
 import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
@@ -1001,13 +1025,13 @@ const handleDockResizeKeydown = (event: KeyboardEvent) => {
   }
 };
 
-const askAiFromSelection = (sessionId: string, selectedText: string) => {
+const askAiFromSelection = (sessionId: string, selectedText: string, prompt?: string) => {
   const clean = selectedText.trim();
   if (!clean) return;
   dockOpen.value = true;
   tool.value = 'assistant';
   persistDockState();
-  stageTerminalSelection(sessionId, clean);
+  stageTerminalSelection(sessionId, clean, prompt);
 };
 
 const showDockInRightPane = computed(
@@ -1108,7 +1132,8 @@ const toggleMonitor = () => {
 };
 
 type WorkspaceTab =
-  (FileTab & { kind: 'files' }) | { kind: 'desktop'; id: string; name: string; sessionId: string };
+  | (FileTab & { kind: 'files'; requestedFile?: { path: string } })
+  | { kind: 'desktop'; id: string; name: string; sessionId: string };
 const workspaceTabs = ref<WorkspaceTab[]>([]);
 const workspaceButton = (id: string) => {
   const tab = workspaceTabs.value.find(entry => entry.id === id);
@@ -1136,13 +1161,17 @@ const selectWorkspace = async (id: string) => {
   button?.focus();
   button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
-const openFiles = async () => {
+const openPath = (id: string, path: string) => {
+  if (activeId.value === id && !activeWorkspaceId.value) void openFiles(path);
+};
+const openFiles = async (path?: string) => {
   const session = activeSshSession.value;
   if (session?.status !== 'connected' || !session.connection.id || openingFiles.value) return;
   const existing = workspaceTabs.value.find(
     tab => tab.kind === 'files' && tab.sessionId === session.id,
   );
-  if (existing) {
+  if (existing && existing.kind === 'files') {
+    if (path) existing.requestedFile = { path };
     await selectWorkspace(existing.id);
     return;
   }
@@ -1156,7 +1185,7 @@ const openFiles = async () => {
   };
   try {
     await invoke('sftp_attach', { tab: tab.id, sessionId: session.id });
-    workspaceTabs.value.push({ ...tab, kind: 'files' });
+    workspaceTabs.value.push({ ...tab, kind: 'files', requestedFile: path ? { path } : undefined });
     if (activeId.value === session.id && route.name === 'Terminal') await selectWorkspace(tab.id);
   } catch (error) {
     filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
@@ -1224,7 +1253,11 @@ const recordingLabel = computed(() =>
 );
 const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
 const sessionName = (session?: TerminalSession) =>
-  session?.kind === 'local' ? localShellName(session.shell, t) : session?.connection.name;
+  session?.kind === 'local'
+    ? localShellName(session.shell, t)
+    : session?.tmux
+      ? session.connection.name + ' · tmux ' + session.tmux.name
+      : session?.connection.name;
 const tabViews = computed(() =>
   tabs.value.map(tab => ({
     id: tab.id,
@@ -1563,7 +1596,7 @@ watchEffect(() => {
             monitorOpen.value ? 'monitoring.hideMonitor' : 'monitoring.monitorHost',
             toggleMonitor,
           ),
-          action('files', 'files.open', openFiles),
+          action('files', 'files.open', () => openFiles()),
         ]
       : []),
     ...(session.status === 'connected' && !activeTerminal.value?.recordingPending
@@ -1605,6 +1638,15 @@ onDeactivated(() => {
   library.value?.close(true, false);
 });
 
+const openPlain = () => {
+  const session = activeSshSession.value;
+  if (!session) return;
+  const host =
+    hostStore.connections.find(c => c.id === session.connection.id) ?? session.connection;
+  if (session.status === 'connected') {
+    if (!sessionStore.open(host, true)) toast.error(t('sessions.limit'));
+  } else sessionStore.reconnect(session.id, host, 'plain');
+};
 function reconnect() {
   const session = activeSession.value;
   if (!session) return;

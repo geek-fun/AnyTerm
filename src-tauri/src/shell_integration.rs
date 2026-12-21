@@ -1,0 +1,324 @@
+use crate::{russh, ForwardingHandler, SshSessions};
+use russh::client::Handle;
+use russh::ChannelMsg;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tauri::State;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Multiplexer {
+    id: u32,
+    server: u32,
+    created: u64,
+    name: String,
+    attached: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+// The remote name is display-only. Only numeric tmux identifiers are sent back.
+const FORMAT: &str =
+    "'AT:#{session_id}:#{pid}:#{session_created}:#{session_attached}:#{session_name}'";
+const UNAVAILABLE: &str = "TMUX_UNAVAILABLE";
+const MISSING: &str = "TMUX_SESSION_GONE";
+
+fn parse(line: &str) -> Option<Multiplexer> {
+    let mut fields = line.strip_prefix("AT:$")?.splitn(5, ':');
+    Some(Multiplexer {
+        id: fields.next()?.parse().ok()?,
+        server: fields.next()?.parse().ok()?,
+        created: fields.next()?.parse().ok()?,
+        attached: fields.next()?.parse().ok()?,
+        name: fields
+            .next()?
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect(),
+    })
+}
+
+async fn discover(
+    handle: &Handle<ForwardingHandler>,
+    create: bool,
+) -> Result<Vec<Multiplexer>, String> {
+    let command = if create {
+        format!(
+            "tmux new-session -d -P -F {FORMAT} -s anyterm-{}",
+            uuid::Uuid::new_v4().simple()
+        )
+    } else {
+        format!("tmux list-sessions -F {FORMAT}")
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        channel.exec(true, command).await.map_err(|_| UNAVAILABLE)?;
+        channel.eof().await.map_err(|_| UNAVAILABLE)?;
+        let mut data = Vec::new();
+        let mut errors = Vec::new();
+        let mut status = None;
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data: bytes } => data.extend_from_slice(&bytes),
+                ChannelMsg::ExtendedData { data: bytes, .. } => errors.extend_from_slice(&bytes),
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Failure => return Err(UNAVAILABLE.to_owned()),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+            if data.len() + errors.len() > 64 * 1024 {
+                return Err(UNAVAILABLE.to_owned());
+            }
+        }
+        let error = String::from_utf8_lossy(&errors);
+        if !create
+            && status == Some(1)
+            && (error.contains("no server running")
+                || error.contains("no sessions")
+                || error.contains("No such file or directory"))
+        {
+            return Ok(Vec::new());
+        }
+        let list: Vec<_> = String::from_utf8_lossy(&data)
+            .lines()
+            .filter_map(parse)
+            .take(256)
+            .collect();
+        if status != Some(0) || list.is_empty() {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        Ok(list)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn ssh_tmux_sessions(
+    sessions: State<'_, SshSessions>,
+    session_id: String,
+    create: bool,
+) -> Result<Vec<Multiplexer>, String> {
+    let handle = sessions
+        .0
+        .lock()
+        .await
+        .get(&session_id)
+        .ok_or("SSH_SESSION_NOT_FOUND")?
+        .handle
+        .clone();
+    discover(&handle, create).await
+}
+
+pub(crate) async fn attach(
+    handle: &Handle<ForwardingHandler>,
+    target: &Multiplexer,
+) -> Result<String, String> {
+    let matches = discover(handle, false)
+        .await?
+        .iter()
+        .any(|s| s.id == target.id && s.server == target.server && s.created == target.created);
+    if !matches {
+        return Err(MISSING.into());
+    }
+    Ok(format!("exec tmux attach-session -t '${}'", target.id))
+}
+
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+// Only used when an operator explicitly selects a shell. No commands are typed into
+// an existing PTY or appended to startup files. OSC 633 P uses a raw absolute path.
+pub(crate) fn launch(shell: Shell) -> String {
+    match shell {
+        Shell::Bash => {
+            let init = r#"
+[[ ! -r ~/.bashrc ]] || source ~/.bashrc
+__anyterm_prompt() {
+  local rc=$?
+  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "$PWD"
+  return "$rc"
+}
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+  PROMPT_COMMAND=(__anyterm_prompt "${PROMPT_COMMAND[@]}")
+else
+  PROMPT_COMMAND="__anyterm_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+fi
+PS1+='\[\e]133;B\a\]'
+PS0=$'\e]133;C\a'"${PS0-}"
+"#;
+            let script = format!("exec bash --rcfile <(printf %s {}) -i", quote(init));
+            format!("exec bash -c {}", quote(&script))
+        }
+        Shell::Zsh => {
+            // zsh has no --rcfile. Use a private, per-session ZDOTDIR with cleanup on exit.
+            let script = r#"
+set -eu
+dir=$(mktemp -d "${TMPDIR:-/tmp}/anyterm.XXXXXXXX")
+trap 'rm -f "$dir/.zshrc"; rmdir "$dir"' EXIT
+cat >"$dir/.zshrc" <<'AT_ZSH'
+ZDOTDIR=$AT_ORIGINAL_ZDOTDIR
+unset AT_ORIGINAL_ZDOTDIR
+[[ ! -r "$ZDOTDIR/.zshrc" ]] || source "$ZDOTDIR/.zshrc"
+__anyterm_precmd() {
+  local rc=$?
+  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "$PWD"
+  return "$rc"
+}
+__anyterm_preexec() { printf '\033]133;C\007'; }
+precmd_functions=(__anyterm_precmd $precmd_functions)
+preexec_functions=(__anyterm_preexec $preexec_functions)
+PROMPT+=$'%{\033]133;B\007%}'
+AT_ZSH
+export AT_ORIGINAL_ZDOTDIR="${ZDOTDIR:-$HOME}"
+export ZDOTDIR="$dir"
+zsh -i
+"#;
+            format!("exec sh -c {}", quote(script))
+        }
+        Shell::Fish => {
+            let script = r#"
+function __anyterm_start --on-event fish_preexec
+  printf '\033]133;C\007'
+end
+function __anyterm_end --on-event fish_postexec
+  printf '\033]133;D;%s\007' $status
+end
+function __anyterm_prompt --on-event fish_prompt
+  printf '\033]633;P;Cwd=%s\007\033]133;A\007' "$PWD"
+end
+"#;
+            format!("exec fish -i -C {}", quote(script))
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn redact_terminal_block(text: String) -> String {
+    let text = crate::terminal_context::redact(&text);
+    text[..text.floor_char_boundary(11 * 1024)].to_owned()
+}
+
+#[tauri::command]
+pub(crate) fn notify_terminal_completion(
+    app: tauri::AppHandle,
+    title: String,
+) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title("AnyTerm")
+        .body(title.chars().take(128).collect::<String>())
+        .show()
+        .map_err(|_| "NOTIFICATION_FAILED".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires an isolated Linux SSH fixture with bash, zsh, fish and tmux"]
+    async fn shell_markers_and_reattach() {
+        let auth = crate::AuthArgs {
+            host: "127.0.0.1".into(),
+            port: std::env::var("ANYTERM_TEST_SSH_PORT")
+                .unwrap()
+                .parse()
+                .unwrap(),
+            username: "anytermtest".into(),
+        };
+        let known = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let handle = crate::connect_authenticated(known.clone(), auth, None, async move {
+            Ok(std::env::var("ANYTERM_TEST_SSH_PASSWORD").unwrap().into())
+        })
+        .await
+        .unwrap();
+        std::fs::remove_file(known).unwrap();
+        async fn wait_for(
+            channel: &mut russh::Channel<russh::client::Msg>,
+            needle: &str,
+        ) -> String {
+            let mut result = String::new();
+            let waited = tokio::time::timeout(Duration::from_secs(6), async {
+                while let Some(message) = channel.wait().await {
+                    if let ChannelMsg::Data { data } = message {
+                        result.push_str(&String::from_utf8_lossy(&data));
+                        // Fish probes the terminal before drawing its first prompt.
+                        if data.windows(4).any(|s| s == b"\x1b[0c") {
+                            channel.data(&b"\x1b[?1;2c"[..]).await.unwrap();
+                        }
+                        if result.contains(needle) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            })
+            .await;
+            assert!(waited.unwrap_or(false), "Expected {needle:?} in {result:?}");
+            result
+        }
+        async fn open(
+            handle: &Handle<ForwardingHandler>,
+            cmd: String,
+        ) -> russh::Channel<russh::client::Msg> {
+            let mut channel = handle.channel_open_session().await.unwrap();
+            channel
+                .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
+                .await
+                .unwrap();
+            assert!(matches!(channel.wait().await, Some(ChannelMsg::Success)));
+            channel.exec(true, cmd).await.unwrap();
+            channel
+        }
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
+            let mut channel = open(&handle, launch(shell)).await;
+            wait_for(&mut channel, "\x1b]133;A").await;
+            channel
+                .data(&b"cd /tmp; echo sample; false\r"[..])
+                .await
+                .unwrap();
+            let output = wait_for(&mut channel, "\x1b]633;P;Cwd=/tmp").await;
+            assert!(
+                output.contains("\x1b]133;C") && output.contains("\x1b]133;D;1"),
+                "{output:?}"
+            );
+            channel.data(&b"exit\r"[..]).await.unwrap();
+            let _ = channel.close().await;
+        }
+        let mut target = discover(&handle, true).await.unwrap().remove(0);
+        let mut channel = open(&handle, attach(&handle, &target).await.unwrap()).await;
+        wait_for(&mut channel, "\x1b[").await;
+        channel
+            .data(&b"export AT_CHECK=continuity\r"[..])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        channel.close().await.unwrap();
+        let mut second = open(&handle, attach(&handle, &target).await.unwrap()).await;
+        wait_for(&mut second, "\x1b[").await;
+        second.data(&b"echo OK-$AT_CHECK\r"[..]).await.unwrap();
+        wait_for(&mut second, "OK-continuity").await;
+        target.created += 1;
+        assert_eq!(attach(&handle, &target).await.unwrap_err(), MISSING);
+        second.data(&b"exit\r"[..]).await.unwrap();
+    }
+
+    #[test]
+    fn tmux_fields_are_typed() {
+        assert_eq!(parse("AT:$12:454:1987:2:build one's").unwrap().id, 12);
+        assert!(parse("AT:$x:2:3:4:test").is_none());
+        assert!(parse("motd").is_none());
+    }
+}

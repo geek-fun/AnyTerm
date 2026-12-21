@@ -53,6 +53,24 @@
         />
       </div>
     </Teleport>
+    <div
+      v-if="sessionStore.previousLayout && !loadError"
+      class="page-notice flex flex-wrap items-center gap-2"
+    >
+      <span>{{
+        $t('continuity.previous', { count: sessionStore.previousLayout.panes.length })
+      }}</span>
+      <Button size="sm" :disabled="loading || restoring" @click="restoreLayout">{{
+        $t('continuity.restore')
+      }}</Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        :disabled="restoring"
+        @click="sessionStore.discardLayout()"
+        >{{ $t('continuity.discard') }}</Button
+      >
+    </div>
     <div v-if="loadError" class="page-notice" role="alert">
       {{ $t('home.loadFailed') }}
       <Button
@@ -536,6 +554,7 @@ import HostDialog from '@/views/ssh/components/ssh-dialog.vue';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
 import { useLang } from '@/lang';
 import { exportHosts } from '@/common/hostTransfer';
+import { localShells, refreshLocalShells, defaultLocalShell } from '@/common/localShells';
 import { hostIcon } from '@/common/hostMarkers';
 import HostImportDialog from './host-import-dialog.vue';
 import KeychainControls from './keychain-controls.vue';
@@ -570,6 +589,22 @@ const monitoring = useMonitoringStore();
 const toggleHostWatch = (host: Connection) => host.id && monitoring.toggleWatch(host.id);
 const keyStore = useSecretStore();
 const sessionStore = useSessionStore();
+const restoring = ref(false);
+const restoreLayout = async () => {
+  if (restoring.value || loading.value) return;
+  restoring.value = true;
+  try {
+    await refreshLocalShells();
+    const skipped = sessionStore.restoreLayout(connections.value, [
+      defaultLocalShell,
+      ...localShells.value,
+    ]);
+    if (skipped) toast.warning(t('continuity.skipped', { count: skipped }));
+    if (sessionStore.activeId) await router.push({ name: 'Terminal' });
+  } finally {
+    restoring.value = false;
+  }
+};
 const { connections } = storeToRefs(hostStore);
 const { secrets } = storeToRefs(keyStore);
 const router = useRouter();

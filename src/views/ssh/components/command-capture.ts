@@ -130,6 +130,24 @@ export const captureCommands = (terminal: Terminal, record: (_command: string) =
   return {
     input,
     check,
+    prefix: () => {
+      const buffer = terminal.buffer.active;
+      if (
+        !current ||
+        current.marker.isDisposed ||
+        buffer.type !== 'normal' ||
+        current.column >= buffer.cursorX ||
+        current.marker.line !== buffer.cursorY + buffer.baseY ||
+        current.text.length < 2 ||
+        current.text.startsWith(' ')
+      )
+        return '';
+      const line = buffer.getLine(current.marker.line);
+      if (line?.translateToString(true, buffer.cursorX)) return '';
+      return line?.translateToString(false, current.column, buffer.cursorX) === current.text
+        ? current.text
+        : '';
+    },
     clear: () => {
       reset();
       clearSubmitted();

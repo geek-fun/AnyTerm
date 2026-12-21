@@ -68,6 +68,7 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["serde"] }
 russh-sftp = "4.0.0"
 portable-pty = "0.9.0"
+tauri-plugin-notification = "2"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

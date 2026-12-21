@@ -203,6 +203,7 @@ const clearHistory = async () => {
   clearing.value = true;
   try {
     await invoke('clear_terminal_history');
+    window.dispatchEvent(new Event('terminal-history-cleared'));
     confirmClear.value = false;
   } catch {
     clearError.value = true;
