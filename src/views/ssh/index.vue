@@ -2,65 +2,111 @@
   <section class="terminal-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="terminal-bar-actions flex items-center justify-end gap-1">
-        <Tooltip v-if="activeSshSession && !activeWorkspaceId">
-          <TooltipTrigger as-child>
+        <DropdownMenu v-if="compactTools && activeSshSession && !activeWorkspaceId">
+          <DropdownMenuTrigger as-child>
             <Button
               id="terminal-forwarding"
               type="button"
-              size="icon-sm"
               variant="ghost"
-              class="h-7 w-7 text-muted-foreground hover:text-foreground"
-              :aria-label="$t('forwarding.title')"
-              @click="
+              size="icon-sm"
+              :aria-label="$t('home.sessionTools')"
+              ><Ellipsis :size="19"
+            /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" @close-auto-focus.prevent>
+            <DropdownMenuItem
+              :disabled="activeSshSession.status !== 'connected' || openingFiles"
+              @select="openFiles()"
+              >{{ $t('files.open') }}</DropdownMenuItem
+            >
+            <DropdownMenuItem
+              :disabled="!monitorVisible && activeSshSession.status !== 'connected'"
+              @select="toggleMonitor"
+              >{{ $t('monitoring.monitorHost') }}</DropdownMenuItem
+            >
+            <DropdownMenuItem
+              @select="
                 forwarding?.open(
                   activeSshSession.connection,
                   'terminal-forwarding',
                   activeSshSession.id,
                 )
               "
+              >{{ $t('forwarding.title') }}</DropdownMenuItem
             >
-              <ArrowLeftRight :size="15" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ $t('forwarding.title') }}</TooltipContent>
-        </Tooltip>
-        <Tooltip v-if="activeSshSession && !activeWorkspaceId">
-          <TooltipTrigger as-child>
-            <Button
-              id="terminal-monitor-toggle"
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              class="terminal-monitor-trigger h-7 w-7 text-muted-foreground hover:text-foreground"
-              :aria-label="$t('monitoring.monitorHost')"
-              :aria-expanded="monitorVisible"
-              :aria-controls="monitorVisible ? 'terminal-monitor' : undefined"
-              :disabled="!monitorVisible && activeSshSession.status !== 'connected'"
-              @click="toggleMonitor"
-            >
-              <Activity :size="15" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ $t('monitoring.monitorHost') }}</TooltipContent>
-        </Tooltip>
-        <Tooltip v-if="activeSshSession && !activeWorkspaceId">
-          <TooltipTrigger as-child>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              class="h-7 w-7 text-muted-foreground hover:text-foreground"
-              :aria-label="$t('files.open')"
-              :disabled="activeSession?.status !== 'connected' || openingFiles"
-              :pending="openingFiles"
-              @click="openFiles()"
-            >
-              <Spinner v-if="openingFiles" size="sm" />
-              <Folder v-else :size="15" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ $t('files.open') }}</TooltipContent>
-        </Tooltip>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem @select="copyTerminal">{{
+              $t('terminalShortcuts.copy')
+            }}</DropdownMenuItem>
+            <DropdownMenuItem @select="pasteTerminal(activeId)">{{
+              $t('terminalShortcuts.paste')
+            }}</DropdownMenuItem>
+            <DropdownMenuItem @select="showShortcuts?.()">{{
+              $t('terminalExperience.shortcuts')
+            }}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <template v-if="!compactTools">
+          <Tooltip v-if="activeSshSession && !activeWorkspaceId">
+            <TooltipTrigger as-child>
+              <Button
+                id="terminal-forwarding"
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                class="h-7 w-7 text-muted-foreground hover:text-foreground"
+                :aria-label="$t('forwarding.title')"
+                @click="
+                  forwarding?.open(
+                    activeSshSession.connection,
+                    'terminal-forwarding',
+                    activeSshSession.id,
+                  )
+                "
+              >
+                <ArrowLeftRight :size="15" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{{ $t('forwarding.title') }}</TooltipContent>
+          </Tooltip>
+          <Tooltip v-if="activeSshSession && !activeWorkspaceId">
+            <TooltipTrigger as-child>
+              <Button
+                id="terminal-monitor-toggle"
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                class="terminal-monitor-trigger h-7 w-7 text-muted-foreground hover:text-foreground"
+                :aria-label="$t('monitoring.monitorHost')"
+                :aria-expanded="monitorVisible"
+                :aria-controls="monitorVisible ? 'terminal-monitor' : undefined"
+                :disabled="!monitorVisible && activeSshSession.status !== 'connected'"
+                @click="toggleMonitor"
+              >
+                <Activity :size="15" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{{ $t('monitoring.monitorHost') }}</TooltipContent>
+          </Tooltip>
+          <Tooltip v-if="activeSshSession && !activeWorkspaceId">
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                class="h-7 w-7 text-muted-foreground hover:text-foreground"
+                :aria-label="$t('files.open')"
+                :disabled="activeSession?.status !== 'connected' || openingFiles"
+                :pending="openingFiles"
+                @click="openFiles()"
+              >
+                <Spinner v-if="openingFiles" size="sm" />
+                <Folder v-else :size="15" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{{ $t('files.open') }}</TooltipContent>
+          </Tooltip>
+        </template>
         <TransferPopover />
         <Tooltip v-if="activeSession && !activeWorkspaceId">
           <TooltipTrigger as-child>
@@ -80,7 +126,7 @@
           </TooltipTrigger>
           <TooltipContent side="bottom">{{ $t('assistant.toggleDock') }}</TooltipContent>
         </Tooltip>
-        <Tooltip>
+        <Tooltip v-if="!compactTools">
           <TooltipTrigger as-child>
             <Button
               type="button"
@@ -197,15 +243,16 @@
             class="max-h-72 w-56 overflow-auto"
             @close-auto-focus="focusAfterMenu"
           >
-            <DropdownMenuItem @select="openDesktop">
-              <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <LocalShellItems
-              v-if="sessions.length < MAX_TERMINAL_SESSIONS"
-              @launch="openLocalFromMenu"
-            />
-            <DropdownMenuSeparator />
+            <template v-if="!touchTerminal"
+              ><DropdownMenuItem @select="openDesktop">
+                <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <LocalShellItems
+                v-if="sessions.length < MAX_TERMINAL_SESSIONS"
+                @launch="openLocalFromMenu" />
+              <DropdownMenuSeparator
+            /></template>
             <DropdownMenuItem
               v-for="host in hostStore.connections"
               :key="host.id"
@@ -230,7 +277,7 @@
     <div v-if="!sessions.length && !workspaceTabs.length" class="empty-page">
       <Terminal :size="22" aria-hidden="true" />
       <h2>{{ $t('sessions.empty') }}</h2>
-      <p>{{ $t('sessions.emptyDescription') }}</p>
+      <p>{{ $t(touchTerminal ? 'sessions.mobileEmpty' : 'sessions.emptyDescription') }}</p>
       <div class="flex flex-wrap justify-center gap-2">
         <Button as-child>
           <RouterLink id="terminal-browse-hosts" :to="{ name: 'Home' }">
@@ -238,13 +285,14 @@
           </RouterLink>
         </Button>
         <Button
+          v-if="!touchTerminal"
           variant="outline"
           :title="shortcutHint('new-local-terminal')"
           @click="sessionStore.openLocal(defaultLocalShell)"
         >
           {{ $t('localTerminal.title') }}
         </Button>
-        <Button variant="outline" @click="openDesktop">
+        <Button v-if="!touchTerminal" variant="outline" @click="openDesktop">
           <Monitor :size="15" aria-hidden="true" /> {{ $t('desktop.open') }}
         </Button>
       </div>
@@ -937,6 +985,7 @@ import ForwardingDialog from './components/forwarding-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
 import TransferPopover from './components/transfer-popover.vue';
+import { Ellipsis } from 'lucide-vue-next';
 import { touchTerminal } from '@/composables/usePlatform';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
@@ -957,6 +1006,7 @@ const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
 );
 const isPageActive = useRouteActive();
+const compactTools = touchTerminal;
 const compactDock = useMediaQuery('(max-width: 820px)');
 const rightPane = useShellRightPane();
 
@@ -1596,7 +1646,7 @@ watchEffect(() => {
   const shortcut = (id: TerminalShortcut, run: PaletteAction['run']) =>
     action(id, shortcutActionKey(id), run);
   const tabActions = [
-    action('desktop', 'desktop.open', openDesktop),
+    ...(touchTerminal ? [] : [action('desktop', 'desktop.open', openDesktop)]),
     shortcut('close-tab', closeActiveTab),
     shortcut('next-tab', () => cycleTabs(1)),
     shortcut('previous-tab', () => cycleTabs(-1)),

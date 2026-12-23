@@ -21,6 +21,10 @@
         >
           {{ $t('sshAuth.wrongPassphrase') }}
         </p>
+        <div v-if="challenge.kind === 'hostKey'" class="grid gap-3">
+          <code class="select-text break-all">{{ challenge.fingerprint }}</code>
+          <p>{{ $t('sshAuth.confirmFingerprint') }}</p>
+        </div>
         <template v-if="challenge.kind === 'keyboardInteractive'">
           <p v-if="challenge.name" class="whitespace-pre-wrap break-words text-sm font-medium">
             {{ challenge.name }}
@@ -72,7 +76,7 @@
             :pending="submitting"
             :pending-label="$t('sshAuth.sending')"
           >
-            {{ $t('sshAuth.continue') }}
+            {{ $t(challenge.kind === 'hostKey' ? 'sshAuth.trust' : 'sshAuth.continue') }}
           </Button>
         </DialogFooter>
       </form>
@@ -100,6 +104,8 @@ const vault = useVaultStore();
 const challenge = computed(() => sshChallenges.value[0]);
 const promptTitle = computed(() => {
   switch (challenge.value?.kind) {
+    case 'hostKey':
+      return 'sshRoute.hostKey';
     case 'password':
       return 'sshAuth.passwordPrompt';
     case 'passphrase':
@@ -109,16 +115,18 @@ const promptTitle = computed(() => {
   }
 });
 const fields = computed(() =>
-  challenge.value?.kind === 'keyboardInteractive'
-    ? challenge.value.prompts
-    : [
-        {
-          label: t(
-            challenge.value?.kind === 'password' ? 'sshAuth.password' : 'sshAuth.passphrase',
-          ),
-          echo: false,
-        },
-      ],
+  challenge.value?.kind === 'hostKey'
+    ? []
+    : challenge.value?.kind === 'keyboardInteractive'
+      ? challenge.value.prompts
+      : [
+          {
+            label: t(
+              challenge.value?.kind === 'password' ? 'sshAuth.password' : 'sshAuth.passphrase',
+            ),
+            echo: false,
+          },
+        ],
 );
 const form = ref<HTMLFormElement>();
 const otpIndex = ref<number>();
@@ -127,7 +135,13 @@ const error = ref('');
 let previousFocus: HTMLElement | null;
 
 const focusPrompt = () =>
-  form.value?.querySelector<HTMLElement>('input, button[type="submit"]')?.focus();
+  form.value
+    ?.querySelector<HTMLElement>(
+      challenge.value?.kind === 'hostKey'
+        ? 'button[type="button"]'
+        : 'input, button[type="submit"]',
+    )
+    ?.focus();
 const restoreFocus = () => {
   if (challenge.value) return;
   previousFocus?.focus();
@@ -179,6 +193,10 @@ const send = async (id: string, answer: Parameters<typeof answerSshChallenge>[1]
 
 const submit = async () => {
   if (!challenge.value || !form.value || submitting.value) return;
+  if (challenge.value.kind === 'hostKey') {
+    await send(challenge.value.id, { values: [challenge.value.fingerprint] });
+    return;
+  }
   const data = new FormData(form.value);
   const values = fields.value.map((_, index) => String(data.get(`answer-${index}`) ?? ''));
   await send(challenge.value.id, { values, otpIndex: otpIndex.value });

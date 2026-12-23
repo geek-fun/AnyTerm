@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use tauri::{ipc::Channel, AppHandle, Manager};
-use tauri_plugin_dialog::DialogExt;
+
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -59,6 +59,10 @@ pub(crate) struct Challenge {
     rename_all_fields = "camelCase"
 )]
 enum ChallengeKind {
+    #[cfg(mobile)]
+    HostKey {
+        fingerprint: String,
+    },
     Password,
     Passphrase {
         retry: bool,
@@ -143,14 +147,60 @@ pub(crate) fn ssh_auth_answer(
     pending.respond(id, answer)
 }
 
+#[cfg(mobile)]
+pub(crate) async fn confirm_host(
+    app: &AppHandle,
+    target: String,
+    fingerprint: String,
+    channel: &Channel<Challenge>,
+) -> Result<(), String> {
+    let pending = app.state::<Pending>();
+    let send = |challenge| channel.send(challenge).map_err(|_| CANCELLED.into());
+    let prompts = Prompts {
+        pending: &pending,
+        target: &target,
+        send: &send,
+    };
+    let answer = prompts
+        .ask(ChallengeKind::HostKey {
+            fingerprint: fingerprint.clone(),
+        })
+        .await?;
+    if answer.values.len() != 1 || answer.values[0].as_str() != fingerprint {
+        return Err(CANCELLED.into());
+    }
+    Ok(())
+}
+
+#[cfg(mobile)]
+pub(crate) async fn import_key(app: AppHandle) -> Result<Zeroizing<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = crate::host_transfer::file_dialog(&app)
+            .blocking_pick_file()
+            .ok_or(CANCELLED)?;
+        let (file, _access) =
+            crate::mobile_files::open(&app, &path, false).map_err(|_| "SSH_KEY_FILE_INVALID")?;
+        let mut text = Zeroizing::new(String::new());
+        let result = file.take(MAX_KEY_BYTES + 1).read_to_string(&mut text);
+        result.map_err(|_| KEY_INVALID)?;
+        if text.len() as u64 > MAX_KEY_BYTES
+            || !text.trim_start().starts_with("-----BEGIN ")
+            || !text.contains("PRIVATE KEY-----")
+        {
+            return Err(KEY_INVALID);
+        }
+        Ok(text)
+    })
+    .await
+    .map_err(|_| KEY_INVALID)?
+    .map_err(str::to_owned)
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn ssh_pick_key_file(app: AppHandle) -> Result<Option<String>, String> {
     let (send, receive) = oneshot::channel();
-    let mut dialog = app.dialog().file();
-    if let Some(window) = app.get_webview_window("main") {
-        dialog = dialog.set_parent(&window);
-    }
-    dialog.pick_file(move |path| {
+    crate::host_transfer::file_dialog(&app).pick_file(move |path| {
         let _ = send.send(path);
     });
     receive

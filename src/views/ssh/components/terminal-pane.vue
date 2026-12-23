@@ -125,6 +125,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as TerminalIcon, TextCursorInput } from 'lucide-vue-next';
 import { touchTerminal } from '@/composables/usePlatform';
 import CommandInput from './command-input.vue';
+import { bindTouchSelection } from './touch-selection';
 import { bindTouchKeyboard } from './touch-keyboard';
 import {
   draftPayload,
@@ -187,6 +188,7 @@ const draftTarget = computed(() => {
 });
 const canRun = ref(false);
 const bracketed = ref(false);
+let disposeSelection: (() => void) | undefined;
 let keyboard: ReturnType<typeof bindTouchKeyboard> | undefined;
 const modifier = ref<Modifier>();
 const clearModifier = () => (modifier.value = undefined);
@@ -670,12 +672,15 @@ const handlePointerDown = () => {
 };
 
 const handleContextMenu = (event: MouseEvent) => {
-  const selected = selection().trim();
+  if (touchTerminal || selection()) event.preventDefault();
+  showSelection(event);
+};
+const showSelection = (event: Pick<MouseEvent, 'clientX' | 'clientY'>) => {
+  const selected = selection();
   if (!selected) {
     contextMenu.value = null;
     return;
   }
-  event.preventDefault();
   const rect = container.value?.getBoundingClientRect();
   const x = Math.max(8, Math.min(event.clientX - (rect?.left ?? 0), (rect?.width ?? 240) - 180));
   const y = Math.max(8, Math.min(event.clientY - (rect?.top ?? 0), (rect?.height ?? 160) - 80));
@@ -838,6 +843,7 @@ defineExpose({
 
 onUnmounted(() => {
   disposed = true;
+  disposeSelection?.();
   keyboard?.dispose();
   window.removeEventListener('blur', clearModifier);
   shell.dispose();
@@ -869,6 +875,7 @@ onMounted(async () => {
   if (!container.value) return;
   terminal.open(container.value);
   if (touchTerminal && terminal.textarea) {
+    disposeSelection = bindTouchSelection(container.value, terminal, showSelection);
     keyboard = bindTouchKeyboard(
       container.value,
       terminal.textarea,

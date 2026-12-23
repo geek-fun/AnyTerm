@@ -2,11 +2,13 @@
 use crate::{host_transfer::file_dialog, SshSessions};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+#[cfg(desktop)]
+use std::path::{Path, PathBuf};
+use std::{collections::HashMap, sync::Arc};
+#[cfg(desktop)]
+type Output = PathBuf;
+#[cfg(mobile)]
+type Output = tauri_plugin_fs::FilePath;
 use tauri::{ipc::Response, AppHandle, State};
 use tempfile::TempPath;
 use tokio::{
@@ -22,13 +24,20 @@ const INVALID_NAME: &str = "TERMINAL_TRANSFER_NAME";
 type Handles = HashMap<String, Arc<Mutex<FileHandle>>>;
 
 enum FileHandle {
-    Read(File),
+    Read {
+        file: File,
+        #[cfg(mobile)]
+        _access: crate::mobile_files::Access,
+    },
     Write {
         file: File,
         stage: TempPath,
-        destination: PathBuf,
+        destination: Output,
     },
+    #[cfg(desktop)]
     Directory(PathBuf),
+    #[cfg(mobile)]
+    AskPerFile,
 }
 
 #[derive(Default)]
@@ -100,6 +109,8 @@ pub(crate) async fn terminal_pick_sources(
     session_id: String,
     multiple: bool,
 ) -> Result<Vec<Source>, String> {
+    #[cfg(mobile)]
+    let reader = app.clone();
     let paths = tauri::async_runtime::spawn_blocking(move || {
         let dialog = file_dialog(&app);
         if multiple {
@@ -112,20 +123,39 @@ pub(crate) async fn terminal_pick_sources(
     .map_err(detail)?;
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let path = path.into_path().map_err(detail)?;
-        let name = path
-            .file_name()
-            .and_then(|part| part.to_str())
-            .filter(|name| safe_name(name))
-            .ok_or(INVALID_NAME)?
-            .to_owned();
-        let file = File::open(&path).await.map_err(detail)?;
+        #[cfg(mobile)]
+        let (name, file, access) = {
+            let name = crate::mobile_files::name(&reader, &path).await?;
+            let (file, access) =
+                crate::mobile_files::open(&reader, &path, false).map_err(|_| INVALID_NAME)?;
+            (name, File::from_std(file), access)
+        };
+        #[cfg(desktop)]
+        let (name, file) = {
+            let path = path.into_path().map_err(detail)?;
+            let name = path
+                .file_name()
+                .and_then(|part| part.to_str())
+                .filter(|name| safe_name(name))
+                .ok_or(INVALID_NAME)?
+                .to_owned();
+            let file = File::open(&path).await.map_err(detail)?;
+            (name, file)
+        };
         let attrs = file.metadata().await.map_err(detail)?;
         if !attrs.is_file() {
             return Err(INVALID_NAME.into());
         }
         let id = runtime
-            .add(&sessions, &session_id, FileHandle::Read(file))
+            .add(
+                &sessions,
+                &session_id,
+                FileHandle::Read {
+                    file,
+                    #[cfg(mobile)]
+                    _access: access,
+                },
+            )
             .await?;
         files.push(Source {
             id,
@@ -144,29 +174,44 @@ pub(crate) async fn terminal_pick_destination(
     session_id: String,
     directory: bool,
 ) -> Result<Option<String>, String> {
+    #[cfg(mobile)]
+    if directory {
+        return runtime
+            .add(&sessions, &session_id, FileHandle::AskPerFile)
+            .await
+            .map(Some);
+    }
     let path = tauri::async_runtime::spawn_blocking(move || {
         let dialog = file_dialog(&app);
+        #[cfg(desktop)]
         if directory {
-            dialog.blocking_pick_folder()
-        } else {
-            dialog.set_file_name("download").blocking_save_file()
+            return dialog.blocking_pick_folder();
         }
+        dialog.set_file_name("download").blocking_save_file()
     })
     .await
     .map_err(detail)?;
     let Some(path) = path else {
         return Ok(None);
     };
-    let path = path.into_path().map_err(detail)?;
-    let handle = if directory {
-        FileHandle::Directory(path)
-    } else {
-        staged(path).await?
+    #[cfg(mobile)]
+    let handle = staged(path).await?;
+    #[cfg(desktop)]
+    let handle = {
+        let path = path.into_path().map_err(detail)?;
+        if directory {
+            FileHandle::Directory(path)
+        } else {
+            staged(path).await?
+        }
     };
     runtime.add(&sessions, &session_id, handle).await.map(Some)
 }
 
-async fn staged(destination: PathBuf) -> Result<FileHandle, String> {
+async fn staged(destination: Output) -> Result<FileHandle, String> {
+    #[cfg(mobile)]
+    let parent = std::env::temp_dir();
+    #[cfg(desktop)]
     let parent = destination.parent().ok_or(INVALID_NAME)?.to_owned();
     let (file, stage) = tokio::task::spawn_blocking(move || {
         tempfile::NamedTempFile::new_in(parent).map(tempfile::NamedTempFile::into_parts)
@@ -189,6 +234,7 @@ pub(crate) struct Destination {
 
 #[tauri::command]
 pub(crate) async fn terminal_receive_file(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     sessions: State<'_, SshSessions>,
     session_id: String,
@@ -199,17 +245,37 @@ pub(crate) async fn terminal_receive_file(
         return Err(INVALID_NAME.into());
     }
     let handle = runtime.get(&session_id, &directory).await?;
-    let FileHandle::Directory(dir) = &*handle.lock().await else {
-        return Err(INVALID_NAME.into());
+    #[cfg(mobile)]
+    let destination = {
+        if !matches!(*handle.lock().await, FileHandle::AskPerFile) {
+            return Err(INVALID_NAME.into());
+        }
+        let suggested = name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            file_dialog(&app)
+                .set_file_name(suggested)
+                .blocking_save_file()
+        })
+        .await
+        .map_err(detail)?
+        .ok_or(CLOSED)?
     };
-    let dir = dir.clone();
-    let (name, destination) = unused_name(&dir, name).await?;
+    #[cfg(desktop)]
+    let (name, destination) = {
+        let _ = app;
+        let FileHandle::Directory(dir) = &*handle.lock().await else {
+            return Err(INVALID_NAME.into());
+        };
+        let dir = dir.clone();
+        unused_name(&dir, name).await?
+    };
     let id = runtime
         .add(&sessions, &session_id, staged(destination).await?)
         .await?;
     Ok(Destination { id, name })
 }
 
+#[cfg(desktop)]
 async fn unused_name(dir: &Path, name: String) -> Result<(String, PathBuf), String> {
     for index in 0..1000 {
         let candidate = if index == 0 {
@@ -241,7 +307,7 @@ pub(crate) async fn terminal_read_file(
         return Err(INVALID_NAME.into());
     }
     let handle = runtime.get(&session_id, &id).await?;
-    let FileHandle::Read(file) = &mut *handle.lock().await else {
+    let FileHandle::Read { file, .. } = &mut *handle.lock().await else {
         return Err(CLOSED.into());
     };
     let mut data = vec![0; count];
@@ -270,6 +336,7 @@ pub(crate) async fn terminal_write_file(
 
 #[tauri::command]
 pub(crate) async fn terminal_finish_file(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     session_id: String,
     id: String,
@@ -292,13 +359,22 @@ pub(crate) async fn terminal_finish_file(
     };
     file.sync_all().await.map_err(detail)?;
     drop(file);
-    // Only XMODEM's explicit Save dialog grants replacement of a local destination.
-    if replace {
-        stage.persist(destination).map_err(detail)?;
-    } else {
-        stage.persist_noclobber(destination).map_err(detail)?;
+    #[cfg(mobile)]
+    {
+        let _ = replace;
+        return crate::mobile_files::export_stage(&app, destination, stage).await;
     }
-    Ok(())
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        // Only XMODEM's explicit Save dialog grants replacement of a local destination.
+        if replace {
+            stage.persist(destination).map_err(detail)?;
+        } else {
+            stage.persist_noclobber(destination).map_err(detail)?;
+        }
+        Ok(())
+    }
 }
 
 #[tauri::command]

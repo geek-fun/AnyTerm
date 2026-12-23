@@ -46,7 +46,7 @@ import {
 import {
   shortcutActionKey,
   shortcutAria,
-  shortcutGroups,
+  visibleShortcutGroups as shortcutGroups,
   shortcutLabel,
 } from '@/common/terminalShortcuts';
 import { useAppStore } from '@/store';

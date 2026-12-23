@@ -1,3 +1,5 @@
+import { touchTerminal } from '@/composables/usePlatform';
+import { useHostLibrary } from './hostLibrary';
 import { defineStore } from 'pinia';
 import { ulid } from 'ulidx';
 import type { Connection } from './connectionStore';
@@ -168,7 +170,7 @@ export const useSessionStore = defineStore('terminalSessions', {
             if (!pane) return;
             const id = ulid();
             const info = { id, tabId, status: 'connecting' as const };
-            const shell = shells.find(s => s.id === pane.shell);
+            const shell = !touchTerminal && shells.find(s => s.id === pane.shell);
             const connection = hosts.find(c => c.id && c.id === pane.host);
             if (shell) this.sessions.push({ ...info, kind: 'local', shell: { ...shell } });
             else if (connection) {
@@ -232,6 +234,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       return this.openTab({ kind: 'ssh', connection: { ...connection } }, requestedSessionId);
     },
     openLocal(shell: LocalShell) {
+      if (touchTerminal) return false;
       return this.openTab({ kind: 'local', shell: { ...shell } });
     },
     openTab(target: SshTarget | LocalTarget, id = ulid()) {
@@ -330,6 +333,15 @@ export const useSessionStore = defineStore('terminalSessions', {
     update(id: string, status: SessionStatus, details?: { username?: string; error?: string }) {
       const session = this.sessions.find(entry => entry.id === id);
       if (!session) return;
+      if (
+        touchTerminal &&
+        status === 'connected' &&
+        session.status !== status &&
+        session.kind === 'ssh' &&
+        session.connection.id
+      ) {
+        useHostLibrary().connected(session.connection.id);
+      }
       session.status = status;
       if (details?.username) session.username = details.username;
       session.error = details?.error;

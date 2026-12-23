@@ -223,6 +223,7 @@ dependencies = [
  "rsa",
  "rusqlite",
  "russh-sftp",
+ "rustix",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -230,9 +231,12 @@ dependencies = [
  "strip-ansi-escapes",
  "tauri",
  "tauri-build",
+ "tauri-plugin-clipboard-manager",
  "tauri-plugin-deep-link",
  "tauri-plugin-dialog",
+ "tauri-plugin-fs",
  "tauri-plugin-log",
+ "tauri-plugin-mobile-account",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-process",
@@ -8227,6 +8231,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-clipboard-manager"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9be5ed8d94c33afe8377e885119069f6508780659271d0a25cfc54d441f2bc81"
+dependencies = [
+ "arboard",
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "tauri-plugin-deep-link"
 version = "2.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8308,6 +8327,17 @@ dependencies = [
  "tauri-plugin",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "tauri-plugin-mobile-account"
+version = "0.1.0"
+dependencies = [
+ "jni 0.22.4",
+ "rustls-platform-verifier",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

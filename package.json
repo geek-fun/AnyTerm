@@ -45,6 +45,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "android": "bash scripts/android.sh",
     "lint:fix": "eslint --fix ./",
     "lint:check": "eslint ./",
     "prepare": "husky install",

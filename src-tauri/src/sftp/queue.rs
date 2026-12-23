@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         Arc,
@@ -13,6 +13,10 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
+#[cfg(desktop)]
+type LocalDocument = PathBuf;
+#[cfg(mobile)]
+type LocalDocument = tauri_plugin_fs::FilePath;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +45,10 @@ pub(crate) struct Job {
     direction: Direction,
     status: Status,
     local: PathBuf,
+    // Grants are process-local. Only the display name is persisted and sent to the UI.
+    #[cfg(mobile)]
+    #[serde(skip)]
+    document: Option<LocalDocument>,
     remote: String,
     bytes: u64,
     total: Option<u64>,
@@ -210,7 +218,10 @@ impl Queue {
             let result = if cancelled() {
                 Err("SFTP_PAUSED".into())
             } else {
-                match job.direction {
+                #[cfg(mobile)]
+                let result = run_mobile(&app, &job, &host, cancelled, report).await;
+                #[cfg(desktop)]
+                let result = match job.direction {
                     Direction::Upload => {
                         copy::upload(&host, &job.local, &job.remote, job.id, cancelled, report)
                             .await
@@ -219,7 +230,8 @@ impl Queue {
                         copy::download(&host, &job.remote, &job.local, job.id, cancelled, report)
                             .await
                     }
-                }
+                };
+                result
             };
             let mut queue = runtime.queue.lock().await;
             let Ok(index) = queue.index(job.id) else {
@@ -230,6 +242,10 @@ impl Queue {
             match result {
                 Ok(()) => {
                     job.status = Status::Complete;
+                    #[cfg(mobile)]
+                    {
+                        job.document = None;
+                    }
                     queue.leases.remove(&job.id);
                 }
                 Err(error) if error == "SFTP_PAUSED" => job.status = Status::Paused,
@@ -275,11 +291,50 @@ async fn persist(app: &AppHandle, jobs: &[Job]) -> Result<(), String> {
     .await
 }
 
+#[cfg(mobile)]
+async fn run_mobile(
+    app: &AppHandle,
+    job: &Job,
+    host: &Host,
+    cancelled: impl Fn() -> bool + Copy,
+    report: impl Fn(u64, u64),
+) -> Result<(), String> {
+    let document = job.document.clone().ok_or("SFTP_INVALID_PATH")?;
+    match job.direction {
+        Direction::Upload => {
+            let reader = app.clone();
+            let (file, _access) = tauri::async_runtime::spawn_blocking(move || {
+                crate::mobile_files::open(&reader, &document, false)
+            })
+            .await
+            .map_err(super::detail)?
+            .map_err(|_| "SFTP_INVALID_PATH")?;
+            copy::upload_file(
+                host,
+                tokio::fs::File::from_std(file),
+                &job.remote,
+                job.id,
+                cancelled,
+                report,
+            )
+            .await
+        }
+        Direction::Download => {
+            // Preserve the partial file for resume. Open the granted destination only after verification.
+            let target = tempfile::NamedTempFile::new()
+                .map_err(super::detail)?
+                .into_temp_path();
+            copy::download(host, &job.remote, &target, job.id, cancelled, report).await?;
+            crate::mobile_files::export_stage(app, document, target).await
+        }
+    }
+}
+
 async fn start(
     app: &AppHandle,
     host: Host,
     direction: Direction,
-    paths: Vec<(PathBuf, String)>,
+    paths: Vec<(LocalDocument, String)>,
 ) -> Result<(), String> {
     let runtime = app.state::<Runtime>();
     let mut queue = runtime.queue.lock().await;
@@ -292,7 +347,12 @@ async fn start(
             host: host.label.clone(),
             direction,
             status: Status::Queued,
+            #[cfg(desktop)]
             local,
+            #[cfg(mobile)]
+            local: PathBuf::from(crate::mobile_files::name(app, &local).await?),
+            #[cfg(mobile)]
+            document: Some(local),
             remote,
             bytes: 0,
             total: None,
@@ -333,6 +393,7 @@ pub(crate) async fn transfer_upload(
 ) -> Result<(), String> {
     checked_path(&directory)?;
     let host = browser(&runtime, &tab).await?;
+    #[cfg(desktop)]
     let paths = match dropped {
         Some(paths) => paths,
         None => {
@@ -346,6 +407,7 @@ pub(crate) async fn transfer_upload(
                 .collect::<Result<Vec<_>, _>>()?
         }
     };
+    #[cfg(desktop)]
     let paths = paths
         .into_iter()
         .map(|path| {
@@ -360,6 +422,25 @@ pub(crate) async fn transfer_upload(
             Ok((path, target))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    #[cfg(mobile)]
+    let paths = {
+        if dropped.is_some() {
+            return Err("SFTP_INVALID_PATH".into());
+        }
+        let picker = app.clone();
+        let files = tauri::async_runtime::spawn_blocking(move || {
+            file_dialog(&picker).blocking_pick_files()
+        })
+        .await
+        .map_err(super::detail)?
+        .unwrap_or_default();
+        let mut paths = Vec::with_capacity(files.len());
+        for file in files {
+            let name = crate::mobile_files::name(&app, &file).await?;
+            paths.push((file, child_path(&directory, &name)?));
+        }
+        paths
+    };
     if paths.is_empty() {
         return Ok(());
     }
@@ -399,6 +480,7 @@ pub(crate) async fn transfer_download(
     let Some(file) = file else {
         return Ok(());
     };
+    #[cfg(desktop)]
     let file = file.into_path().map_err(super::detail)?;
     start(&app, host, Direction::Download, vec![(file, path)]).await
 }
@@ -429,6 +511,44 @@ pub(crate) async fn transfer_retry(
     if !matches!(job.status, Status::Paused | Status::Failed) {
         return Ok(());
     }
+    #[cfg(mobile)]
+    let (mut queue, index) = {
+        if job.document.is_none() {
+            drop(queue);
+            let picker = app.clone();
+            let name = job.local.to_string_lossy().into_owned();
+            if !crate::terminal_files::safe_name(&name) {
+                return Err("SFTP_INVALID_PATH".into());
+            }
+            let direction = job.direction;
+            let picked = tauri::async_runtime::spawn_blocking(move || {
+                let dialog = file_dialog(&picker);
+                match direction {
+                    Direction::Upload => dialog.blocking_pick_file(),
+                    Direction::Download => dialog.set_file_name(name).blocking_save_file(),
+                }
+            })
+            .await
+            .map_err(super::detail)?;
+            let Some(picked) = picked else {
+                return Ok(());
+            };
+            if direction == Direction::Upload
+                && PathBuf::from(crate::mobile_files::name(&app, &picked).await?) != job.local
+            {
+                return Err("SFTP_INVALID_PATH".into());
+            }
+            job.document = Some(picked);
+            let queue = runtime.queue.lock().await;
+            let index = queue.index(id)?;
+            if !matches!(queue.jobs[index].status, Status::Paused | Status::Failed) {
+                return Ok(());
+            }
+            (queue, index)
+        } else {
+            (queue, index)
+        }
+    };
     let host = queue
         .resume_host(&job, &sessions, session_id.as_deref())
         .await?;
@@ -459,7 +579,10 @@ pub(crate) async fn transfer_forget(
     if job.status != Status::Complete {
         match job.direction {
             Direction::Download => {
-                let path = copy::local_stage(Path::new(&job.local), id)?;
+                #[cfg(desktop)]
+                let path = copy::local_stage(&job.local, id)?;
+                #[cfg(mobile)]
+                let path = copy::local_stage(&std::env::temp_dir().join("download"), id)?;
                 match tokio::fs::remove_file(path).await {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

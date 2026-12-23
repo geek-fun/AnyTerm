@@ -241,7 +241,7 @@ mod tests {
             INSERT INTO keychains VALUES ('pw', 'PASSWORD'), ('key', 'SSH_KEY');",
         )
         .unwrap();
-        db.execute_batch(crate::desktop::SCHEMA).unwrap();
+        db.execute_batch(crate::storage::DESKTOP_SCHEMA).unwrap();
         let profile = |key: &str| Profile {
             id: "id".into(),
             name: "work".into(),

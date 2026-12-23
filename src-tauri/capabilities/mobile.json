@@ -1,0 +1,12 @@
+{
+  "identifier": "mobile",
+  "platforms": ["iOS", "android"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "store:default",
+    "dialog:default",
+    "notification:allow-is-permission-granted",
+    { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://github.com/geek-fun/AnyTerm" }] }
+  ]
+}

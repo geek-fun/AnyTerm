@@ -59,7 +59,11 @@
                   :disabled="saveLoading"
                 />
               </div>
-              <div class="grid gap-1.5">
+              <label v-if="touchTerminal" class="flex gap-2 items-center min-h-10">
+                <input v-model="importFile" type="checkbox" :disabled="saveLoading" />
+                {{ $t('sshAuth.importFile') }}
+              </label>
+              <div v-if="!importFile" class="grid gap-1.5">
                 <Label for="secret-pri-key">{{ $t('secret.priKey') }}</Label>
                 <textarea
                   id="secret-pri-key"
@@ -73,7 +77,7 @@
                   :placeholder="keepMaterial ? $t('vault.keepPrivateKey') : $t('secret.priKey')"
                 />
               </div>
-              <div class="grid gap-1.5">
+              <div v-if="!importFile" class="grid gap-1.5">
                 <Label for="secret-pub-key">{{ $t('secret.pubKey') }}</Label>
                 <textarea
                   id="secret-pub-key"
@@ -252,6 +256,7 @@ import {
 } from '@/components/ui/select';
 import { SecretType, useSecretStore } from '@/store';
 import type { KeychainInput, OtpKind, Secret } from '@/store';
+import { touchTerminal } from '@/composables/usePlatform';
 import { saveKeychain } from '@/dataSource/secretDataSource';
 import { vaultErrorKey } from '@/common/vault';
 import { useLang } from '@/lang';
@@ -265,6 +270,7 @@ const { t } = useLang();
 
 const showModal = ref(false);
 const modalTitle = ref('');
+const importFile = ref(false);
 const saveLoading = ref(false);
 const requiredFields = {
   name: { id: 'secret-name', message: 'secret.formValidation.nameRequired' },
@@ -325,6 +331,7 @@ watch(
 );
 
 const open = (secret?: Secret, type = SecretType.PASSWORD) => {
+  importFile.value = false;
   invalidField.value = undefined;
   error.value = '';
   originalType.value = secret?.type;
@@ -377,7 +384,10 @@ const submitSaveSecret = async () => {
       ? 'username'
       : isPassword && !keepMaterial.value && !password
         ? 'password'
-        : isKey && (!keepMaterial.value || publicKey.trim()) && !privateKey.trim()
+        : isKey &&
+            !importFile.value &&
+            (!keepMaterial.value || publicKey.trim()) &&
+            !privateKey.trim()
           ? 'priKey'
           : keychain.type === SecretType.KEY_PASSPHRASE && !keepMaterial.value && !passphrase
             ? 'passphrase'
@@ -398,6 +408,7 @@ const submitSaveSecret = async () => {
   } else if (keychain.type === SecretType.KEY_PASSPHRASE && passphrase) {
     keychain.material = { kind: SecretType.KEY_PASSPHRASE, passphrase };
   }
+  if (isKey && importFile.value) keychain.importFile = true;
   if (isKey && keyPassphrase) keychain.passphrase = keyPassphrase;
   if (isKey && clearPassphrase.value) keychain.clearPassphrase = true;
   if (showOtp.value && otpSeed) {
@@ -414,6 +425,7 @@ const submitSaveSecret = async () => {
     showModal.value = false;
     formData.value = defaultFormData();
   } catch (failure) {
+    if (String(failure) === 'SSH_AUTH_CANCELLED') return;
     if (String(failure) === 'SSH_OTP_INVALID') {
       invalidField.value = 'otpSeed';
       error.value = t('sshAuth.otpInvalid');

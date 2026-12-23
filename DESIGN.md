@@ -1,4 +1,4 @@
-# AnyTerm desktop design
+# AnyTerm design
 
 AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home, Terminal, Monitoring, Agents, and Settings are direct destinations in the app shell.
 
@@ -12,6 +12,14 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 
 - Group named hosts in the inventory and make group names and tags searchable. Keep tag labels on each host row, and use host markers for identification alongside a separate session status. Keep the host header visible as the user scrolls a virtualized inventory.
 - Preview host imports before writing them. Keep credentials in Keychains and use the native file picker for imports and exports. Show whether an import added hosts and whether an export completed.
+
+## Touch layouts
+
+- Reuse the same host editor, keychains, SSH session tabs, file browser, Assistant and settings on all sizes. Keep the sidebar on tablets. Use the same five destinations along the bottom on compact screens.
+- In an active session on a phone, replace the bottom navigation with the terminal input area. Use one Home icon beside the session tabs to browse hosts without closing a connection. Keep the active close target in view as tabs scroll.
+- Use the session menu for file browsing, port forwarding and monitoring when the toolbar is crowded. Keep transfer progress, the Assistant and the command palette accessible. Show touch feedback on press and keep actions accessible without hover.
+- Keep the remote target and state visible. At very short heights, keep the connected indicator on the active tab and give the extra space to xterm. Keep disconnect and reconnect controls visible on failure.
+- Keep the draft separate from live input. A long press starts selection, a drag extends it, and a swipe scrolls the buffer. Preview multiline live pastes before sending. Never resend input on reconnect.
 
 ## Color and typography
 

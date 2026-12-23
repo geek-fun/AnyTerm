@@ -1,6 +1,8 @@
 <template>
   <div
     ref="shellElement"
+    :data-page="route.name"
+    :data-session="(route.name === 'Terminal' && !!sessions.tabs.length) || undefined"
     :data-touch="touchTerminal || undefined"
     class="app-shell"
     :class="{ 'app-shell--ready': shellReady }"
@@ -72,7 +74,7 @@
         <div id="app-right-pane" class="app-right-pane-surface" />
       </aside>
     </div>
-    <LinuxResizeHandles />
+    <LinuxResizeHandles v-if="!touchTerminal" />
     <CommandPalette ref="palette" :actions="actions" />
     <ShortcutsDialog
       v-model:open="shortcutsOpen"
@@ -83,6 +85,7 @@
 </template>
 
 <script setup lang="ts">
+import { refreshAccount } from '@/common/account';
 import { touchTerminal } from '@/composables/usePlatform';
 import { useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -148,6 +151,9 @@ if (touchTerminal && mobileViewport) {
   // WKWebView shrinks and may pan the visual viewport when the software keyboard opens.
   const fitViewport = () => {
     if (!shellElement.value || mobileViewport.scale !== 1) return;
+    document.documentElement.style.setProperty('--visual-height', mobileViewport.height + 'px');
+    document.documentElement.style.setProperty('--visual-top', mobileViewport.offsetTop + 'px');
+    shellElement.value.toggleAttribute('data-short', mobileViewport.height < 245);
     shellElement.value.style.height = `${mobileViewport.height}px`;
     shellElement.value.style.top = `${mobileViewport.offsetTop}px`;
   };
@@ -171,7 +177,7 @@ const reserveTrafficLights = computed(() =>
 const compactMacClearance = computed(() =>
   shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value, compactShell.value),
 );
-const showWindowControls = computed(() => platformReady.value && !isMac.value);
+const showWindowControls = computed(() => !touchTerminal && platformReady.value && !isMac.value);
 const trafficLightClearance = computed(() =>
   reserveTrafficLights.value && app.sidebarCollapsed ? '32px' : '0px',
 );
@@ -320,16 +326,20 @@ const actions = computed<PaletteAction[]>(() => [
   },
   { id: 'keyboard-shortcuts', label: t('terminalExperience.shortcuts'), run: showShortcuts },
   ...terminalActions.value,
-  {
-    id: 'new-local-terminal',
-    label: t('localTerminal.openDefault'),
-    run: () => openLocalShell(defaultLocalShell),
-  },
-  ...localShells.value.map(shell => ({
-    id: `local-${shell.id}`,
-    label: t('localTerminal.openShell', { name: localShellName(shell, t) }),
-    run: () => openLocalShell(shell),
-  })),
+  ...(touchTerminal
+    ? []
+    : [
+        {
+          id: 'new-local-terminal',
+          label: t('localTerminal.openDefault'),
+          run: () => openLocalShell(defaultLocalShell),
+        },
+        ...localShells.value.map(shell => ({
+          id: `local-${shell.id}`,
+          label: t('localTerminal.openShell', { name: localShellName(shell, t) }),
+          run: () => openLocalShell(shell),
+        })),
+      ]),
   ...hostStore.connections.map(host => ({
     id: `host-${host.id}`,
     label: t('terminalExperience.openHost', { name: host.name }),
@@ -412,12 +422,23 @@ onMounted(() => {
     shellReady.value = true;
   });
   window.addEventListener('keydown', onShortcut, true);
-  if (isMacShortcuts && isTauri()) {
+  if (!touchTerminal && isMacShortcuts && isTauri()) {
     document.addEventListener('focusin', syncAfterFocus);
     document.addEventListener('focusout', syncAfterFocus);
   }
 });
 const vault = useVaultStore();
+const onVisibility = () => {
+  document.documentElement.toggleAttribute('data-private', document.hidden);
+  if (!document.hidden && isTauri()) {
+    void vault.refresh();
+    void refreshAccount(true).catch(() => {});
+  }
+};
+if (touchTerminal) {
+  onMounted(() => document.addEventListener('visibilitychange', onVisibility));
+  onUnmounted(() => document.removeEventListener('visibilitychange', onVisibility));
+}
 const viewingVault = computed(() => route.name === 'Settings' && route.query.section === 'vault');
 let unlistenVault: UnlistenFn | undefined;
 let disposed = false;

@@ -1,7 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { computed, ref } from 'vue';
 
-export type HostPlatform = 'macos' | 'windows' | 'linux' | 'unknown';
+export type HostPlatform = 'ios' | 'android' | 'macos' | 'windows' | 'linux' | 'unknown';
 
 // iPadOS can request a desktop user agent. A touch screen alone also matches laptops.
 export const touchTerminal =
@@ -12,6 +12,7 @@ export const touchTerminal =
 const detectBrowserPlatform = (): HostPlatform => {
   if (typeof navigator === 'undefined') return 'unknown';
   const source = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+  if (touchTerminal) return source.includes('android') ? 'android' : 'ios';
   if (source.includes('mac')) return 'macos';
   if (source.includes('win')) return 'windows';
   if (source.includes('linux')) return 'linux';
@@ -21,6 +22,7 @@ const detectBrowserPlatform = (): HostPlatform => {
 const normalizeHostPlatform = (value: string | null | undefined): HostPlatform => {
   if (!value) return 'unknown';
   const normalized = value.toLowerCase();
+  if (normalized === 'ios' || normalized === 'android') return normalized;
   if (normalized === 'macos' || normalized === 'darwin') return 'macos';
   if (normalized === 'windows' || normalized === 'win32') return 'windows';
   if (normalized === 'linux') return 'linux';
@@ -38,7 +40,8 @@ const resolvePlatform = async (): Promise<HostPlatform> => {
   }
   try {
     const resolved = normalizeHostPlatform(await invoke<string>('host_platform'));
-    platformCache.value = resolved === 'unknown' ? detectBrowserPlatform() : resolved;
+    platformCache.value =
+      touchTerminal || resolved === 'unknown' ? detectBrowserPlatform() : resolved;
   } catch {
     platformCache.value = detectBrowserPlatform();
   }

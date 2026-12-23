@@ -87,7 +87,7 @@ import {
   shortcutActionKey,
   shortcutAria,
   shortcutConflict,
-  shortcutGroups,
+  visibleShortcutGroups as shortcutGroups,
   shortcutLabel,
   type Shortcut,
   type TerminalShortcut,

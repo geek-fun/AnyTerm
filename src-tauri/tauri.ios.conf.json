@@ -1,0 +1,37 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "AnyTerm",
+        "visible": true
+      }
+    ],
+    "security": {
+      "capabilities": [
+        "mobile"
+      ],
+      "csp": {
+        "default-src": "'none'",
+        "base-uri": "'none'",
+        "object-src": "'none'",
+        "form-action": "'none'",
+        "frame-src": "https://console.geekfun.club/mobile-verification.html",
+        "script-src": "'self'",
+        "worker-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "font-src": "'self' data:",
+        "img-src": "'self' data: blob:",
+        "connect-src": "'self' ipc: http://ipc.localhost https://ipc.localhost"
+      }
+    }
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "iOS": {
+      "frameworks": [
+        "SystemConfiguration"
+      ]
+    }
+  }
+}

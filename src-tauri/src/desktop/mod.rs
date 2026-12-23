@@ -54,16 +54,6 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE desktop_certificates (
-    endpoint TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
-);
-CREATE TABLE desktop_profiles (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
-    host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL,
-    tls INTEGER NOT NULL, ssh_host_id TEXT REFERENCES hosts(id) ON DELETE RESTRICT,
-    keychain_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
-    resolution TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}'
-);";
 const MAX_TEXT: usize = 1_048_576;
 const CLOSED: &str = "VNC_CLOSED";
 const ENCODINGS: &[i32] = &[1, 16, 5, 0];

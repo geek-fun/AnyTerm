@@ -208,6 +208,7 @@ impl RemoteWriter {
     }
 }
 
+#[cfg(desktop)]
 pub(super) async fn upload(
     host: &Host,
     local: &Path,
@@ -216,9 +217,24 @@ pub(super) async fn upload(
     cancelled: impl Fn() -> bool + Copy,
     progress: impl Fn(u64, u64),
 ) -> Result<(), String> {
-    let original = local_regular(local).await?;
+    local_regular(local).await?;
+    let source = fs::File::open(local).await.map_err(detail)?;
+    upload_file(host, source, remote, id, cancelled, progress).await
+}
+
+pub(super) async fn upload_file(
+    host: &Host,
+    mut source: fs::File,
+    remote: &str,
+    id: Uuid,
+    cancelled: impl Fn() -> bool + Copy,
+    progress: impl Fn(u64, u64),
+) -> Result<(), String> {
+    let original = source.metadata().await.map_err(detail)?;
+    if !original.is_file() {
+        return Err("SFTP_INVALID_PATH".into());
+    }
     let total = original.len();
-    let mut source = fs::File::open(local).await.map_err(detail)?;
     let stage = remote_stage(remote, id)?;
     let sftp = connect(host).await?;
     let writer = RemoteWriter::connect(host).await?;

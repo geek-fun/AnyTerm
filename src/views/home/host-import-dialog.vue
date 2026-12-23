@@ -99,16 +99,18 @@ const emit = defineEmits<{
   imported: [count: number];
 }>();
 const { t } = useLang();
+import { touchTerminal } from '@/composables/usePlatform';
+const defaultSource = touchTerminal ? 'openSshFile' : 'openSshDefault';
 const store = useConnectionStore();
 const show = ref(false);
-const source = ref<HostImportSource>('openSshDefault');
+const source = ref<HostImportSource>(defaultSource);
 const puttyRegistry = ref(false);
 const archive = shallowRef<HostArchive | null>(null);
 const pending = ref<'reading' | 'importing'>();
 const error = ref('');
 
 const sources = computed<HostImportSource[]>(() => [
-  'openSshDefault',
+  ...(touchTerminal ? [] : (['openSshDefault'] as const)),
   'openSshFile',
   ...(puttyRegistry.value ? (['puttyRegistry'] as const) : []),
   'puttyFile',
@@ -126,7 +128,7 @@ const setOpen = (open: boolean) => {
 };
 
 const open = () => {
-  source.value = 'openSshDefault';
+  source.value = defaultSource;
   resetPreview();
   show.value = true;
   void getHostImportSources()

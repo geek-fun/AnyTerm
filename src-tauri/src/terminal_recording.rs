@@ -1,7 +1,8 @@
+#[cfg(desktop)]
+use std::path::{Path, PathBuf};
 use std::{
     fs::File,
     io::{BufWriter, Write},
-    path::{Path, PathBuf},
     sync::Mutex,
 };
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager};
@@ -29,6 +30,7 @@ struct Recording {
     writer: JoinHandle<Result<(), &'static str>>,
 }
 
+#[cfg(desktop)]
 fn open_recording(path: &Path) -> Result<File, &'static str> {
     if path
         .symlink_metadata()
@@ -47,7 +49,8 @@ fn open_recording(path: &Path) -> Result<File, &'static str> {
 impl Recorder {
     async fn start(
         &self,
-        path: PathBuf,
+        #[cfg(desktop)] path: PathBuf,
+        #[cfg(mobile)] path: (AppHandle, tauri_plugin_fs::FilePath),
         report_error: impl FnOnce() + Send + 'static,
     ) -> Result<(), &'static str> {
         let _lifecycle = self.lifecycle.lock().await;
@@ -65,11 +68,21 @@ impl Recorder {
             }
         }
 
+        #[cfg(mobile)]
+        let (file, access) = tauri::async_runtime::spawn_blocking(move || {
+            crate::mobile_files::open(&path.0, &path.1, true)
+        })
+        .await
+        .map_err(|_| ERROR)?
+        .map_err(|_| ERROR)?;
+        #[cfg(desktop)]
         let file = tauri::async_runtime::spawn_blocking(move || open_recording(&path))
             .await
             .map_err(|_| ERROR)??;
         let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(PENDING_CHUNKS);
         let writer = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(mobile)]
+            let _access = access;
             let mut writer = Log::new(BufWriter::new(file));
             while let Some(data) = receiver.blocking_recv() {
                 if writer
@@ -146,10 +159,10 @@ impl Recorder {
 }
 
 async fn recorder(app: &AppHandle, id: &str) -> Option<std::sync::Arc<Recorder>> {
-    app.state::<crate::SshSessions>()
-        .recorder(id)
-        .await
-        .or_else(|| app.state::<crate::local_terminal::Sessions>().recorder(id))
+    let recorder = app.state::<crate::SshSessions>().recorder(id).await;
+    #[cfg(desktop)]
+    let recorder = recorder.or_else(|| app.state::<crate::local_terminal::Sessions>().recorder(id));
+    recorder
 }
 
 #[tauri::command]
@@ -174,8 +187,19 @@ pub(crate) async fn start_terminal_recording(
     let Some(path) = path else {
         return Ok(None);
     };
-    let path = path.into_path().map_err(|_| ERROR)?;
-    let display_path = path.to_string_lossy().into_owned();
+    #[cfg(desktop)]
+    let (path, display_path) = {
+        let path = path.into_path().map_err(|_| ERROR)?;
+        let display_path = path.to_string_lossy().into_owned();
+        (path, display_path)
+    };
+    #[cfg(mobile)]
+    let (path, display_path) = {
+        let name = crate::mobile_files::name(&app, &path)
+            .await
+            .unwrap_or_else(|_| "anyterm.log".to_owned());
+        ((app.clone(), path), name)
+    };
     recorder
         .start(path, move || {
             let _ = app.emit("terminal-recording-error", &session_id);
