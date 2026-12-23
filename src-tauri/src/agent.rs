@@ -158,21 +158,22 @@ impl Runtime {
                     .app_data_dir()
                     .map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE")?
                     .join("agent.sqlite");
-                tokio::task::spawn_blocking(move || {
-                    let db = db::open(&path)?;
-                    db::migrate(&db)?;
-                    if let Ok(conn) = db.0.lock() {
-                        if let Err(err) = db::recover_stuck_sessions(&conn) {
-                            log::warn!("Assistant startup recovery warning: {err}");
-                        }
-                    }
-                    Ok::<_, String>(db)
-                })
-                .await
-                .map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE")?
+                tokio::task::spawn_blocking(move || open_agent_database(&path))
+                    .await
+                    .map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE")?
             })
             .await
     }
+}
+
+fn open_agent_database(path: &std::path::Path) -> Result<AgentDb, String> {
+    let db = db::open(path)?;
+    db::migrate(&db)?;
+    {
+        let conn = db.0.lock().map_err(|error| error.to_string())?;
+        db::recover_stuck_sessions(&conn)?;
+    }
+    Ok(db)
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -2737,6 +2738,62 @@ mod tests {
     use axum::{http::header, routing::post, Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tauri::ipc::InvokeResponseBody;
+
+    #[tokio::test]
+    async fn upgrading_scoped_history_preserves_audit_and_never_resumes_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sqlite");
+        {
+            // The pre-release v2 schema already stored host scope and audit records.
+            let db = db::open(&path).unwrap();
+            db::migrate(&db).unwrap();
+            db.0.lock().unwrap().execute_batch(
+                "DROP INDEX idx_agent_sessions_pinned;
+                 DROP INDEX idx_agent_sessions_archived;
+                 PRAGMA user_version = 2;
+                 INSERT INTO agent_sessions(id,title,status,created_at,updated_at,scope_id,pinned_at)
+                    VALUES ('t','Saved','waiting_confirmation',1,2,'host-a',3);
+                 INSERT INTO agent_messages(id,session_id,role,content,created_at)
+                    VALUES ('m','t','assistant','Previous',1);
+                 INSERT INTO agent_tool_calls(id,message_id,session_id,tool_name,arguments,status,created_at)
+                    VALUES ('c','m','t','run_command','{}','executing',2);
+                 INSERT INTO agent_audit_log(id,timestamp_ms,actor_kind,actor_name,target_id,session_id,
+                    tool_name,command_or_summary,risk_level,decision)
+                    VALUES ('a',1,'assistant','Test','host-a','t','run_command','test','elevated','approved');"
+            ).unwrap();
+        }
+        for _ in 0..2 {
+            let db = open_agent_database(&path).unwrap();
+            assert_eq!(db::get_schema_version(&db).unwrap(), 3);
+            let store = SqliteSessionStore::new(db.clone());
+            verify_thread_scope(&store, "t", "host-a").await.unwrap();
+            assert!(verify_thread_scope(&store, "t", "host-b").await.is_err());
+            let saved = store.get_session("t").await.unwrap().unwrap();
+            assert_eq!(saved.pinned_at, Some(3));
+            assert_eq!(saved.status, "idle");
+            let audit = store.list_audit_entries(Default::default()).await.unwrap();
+            assert_eq!(audit.len(), 1);
+            assert_eq!(audit[0].id, "a");
+            let conn = db.0.lock().unwrap();
+            let status: String = conn
+                .query_row(
+                    "SELECT status FROM agent_tool_calls WHERE id='c'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "interrupted");
+            let indexes: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+                 AND name IN ('idx_agent_sessions_pinned','idx_agent_sessions_archived')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(indexes, 2);
+        }
+    }
 
     #[tokio::test]
     async fn shared_loop_confirms_operational_tools_and_audits_each_outcome_once() {

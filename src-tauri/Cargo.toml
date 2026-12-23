@@ -22,7 +22,7 @@ png = "0.18"
 argon2 = { version = "0.6", features = ["zeroize"] }
 async-trait = "0.1"
 axum = "0.8"
-data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", branch = "feat/runtime-hardening", features = ["net"] }
+data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", tag = "v0.4.0", features = ["net"] }
 des = { version = "0.9", features = ["zeroize"] }
 dirs = "6"
 flate2 = "1"
