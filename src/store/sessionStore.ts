@@ -147,7 +147,11 @@ export const useSessionStore = defineStore('terminalSessions', {
     },
     discardLayout() {
       this.previousLayout = undefined;
-      localStorage.removeItem(layoutKey);
+      try {
+        localStorage.removeItem(layoutKey);
+      } catch {
+        /* Storage can be disabled by the webview. */
+      }
     },
     restoreLayout(hosts: Connection[], shells: readonly LocalShell[]) {
       const snapshot = this.previousLayout;

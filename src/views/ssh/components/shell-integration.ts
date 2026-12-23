@@ -1,5 +1,6 @@
 import type { IMarker, Terminal, ILink } from '@xterm/xterm';
 import { ref } from 'vue';
+import type { Connection } from '@/store';
 import { insertableCommand } from './command-capture';
 
 export type CommandBlock = {
@@ -11,6 +12,20 @@ export type CommandBlock = {
   duration?: number;
   exit?: number;
 };
+
+export const sameSshTarget = (a: Connection, b: Connection) =>
+  a.id === b.id &&
+  a.host === b.host &&
+  a.port === b.port &&
+  a.username === b.username &&
+  a.secretId === b.secretId &&
+  a.authMethod === b.authMethod &&
+  a.identityFile === b.identityFile &&
+  a.agentSocket === b.agentSocket &&
+  a.agentIdentity === b.agentIdentity &&
+  !!a.useSystemProxy === !!b.useSystemProxy &&
+  JSON.stringify(a.routeHops ?? []) === JSON.stringify(b.routeHops ?? []) &&
+  JSON.stringify(a.sshOptions ?? []) === JSON.stringify(b.sshOptions ?? []);
 
 export const remotePath = (path: string) => {
   if (
@@ -64,10 +79,19 @@ export const fileMatches = (line: string, cwd: string) => {
   const matches: { path: string; index: number; text: string }[] = [];
   // Match path tokens, including common compiler locations such as src/main.rs:17:5.
   const pattern =
-    /(?:^|[\s"'(=])((?:(?:\.{1,2}\/|\/|[\w.-]+\/)[^\s"'<>()[\]{}:,;]+|[\w-]+\.[a-zA-Z]\w{0,9}))(?=:\d+|[\s"'()[\]{}:,;]|$)/gu;
+    /(?:^|[\s"'(=])((?:(?:\.{1,2}\/|\/|[\w.-]+\/)[^\s"'<>()[\]{}:,;]+|[\w-]+(?:\.[\w-]+)+))(?=:\d+|[\s"'()[\]{}:,;]|$)/gu;
   for (const m of line.matchAll(pattern)) {
     const text = m[1];
     if (text.endsWith('/') || text.startsWith('//') || text.includes('://')) continue;
+    // Bare dots also occur in hostnames and code. Require a known file suffix or source location.
+    if (
+      !text.includes('/') &&
+      !/\.(?:[cm]?[jt]sx?|vue|svelte|html|css|scss|rs|py|go|java|rb|cpp|cc|c|h|sh|bash|zsh|fish|json|toml|ya?ml|ini|conf|md|txt|sql)$/i.test(
+        text,
+      ) &&
+      !/^:\d+:\d+/.test(line.slice(m.index + m[0].length))
+    )
+      continue;
     const path = remotePath(
       text.startsWith('/') ? text : cwd ? cwd.replace(/\/$/, '') + '/' + text : '',
     );
@@ -123,7 +147,7 @@ export const integrateShell = (
       const line = buffer.getLine(y);
       if (!line || (y > input.marker.line && !line.isWrapped)) break;
       text += line.translateToString(
-        true,
+        y === end,
         y === input.marker.line ? input.column : 0,
         y === end ? buffer.cursorX : undefined,
       );
@@ -138,7 +162,7 @@ export const integrateShell = (
     running.duration = Date.now() - running.started;
     running.exit = exit;
     const b = terminal.buffer.normal;
-    if (marker) {
+    if (marker && !marker.isDisposed) {
       const end = b.baseY + b.cursorY;
       const lines = [];
       for (let y = Math.max(marker.line, end - 80); y <= end; y++) {

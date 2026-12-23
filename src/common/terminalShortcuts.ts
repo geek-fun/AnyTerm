@@ -19,6 +19,7 @@ export const isTerminalShortcut = (id: string): id is TerminalShortcut =>
   (shortcutIds as readonly string[]).includes(id);
 
 export const isMac = /Mac/.test(navigator.platform);
+export const completionShortcut = isMac ? '⌥ →' : 'Alt →';
 const primary = (key: string, shift: boolean): Shortcut => ({
   key,
   ctrl: !isMac,

@@ -25,18 +25,23 @@ const sameShells = (left: readonly LocalShell[], right: readonly LocalShell[]) =
       Boolean(shell.wsl) === Boolean(right[index].wsl),
   );
 
-export const refreshLocalShells = async () => {
-  if (!isTauri() || pending.value) return;
+let refresh: Promise<void> | undefined;
+export const refreshLocalShells = (): Promise<void> => {
+  if (refresh) return refresh;
+  if (!isTauri()) return Promise.resolve();
   pending.value = true;
   failed.value = false;
-  try {
-    const next = (await invoke<LocalShell[]>('list_local_shells')).filter(
-      shell => shell.id !== defaultLocalShell.id,
-    );
-    if (!sameShells(shells.value, next)) shells.value = next;
-  } catch {
-    failed.value = true;
-  } finally {
-    pending.value = false;
-  }
+  refresh = invoke<LocalShell[]>('list_local_shells')
+    .then(result => {
+      const next = result.filter(shell => shell.id !== defaultLocalShell.id);
+      if (!sameShells(shells.value, next)) shells.value = next;
+    })
+    .catch(() => {
+      failed.value = true;
+    })
+    .finally(() => {
+      refresh = undefined;
+      pending.value = false;
+    });
+  return refresh;
 };

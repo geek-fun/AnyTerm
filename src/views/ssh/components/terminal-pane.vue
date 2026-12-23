@@ -8,7 +8,7 @@
       @contextmenu="handleContextMenu"
       @click="focusDraft"
       @focusin="emit('focus')"
-      @pointerdown="handlePointerDown"
+      @pointerdown.capture="handlePointerDown"
       @paste.capture.stop.prevent="pasteFromMenu"
       @copy.capture.stop.prevent="copyFromMenu"
     ></div>
@@ -79,11 +79,14 @@
       size="sm"
       variant="secondary"
       class="history-completion"
-      :title="$t('continuity.complete')"
+      :aria-label="
+        $t('continuity.insertSuffix', { suffix: completion, shortcut: completionShortcut })
+      "
+      :title="$t('continuity.complete', { shortcut: completionShortcut })"
       @pointerdown.prevent
       @click="acceptCompletion"
     >
-      <code class="truncate">{{ completion }}</code><kbd>Alt →</kbd>
+      <code class="truncate">{{ completion }}</code><kbd>{{ completionShortcut }}</kbd>
     </Button>
     <div
       v-if="contextMenu"
@@ -144,7 +147,8 @@ import {
   MAX_TERMINAL_SESSIONS,
 } from '@/store';
 import { Button } from '@/components/ui/button';
-import { integrateShell, historyCompletion } from './shell-integration';
+import { completionShortcut } from '@/common/terminalShortcuts';
+import { integrateShell, historyCompletion, sameSshTarget } from './shell-integration';
 import { notifyCompletion } from '@/common/terminalJobs';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
 import {
@@ -318,6 +322,7 @@ const discover = async (create = false) => {
     discovering.value = false;
   }
 };
+let focusedAtPointerDown = false;
 const shell = integrateShell(
   terminal,
   enabled,
@@ -327,7 +332,7 @@ const shell = integrateShell(
       notifyCompletion(t('continuity.finished'), t('continuity.exit', { code: block.exit }));
   },
   path => {
-    if (canPaste()) emit('openFile', path);
+    if (focusedAtPointerDown && canPaste()) emit('openFile', path);
   },
 );
 const updateInput = () => {
@@ -371,6 +376,7 @@ const refreshHistory = async () => {
     suggest();
   }
 };
+watch(() => store.activeTab?.broadcast, suggest);
 const acceptCompletion = () => {
   suggest();
   if (!completion.value || !canPaste()) return;
@@ -568,13 +574,7 @@ const handleClose = () => {
     retry = setTimeout(() => {
       if (disposed || exited || props.session.status !== 'disconnected') return;
       const host = hosts.connections.find(h => h.id === hostId);
-      if (
-        host &&
-        props.session.kind === 'ssh' &&
-        host.host === props.session.connection.host &&
-        host.port === props.session.connection.port &&
-        host.username === props.session.connection.username
-      )
+      if (host && props.session.kind === 'ssh' && sameSshTarget(host, props.session.connection))
         store.reconnect(sessionId, host, 'retry');
     }, 2000);
   }
@@ -664,6 +664,7 @@ const closeContextMenu = () => {
 };
 
 const handlePointerDown = () => {
+  focusedAtPointerDown = props.focused;
   contextMenu.value = null;
   emit('focus');
 };

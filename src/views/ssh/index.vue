@@ -1215,8 +1215,14 @@ const openFiles = async (path?: string) => {
   };
   try {
     await invoke('sftp_attach', { tab: tab.id, sessionId: session.id });
-    workspaceTabs.value.push({ ...tab, kind: 'files', requestedFile: path ? { path } : undefined });
-    if (activeId.value === session.id && route.name === 'Terminal') await selectWorkspace(tab.id);
+    const active =
+      activeId.value === session.id && route.name === 'Terminal' && !activeWorkspaceId.value;
+    workspaceTabs.value.push({
+      ...tab,
+      kind: 'files',
+      requestedFile: active && path ? { path } : undefined,
+    });
+    if (active) await selectWorkspace(tab.id);
   } catch (error) {
     filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
   } finally {

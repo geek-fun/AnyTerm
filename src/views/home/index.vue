@@ -60,9 +60,14 @@
       <span>{{
         $t('continuity.previous', { count: sessionStore.previousLayout.panes.length })
       }}</span>
-      <Button size="sm" :disabled="loading || restoring" @click="restoreLayout">{{
-        $t('continuity.restore')
-      }}</Button>
+      <Button
+        size="sm"
+        :disabled="loading || restoring"
+        :pending="restoring"
+        :pending-label="$t('common.loading')"
+        @click="restoreLayout"
+        >{{ $t('continuity.restore') }}</Button
+      >
       <Button
         size="sm"
         variant="ghost"
@@ -554,7 +559,12 @@ import HostDialog from '@/views/ssh/components/ssh-dialog.vue';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
 import { useLang } from '@/lang';
 import { exportHosts } from '@/common/hostTransfer';
-import { localShells, refreshLocalShells, defaultLocalShell } from '@/common/localShells';
+import {
+  localShells,
+  localShellsFailed,
+  refreshLocalShells,
+  defaultLocalShell,
+} from '@/common/localShells';
 import { hostIcon } from '@/common/hostMarkers';
 import HostImportDialog from './host-import-dialog.vue';
 import KeychainControls from './keychain-controls.vue';
@@ -594,7 +604,17 @@ const restoreLayout = async () => {
   if (restoring.value || loading.value) return;
   restoring.value = true;
   try {
-    await refreshLocalShells();
+    if (
+      sessionStore.previousLayout?.panes.some(
+        pane => pane?.shell && pane.shell !== defaultLocalShell.id,
+      )
+    ) {
+      await refreshLocalShells();
+      if (localShellsFailed.value) {
+        toast.error(t('localTerminal.discoveryFailed'));
+        return;
+      }
+    }
     const skipped = sessionStore.restoreLayout(connections.value, [
       defaultLocalShell,
       ...localShells.value,

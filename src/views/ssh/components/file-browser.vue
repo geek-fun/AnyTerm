@@ -230,7 +230,12 @@ const openEntry = (entry: RemoteEntry, viaMenu = false) => {
 let followed = '';
 let openedFile: typeof props.requestedFile;
 const followTerminal = () => {
-  if (!props.active || pending.value || editPath.value || saving.value || staging.value) return;
+  // A click belongs to this visit. Never replay it after closing an editor or returning to Files.
+  if (!props.active || editPath.value) {
+    openedFile = props.requestedFile;
+    return;
+  }
+  if (pending.value || saving.value || staging.value) return;
   if (props.requestedFile && openedFile !== props.requestedFile) {
     openedFile = props.requestedFile;
     editPath.value = openedFile.path;
