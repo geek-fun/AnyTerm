@@ -1,5 +1,7 @@
 //! Rust-only credential storage. The app supplies a directory and a keychain service.
+mod envelope;
 use argon2::{Algorithm, Argon2, ParamsBuilder, Version};
+use envelope::{provider, random_key, Envelope, Kdf, INVALID_RECOVERY};
 use iota_stronghold::{
     procedures::Runner, Client, KeyProvider, Location, SnapshotPath, Stronghold,
 };
@@ -17,14 +19,22 @@ use zeroize::Zeroizing;
 
 pub(crate) const UNAVAILABLE: &str = "VAULT_UNAVAILABLE";
 pub(crate) const LOCKED: &str = "VAULT_LOCKED";
-const KEYCHAIN: &str = "VAULT_KEYCHAIN_UNAVAILABLE";
+pub(crate) const KEYCHAIN: &str = "VAULT_KEYCHAIN_UNAVAILABLE";
 const INVALID_PASSPHRASE: &str = "VAULT_INVALID_PASSPHRASE";
 pub(crate) const MISSING: &str = "VAULT_SECRET_MISSING";
 pub(crate) const INVALID_SECRET: &str = "VAULT_INVALID_SECRET";
 const CLIENT: &[u8] = b"geekfun-credentials";
 const VAULT: &[u8] = b"credentials";
 const KEY_BYTES: usize = 32;
-const META_VERSION: u32 = 1;
+
+fn unix_seconds() -> Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| UNAVAILABLE)
+}
+
+const META_VERSION: u32 = 2;
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -140,6 +150,12 @@ pub(crate) enum Mode {
 pub(crate) struct Status {
     pub(super) mode: Mode,
     pub(super) locked: bool,
+    pub(crate) needs_setup: bool,
+    pub(crate) has_passphrase: bool,
+    pub(crate) recovery_available: bool,
+    pub(crate) recovery_saved_at: Option<u64>,
+    pub(crate) auto_lock: bool,
+    pub(crate) auto_unlock_error: Option<&'static str>,
     keychain_cleanup_pending: bool,
 }
 
@@ -151,65 +167,25 @@ pub(crate) struct Status {
 )]
 enum UnlockSource {
     Standard,
-    Hardened {
-        salt: [u8; 16],
-        memory_kib: u32,
-        iterations: u32,
-        lanes: u32,
-    },
+    Hardened(Kdf),
+    Wrapped(Box<Envelope>),
 }
 
 impl UnlockSource {
-    fn hardened() -> Result<Self> {
-        let mut salt = [0; 16];
-        getrandom::fill(&mut salt).map_err(|_| UNAVAILABLE)?;
-        Ok(Self::Hardened {
-            salt,
-            memory_kib: 64 * 1024,
-            iterations: 3,
-            lanes: 1,
-        })
-    }
-
     fn mode(&self) -> Mode {
         match self {
             Self::Standard => Mode::Standard,
-            Self::Hardened { .. } => Mode::Hardened,
+            Self::Hardened(_) => Mode::Hardened,
+            Self::Wrapped(slots) => slots.mode(),
         }
     }
 
     fn derive_key(&self, passphrase: &str) -> Result<KeyProvider> {
-        let Self::Hardened {
-            salt,
-            memory_kib,
-            iterations,
-            lanes,
-        } = self
-        else {
-            return Err(UNAVAILABLE);
-        };
-        if passphrase.is_empty() || passphrase.len() > 1024 {
-            return Err(INVALID_PASSPHRASE);
+        match self {
+            Self::Hardened(kdf) => kdf.derive(passphrase),
+            Self::Wrapped(slots) => slots.unlock_password(passphrase),
+            Self::Standard => Err(INVALID_PASSPHRASE),
         }
-        // Bound work before consuming parameters from the plaintext sidecar.
-        if !(19 * 1024..=256 * 1024).contains(memory_kib)
-            || !(2..=6).contains(iterations)
-            || !(1..=4).contains(lanes)
-        {
-            return Err(UNAVAILABLE);
-        }
-        let params = ParamsBuilder::new()
-            .m_cost(*memory_kib)
-            .t_cost(*iterations)
-            .p_cost(*lanes)
-            .output_len(KEY_BYTES)
-            .build()
-            .map_err(|_| UNAVAILABLE)?;
-        let mut key = Zeroizing::new(vec![0; KEY_BYTES]);
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(passphrase.as_bytes(), salt, &mut key)
-            .map_err(|_| UNAVAILABLE)?;
-        KeyProvider::try_from(key).map_err(|_| UNAVAILABLE)
     }
 }
 
@@ -228,6 +204,8 @@ struct Metadata {
 struct Transition {
     source: UnlockSource,
     snapshot_digest: [u8; 32],
+    #[serde(default)]
+    initial: bool,
 }
 
 /// Keychain access is injectable so snapshot and recovery tests never touch the user's keychain.
@@ -334,6 +312,19 @@ impl OpenVault {
         })
     }
 
+    fn write(&self, id: Uuid, bytes: Zeroizing<Vec<u8>>) -> Result<()> {
+        self.client
+            .vault(VAULT)
+            .write_secret(location(id), bytes)
+            .map_err(|_| UNAVAILABLE)?;
+        // The store holds only record IDs for pruning after interrupted writes.
+        self.client
+            .store()
+            .insert(id.as_bytes().to_vec(), Vec::new(), None)
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(())
+    }
+
     fn stage_snapshot(&self, dir: &Path, key: &KeyProvider) -> Result<TempPath> {
         let temp = NamedTempFile::new_in(dir)
             .map_err(|_| UNAVAILABLE)?
@@ -358,6 +349,9 @@ pub(crate) struct SecretBroker {
     metadata: Metadata,
     keychain: Box<dyn Keychain>,
     open: Option<OpenVault>,
+    needs_setup: bool,
+    auto_unlock_error: Option<&'static str>,
+    manually_locked: bool,
     _lock: File,
 }
 
@@ -380,14 +374,22 @@ impl SecretBroker {
             .map_err(|_| UNAVAILABLE)?;
         #[cfg(not(target_os = "android"))]
         lock.try_lock().map_err(|_| UNAVAILABLE)?;
+        let exists = dir
+            .join("vault.snap")
+            .try_exists()
+            .map_err(|_| UNAVAILABLE)?;
         let metadata = match fs::read(dir.join("vault.meta.json")) {
             Ok(bytes) => serde_json::from_slice::<Metadata>(&bytes).map_err(|_| UNAVAILABLE)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !has_credentials => Metadata {
-                version: META_VERSION,
-                source: UnlockSource::Standard,
-                pending: None,
-                keychain_cleanup_pending: false,
-            },
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && !has_credentials && !exists =>
+            {
+                Metadata {
+                    version: 1,
+                    source: UnlockSource::Standard,
+                    pending: None,
+                    keychain_cleanup_pending: false,
+                }
+            }
             Err(_) => return Err(UNAVAILABLE),
         };
         let mut broker = Self {
@@ -395,15 +397,21 @@ impl SecretBroker {
             metadata,
             keychain,
             open: None,
+            needs_setup: !exists,
+            manually_locked: false,
+            auto_unlock_error: None,
             _lock: lock,
         };
-        if broker.metadata.version != META_VERSION
-            || (has_credentials && !broker.snapshot_exists()?)
-            || (broker.status().mode == Mode::Hardened && !broker.snapshot_exists()?)
-        {
+        if !(1..=META_VERSION).contains(&broker.metadata.version) || (has_credentials && !exists) {
             return Err(UNAVAILABLE);
         }
         broker.recover_transition()?;
+        match (&broker.metadata.source, broker.metadata.version) {
+            (UnlockSource::Wrapped(slots), META_VERSION) if exists => slots.validate()?,
+            (UnlockSource::Standard, 1) => (),
+            (UnlockSource::Hardened(_), 1) if exists => (),
+            _ => return Err(UNAVAILABLE),
+        }
         Ok(broker)
     }
 
@@ -434,13 +442,13 @@ impl SecretBroker {
             })();
         match committed {
             Ok(true) => {
-                self.metadata.source = pending.source;
-                self.metadata.keychain_cleanup_pending =
-                    self.metadata.source.mode() == Mode::Hardened;
+                self.finish_transition(pending.source, pending.initial);
             }
             Ok(false) => {
                 // Switching back to Standard stages a keychain entry before touching the snapshot.
-                if pending.source.mode() == Mode::Standard {
+                if pending.source.mode() == Mode::Standard
+                    && self.metadata.source.mode() != Mode::Standard
+                {
                     self.metadata.keychain_cleanup_pending = true;
                 }
             }
@@ -454,8 +462,16 @@ impl SecretBroker {
     }
 
     pub(crate) fn status(&self) -> Status {
+        let mode = self.metadata.source.mode();
+        let slots = self.envelope().ok();
         Status {
-            mode: self.metadata.source.mode(),
+            mode,
+            needs_setup: self.needs_setup,
+            has_passphrase: mode == Mode::Hardened || slots.is_some_and(Envelope::has_password),
+            recovery_available: slots.is_some_and(Envelope::has_recovery),
+            recovery_saved_at: slots.and_then(|slots| slots.recovery_saved_at),
+            auto_lock: mode == Mode::Hardened || slots.is_some_and(|slots| slots.auto_lock),
+            auto_unlock_error: self.auto_unlock_error,
             locked: self.open.is_none(),
             keychain_cleanup_pending: self.metadata.keychain_cleanup_pending,
         }
@@ -473,44 +489,135 @@ impl SecretBroker {
         Ok(())
     }
 
-    fn new_standard_key() -> Result<Zeroizing<Vec<u8>>> {
-        let mut key = Zeroizing::new(vec![0; KEY_BYTES]);
-        getrandom::fill(&mut key).map_err(|_| UNAVAILABLE)?;
-        Ok(key)
+    fn envelope(&self) -> Result<&Envelope> {
+        match &self.metadata.source {
+            UnlockSource::Wrapped(slots) => Ok(slots),
+            _ => Err(UNAVAILABLE),
+        }
     }
 
-    fn standard_key(&self, new: bool) -> Result<KeyProvider> {
-        let key = if new {
-            let key = Self::new_standard_key()?;
-            self.keychain.save(&key)?;
-            key
-        } else {
-            self.keychain
-                .get()?
-                .filter(|key| key.len() == KEY_BYTES)
-                .ok_or(KEYCHAIN)?
-        };
-        KeyProvider::try_from(key).map_err(|_| UNAVAILABLE)
+    fn finish_transition(&mut self, source: UnlockSource, initial: bool) {
+        self.metadata.keychain_cleanup_pending = self.metadata.source.mode() == Mode::Standard
+            && source.mode() == Mode::Hardened
+            && !initial;
+        if matches!(source, UnlockSource::Wrapped(_)) {
+            self.metadata.version = META_VERSION;
+        }
+        self.metadata.source = source;
+        self.metadata.pending = None;
+        self.needs_setup = false;
+    }
+
+    // Only initialization and v1 upgrade replace a snapshot. The on-disk journal
+    // makes an interruption on either side of the rename unambiguous.
+    fn publish_snapshot(&mut self, slots: Envelope, temp: TempPath) -> Result<()> {
+        slots.validate()?;
+        let source = UnlockSource::Wrapped(Box::new(slots));
+        self.metadata.pending = Some(Transition {
+            source: source.clone(),
+            snapshot_digest: file_digest(&temp)?,
+            initial: self.needs_setup,
+        });
+        if let Err(error) = self.save_metadata() {
+            self.metadata.pending = None;
+            return Err(error);
+        }
+        if let Err(error) = publish(temp, &self.snapshot()) {
+            self.recover_transition()?;
+            return Err(error);
+        }
+        self.finish_transition(source, self.needs_setup);
+        let _ = self.save_metadata();
+        Ok(())
+    }
+
+    pub(crate) fn setup(&mut self, mode: Mode, password: Zeroizing<String>) -> Result<()> {
+        if !self.needs_setup || self.snapshot_exists()? {
+            return Err("VAULT_ALREADY_CONFIGURED");
+        }
+        let data = provider(random_key()?)?;
+        let mut slots = Envelope::new();
+        slots.set_password(&password, &data)?;
+        drop(password);
+        if mode == Mode::Standard {
+            let raw = random_key()?;
+            slots.set_device(&raw, &data)?;
+            self.keychain.save(&raw)?;
+        }
+        let vault = OpenVault::open(&self.snapshot(), data, false)?;
+        let temp = vault.stage_snapshot(&self.dir, &vault.key)?;
+        self.publish_snapshot(slots, temp)?;
+        self.open = Some(vault);
+        Ok(())
+    }
+
+    fn upgrade(&mut self) -> Result<()> {
+        self.require_unlocked()?;
+        if self.metadata.version == META_VERSION {
+            return Ok(());
+        }
+        // Keep the legacy unlock secret as a wrapping key, never as the portable data key.
+        let vault = self.open.as_ref().ok_or(LOCKED)?;
+        let data = provider(random_key()?)?;
+        let slots = Envelope::from_legacy(&self.metadata.source, &vault.key, &data)?;
+        let temp = vault.stage_snapshot(&self.dir, &data)?;
+        self.publish_snapshot(slots, temp)?;
+        self.open.as_mut().ok_or(LOCKED)?.key = data;
+        Ok(())
+    }
+
+    fn save_slots(&mut self, slots: Envelope) -> Result<()> {
+        slots.validate()?;
+        let previous = std::mem::replace(
+            &mut self.metadata.source,
+            UnlockSource::Wrapped(Box::new(slots)),
+        );
+        let cleanup = self.metadata.keychain_cleanup_pending;
+        self.metadata.keychain_cleanup_pending |=
+            previous.mode() == Mode::Standard && self.metadata.source.mode() == Mode::Hardened;
+        if let Err(error) = self.save_metadata() {
+            self.metadata.source = previous;
+            self.metadata.keychain_cleanup_pending = cleanup;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn auto_unlock(&mut self) -> Result<()> {
-        if self.open.is_some() || self.metadata.source.mode() == Mode::Hardened {
+        if self.open.is_some()
+            || self.needs_setup
+            || self.manually_locked
+            || self.metadata.source.mode() == Mode::Hardened
+        {
             return Ok(());
         }
-        let exists = self.snapshot_exists()?;
-        if !exists {
-            self.save_metadata()?;
+        // Only an explicit retry can repeat a failed startup attempt, even if
+        // the keychain read succeeded and opening the snapshot failed.
+        if let Some(error) = self.auto_unlock_error {
+            return Err(error);
         }
-        let key = self.standard_key(!exists)?;
-        let vault = OpenVault::open(&self.snapshot(), key, exists)?;
-        if !exists {
-            publish(
-                vault.stage_snapshot(&self.dir, &vault.key)?,
-                &self.snapshot(),
-            )?;
-        }
-        self.open = Some(vault);
+        let result = self.unlock_device();
+        self.auto_unlock_error = result.err();
+        result
+    }
+
+    fn unlock_device(&mut self) -> Result<()> {
+        let raw = self
+            .keychain
+            .get()?
+            .filter(|raw| raw.len() == KEY_BYTES)
+            .ok_or(KEYCHAIN)?;
+        let key = match &self.metadata.source {
+            UnlockSource::Wrapped(slots) => slots.unlock_device(&raw)?,
+            _ => provider(raw)?,
+        };
+        self.open = Some(OpenVault::open(&self.snapshot(), key, true)?);
         Ok(())
+    }
+
+    pub(crate) fn retry_device(&mut self) -> Result<()> {
+        self.auto_unlock_error = None;
+        self.auto_unlock()
     }
 
     pub(crate) fn unlock(&mut self, passphrase: Zeroizing<String>) -> Result<()> {
@@ -518,11 +625,17 @@ impl SecretBroker {
         drop(passphrase);
         self.open =
             Some(OpenVault::open(&self.snapshot(), key, true).map_err(|_| INVALID_PASSPHRASE)?);
+        self.manually_locked = false;
+        self.auto_unlock_error = None;
         Ok(())
     }
 
     pub(crate) fn lock(&mut self) -> bool {
-        self.metadata.source.mode() == Mode::Hardened && self.open.take().is_some()
+        if !self.status().auto_lock || self.open.take().is_none() {
+            return false;
+        }
+        self.manually_locked = true;
+        true
     }
 
     pub(crate) fn expire(&mut self, now: Instant) -> bool {
@@ -537,8 +650,8 @@ impl SecretBroker {
     }
 
     fn access(&mut self) -> Result<&mut OpenVault> {
+        // Credential consumers (including Agent and MCP) cannot initiate unlock.
         self.expire(Instant::now());
-        self.auto_unlock()?;
         let vault = self.open.as_mut().ok_or(LOCKED)?;
         vault.last_used = Instant::now();
         Ok(vault)
@@ -551,58 +664,72 @@ impl SecretBroker {
     pub(crate) fn change_mode(
         &mut self,
         mode: Mode,
-        passphrase: Option<Zeroizing<String>>,
+        password: Option<Zeroizing<String>>,
     ) -> Result<()> {
-        if self.metadata.source.mode() == mode {
-            return self.retry_keychain_cleanup();
-        }
-        self.require_unlocked()?;
+        self.upgrade()?;
         self.retry_keychain_cleanup()?;
-        let (source, key, standard_key) = match mode {
-            Mode::Standard => {
-                let raw = Self::new_standard_key()?;
-                let key = KeyProvider::try_from(raw.clone()).map_err(|_| UNAVAILABLE)?;
-                (UnlockSource::Standard, key, Some(raw))
-            }
+        let mut slots = self.envelope()?.clone();
+        let data = &self.open.as_ref().ok_or(LOCKED)?.key;
+        if mode == Mode::Hardened && slots.mode() == Mode::Standard && slots.has_password() {
+            // Confirm the existing fallback before retiring the device key.
+            slots.unlock_password(&password.ok_or(INVALID_PASSPHRASE)?)?;
+        } else if let Some(password) = password {
+            slots.set_password(&password, data)?;
+        }
+        match mode {
             Mode::Hardened => {
-                let passphrase = passphrase.ok_or(INVALID_PASSPHRASE)?;
-                if passphrase.chars().count() < 12 {
+                if !slots.has_password() {
                     return Err(INVALID_PASSPHRASE);
                 }
-                let source = UnlockSource::hardened()?;
-                let key = source.derive_key(&passphrase)?;
-                (source, key, None)
+                slots.harden();
             }
-        };
-        let vault = self.open.as_ref().ok_or(LOCKED)?;
-        let temp = vault.stage_snapshot(&self.dir, &key)?;
-        self.metadata.pending = Some(Transition {
-            source: source.clone(),
-            snapshot_digest: file_digest(&temp)?,
-        });
-        if let Err(error) = self.save_metadata() {
-            self.metadata.pending = None;
-            return Err(error);
-        }
-        let commit = (|| -> Result<()> {
-            if let Some(raw) = standard_key {
+            Mode::Standard if slots.mode() != Mode::Standard => {
+                let raw = random_key()?;
+                slots.set_device(&raw, data)?;
                 self.keychain.save(&raw)?;
             }
-            publish(temp, &self.snapshot())
-        })();
-        if let Err(error) = commit {
-            self.recover_transition()?;
-            let _ = self.retry_keychain_cleanup();
-            return Err(error);
+            _ => {}
         }
-        self.metadata.pending = None;
-        self.metadata.source = source;
-        self.metadata.keychain_cleanup_pending = mode == Mode::Hardened;
-        let vault = self.open.as_mut().ok_or(LOCKED)?;
-        vault.key = key;
-        vault.last_used = Instant::now();
-        // The new snapshot is already committed. Retry cleanup from Settings or on restart.
-        let _ = self.save_metadata();
+        self.save_slots(slots)?;
+        let _ = self.retry_keychain_cleanup();
+        Ok(())
+    }
+
+    pub(crate) fn set_auto_lock(&mut self, enabled: bool) -> Result<()> {
+        self.require_unlocked()?;
+        let mut slots = self.envelope()?.clone();
+        if slots.mode() != Mode::Standard || !slots.has_password() {
+            return Err(UNAVAILABLE);
+        }
+        slots.auto_lock = enabled;
+        self.save_slots(slots)
+    }
+
+    pub(crate) fn save_recovery(&mut self, write: impl FnOnce(&[u8]) -> Result<()>) -> Result<()> {
+        self.upgrade()?;
+        let mut slots = self.envelope()?.clone();
+        let file = slots.generate_recovery(&self.open.as_ref().ok_or(LOCKED)?.key)?;
+        // A cancelled or failed save leaves the previous recovery slot in force.
+        write(file.as_bytes())?;
+        slots.recovery_saved_at = Some(unix_seconds()?);
+        self.save_slots(slots)
+    }
+
+    pub(crate) fn verify_recovery(&mut self, file: &[u8]) -> Result<()> {
+        self.require_unlocked()?;
+        self.envelope()?.portable.recover(file).map(drop)
+    }
+
+    pub(crate) fn recover(&mut self, file: &[u8], password: &str) -> Result<()> {
+        let mut slots = self.envelope()?.clone();
+        let key = slots.portable.recover(file)?;
+        let vault = OpenVault::open(&self.snapshot(), key, true).map_err(|_| INVALID_RECOVERY)?;
+        slots.set_password(password, &vault.key)?;
+        slots.harden();
+        self.save_slots(slots)?;
+        self.open = Some(vault);
+        self.auto_unlock_error = None;
+        self.manually_locked = false;
         let _ = self.retry_keychain_cleanup();
         Ok(())
     }
@@ -610,22 +737,9 @@ impl SecretBroker {
     pub(crate) fn insert(&mut self, input: SecretInput) -> Result<SecretRef> {
         let (kind, bytes) = input.encode()?;
         let id = Uuid::new_v4();
-        let duration = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| UNAVAILABLE)?;
-        let created_at = i64::try_from(duration.as_secs()).map_err(|_| UNAVAILABLE)?;
+        let created_at = i64::try_from(unix_seconds()?).map_err(|_| UNAVAILABLE)?;
         let vault = self.access()?;
-        vault
-            .client
-            .vault(VAULT)
-            .write_secret(location(id), bytes)
-            .map_err(|_| UNAVAILABLE)?;
-        // The client store contains only record IDs, enabling recovery of interrupted writes.
-        vault
-            .client
-            .store()
-            .insert(id.as_bytes().to_vec(), Vec::new(), None)
-            .map_err(|_| UNAVAILABLE)?;
+        vault.write(id, bytes)?;
         self.save_snapshot()?;
         Ok(SecretRef {
             id,

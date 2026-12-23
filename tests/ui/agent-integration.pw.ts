@@ -177,8 +177,8 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   const alert = dialog.getByRole('alert');
   await expect(alert).toContainText('Unlock the credential vault in Settings and try again.');
   await alert.getByRole('link', { name: 'Unlock vault' }).click();
-  await page.getByLabel('Vault passphrase').fill('test fixture passphrase');
-  await page.getByLabel('Vault passphrase').press('Enter');
+  await page.locator('form').getByLabel('Master password').fill('test fixture passphrase');
+  await page.locator('form').getByLabel('Master password').press('Enter');
   await expect(page.getByRole('button', { name: 'Lock vault' })).toBeVisible();
 
   await page.getByRole('link', { name: 'Assistant', exact: true }).click();
@@ -212,8 +212,8 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
 
   await panelAlert.getByRole('link', { name: 'Unlock vault' }).click();
-  await page.getByLabel('Vault passphrase').fill('test fixture passphrase');
-  await page.getByLabel('Vault passphrase').press('Enter');
+  await page.locator('form').getByLabel('Master password').fill('test fixture passphrase');
+  await page.locator('form').getByLabel('Master password').press('Enter');
   await page.getByRole('link', { name: 'Terminal', exact: true }).click();
   await expect(panel.getByRole('alert')).toBeHidden();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');

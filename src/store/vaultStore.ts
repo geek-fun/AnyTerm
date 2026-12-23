@@ -13,6 +13,22 @@ export const useVaultStore = defineStore('credentialVault', () => {
     error.value = undefined;
   };
 
+  const busy = ref(false);
+  const run = async (operation: () => Promise<VaultStatus | null>) => {
+    if (busy.value) return false;
+    busy.value = true;
+    const before = revision;
+    try {
+      const result = await operation();
+      if (!result) return false;
+      // A screen lock or other native state change wins over a late response.
+      if (revision === before) apply(result);
+      return true;
+    } finally {
+      busy.value = false;
+    }
+  };
+
   const refresh = async () => {
     if (loading.value) return;
     loading.value = true;
@@ -27,5 +43,5 @@ export const useVaultStore = defineStore('credentialVault', () => {
     }
   };
 
-  return { status, loading, error, apply, refresh };
+  return { status, loading, error, apply, refresh, run, busy };
 });

@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 pub(crate) mod assistant_data;
 pub(crate) mod terminal_data;
+pub(crate) mod vault_files;
 
 pub(crate) const DESKTOP_SCHEMA: &str = "CREATE TABLE desktop_certificates (
     endpoint TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
@@ -1233,8 +1234,6 @@ pub(crate) fn record_connection(app: AppHandle, host_id: String) {
 pub(crate) fn start(app: AppHandle) {
     crate::screen_lock::watch(&app);
     tauri::async_runtime::spawn(async move {
-        // Standard mode attempts to open at startup. Metadata remains available if the keychain is locked.
-        let _ = vault_status(app.clone()).await;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             interval.tick().await;
@@ -1275,8 +1274,43 @@ pub(crate) async fn vault_status(app: AppHandle) -> std::result::Result<Status, 
     let legacy = OsLegacyKeychain::for_app(&app);
     vault_action(app, move |storage| {
         let before = storage.broker.status();
-        storage.broker.auto_unlock()?;
-        if before != storage.broker.status() {
+        // Return the locked status and its error so the user can retry or use a password.
+        match storage.broker.auto_unlock() {
+            Ok(()) | Err(secrets::KEYCHAIN | secrets::UNAVAILABLE) => (),
+            Err(error) => return Err(error),
+        }
+        if !storage.broker.status().locked && before != storage.broker.status() {
+            let _ = storage.prune();
+            let _ = storage.migrate_legacy_assistant_provider(&legacy);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn vault_setup(
+    app: AppHandle,
+    mode: Mode,
+    passphrase: Zeroizing<String>,
+) -> std::result::Result<Status, String> {
+    vault_action(app, move |storage| storage.broker.setup(mode, passphrase)).await
+}
+
+#[tauri::command]
+pub(crate) async fn vault_set_auto_lock(
+    app: AppHandle,
+    enabled: bool,
+) -> std::result::Result<Status, String> {
+    vault_action(app, move |storage| storage.broker.set_auto_lock(enabled)).await
+}
+
+#[tauri::command]
+pub(crate) async fn vault_retry_device(app: AppHandle) -> std::result::Result<Status, String> {
+    let legacy = OsLegacyKeychain::for_app(&app);
+    vault_action(app, move |storage| {
+        storage.broker.retry_device()?;
+        if !storage.broker.status().locked {
             let _ = storage.prune();
             let _ = storage.migrate_legacy_assistant_provider(&legacy);
         }
@@ -1425,7 +1459,7 @@ mod tests {
     use super::*;
     use crate::{
         agent_provider::{LegacyKeychain, Provider, ProviderKind},
-        secrets::tests::MemoryKeychain,
+        secrets::tests::{MemoryKeychain, PASSPHRASE},
         storage::assistant_data::SaveAssistantProviderInput,
     };
 
@@ -1841,6 +1875,8 @@ mod tests {
             broker: keychain.open_broker(dir.path(), true),
             legacy_provider_absent: false,
         };
+        assert_eq!(reopened.otp_code(&otp).unwrap_err(), secrets::LOCKED);
+        reopened.broker.auto_unlock().unwrap();
         assert_eq!(reopened.otp_code(&otp).unwrap().as_str(), "287082");
         let updated = reopened
             .save_keychain(save(serde_json::json!({
@@ -2140,7 +2176,6 @@ mod tests {
 
     #[test]
     fn assistant_provider_respects_hardened_lock_and_allows_ollama() {
-        const PASSPHRASE: &str = "fixture hardened passphrase";
         const API_KEY: &str = "sk-fixture-hardened-secret";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DB_FILENAME);
@@ -2244,7 +2279,6 @@ mod tests {
 
     #[test]
     fn migrates_legacy_assistant_provider_keychain_and_retries_cleanup() {
-        const PASSPHRASE: &str = "fixture migration passphrase";
         const LEGACY_KEY: &str = "sk-fixture-legacy-keychain-secret";
 
         // 1. Standard mode migration with initial legacy delete failure and retry.
