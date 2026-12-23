@@ -50,7 +50,11 @@ impl SmokePty {
     }
 
     fn expect(&mut self, text: &str) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        self.expect_with_timeout(text, Duration::from_secs(20));
+    }
+
+    fn expect_with_timeout(&mut self, text: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while !self.buffer.contains(text) {
             let bytes = self
                 .output
@@ -118,8 +122,18 @@ async fn conpty_runs_cmd_and_powershell() {
     cmd.send(b"exit\r");
     cmd.wait_for_exit();
 
-    let mut powershell = SmokePty::open(shells::command("powershell").await.unwrap());
-    powershell.expect(">");
+    // A runner profile can customize the prompt or block on startup. Use a
+    // deterministic interactive prompt and allow for cold Windows PowerShell startup.
+    let mut command = shells::command("powershell").await.unwrap();
+    command.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        "function global:prompt { 'PTY_PS_READY> ' }",
+    ]);
+    let mut powershell = SmokePty::open(command);
+    powershell.expect_with_timeout("PTY_PS_READY>", Duration::from_secs(60));
     powershell.master.resize(size(93, 28)).unwrap();
     powershell.send(b"Write-Output ('PTY_' + 'POWERSHELL_OK')\r");
     powershell.expect("PTY_POWERSHELL_OK");
