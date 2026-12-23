@@ -16,11 +16,13 @@ export type Job = {
     | 'revoked'
     | 'timeout'
     | 'unknown'
+    | 'disconnected'
     | 'cancelled';
   target: string;
   command: string;
   source: 'assistant' | 'mcp';
   output: string;
+  error?: string | null;
   bytes: number;
   exit_status: number | null;
   duration_ms: number;

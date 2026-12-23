@@ -846,6 +846,7 @@ export const installDesktopFixture = ({
           case 'cancel_terminal_job':
             backgroundJob = false;
             return;
+          case 'request_terminal_notifications':
           case 'notify_terminal_completion':
             return;
           case 'redact_terminal_block':

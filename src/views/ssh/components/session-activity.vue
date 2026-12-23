@@ -13,12 +13,14 @@ import {
 import { useAppStore, defaultShellSettings, type SshSession, type ShellSettings } from '@/store';
 import { jobs, refreshJobs, runningJob, jobsFailed } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
+import { formatBytes } from '@/common/sftp';
+import { completionShortcut } from '@/common/terminalShortcuts';
 import type TerminalPane from './terminal-pane.vue';
 import type { CommandBlock } from './shell-integration';
 
 const props = defineProps<{ session: SshSession; pane: InstanceType<typeof TerminalPane> }>();
 const emit = defineEmits<{ askAi: [text: string]; plain: [] }>();
-const { t } = useLang();
+const { t, locale } = useLang();
 const app = useAppStore();
 const open = ref(false);
 const section = ref<'blocks' | 'tmux' | 'jobs' | 'settings'>('blocks');
@@ -32,6 +34,33 @@ const error = ref('');
 const preparing = ref<number>();
 const cancelling = ref<string>();
 const runningCount = computed(() => jobs.value.filter(runningJob).length);
+const activityLabel = computed(() => {
+  const labels = [t('continuity.title')];
+  if (runningCount.value) labels.push(t('continuity.runningJobs', { count: runningCount.value }));
+  if (props.pane.tmux.length)
+    labels.push(t('continuity.tmuxCount', { count: props.pane.tmux.length }));
+  return labels.join(' · ');
+});
+const requesting = ref(false);
+const toggleNotifications = async (event: Event) => {
+  const input = event.currentTarget as HTMLInputElement;
+  if (requesting.value) return;
+  error.value = '';
+  if (!input.checked) {
+    app.desktopNotifications = false;
+    return;
+  }
+  requesting.value = true;
+  try {
+    await invoke('request_terminal_notifications');
+    app.desktopNotifications = true;
+  } catch {
+    input.checked = false;
+    error.value = t('continuity.notifyError');
+  } finally {
+    requesting.value = false;
+  }
+};
 const duration = (ms: number) =>
   ms < 1000
     ? ms + ' ms'
@@ -94,13 +123,13 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
         type="button"
         size="icon-sm"
         variant="ghost"
-        :aria-label="$t('continuity.title')"
-        :title="$t('continuity.title')"
+        :aria-label="activityLabel"
+        :title="activityLabel"
         class="relative"
       >
         <Activity :size="16" aria-hidden="true" />
-        <span v-if="runningCount || pane.tmux.length" class="activity-count">{{
-          runningCount || pane.tmux.length
+        <span v-if="runningCount" class="activity-count tabular-nums" aria-hidden="true">{{
+          runningCount
         }}</span>
       </Button>
     </DialogTrigger>
@@ -136,7 +165,7 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
         </Button>
       </div>
       <div class="activity-body">
-        <p v-if="error" role="alert">{{ error }}</p>
+        <p v-if="error" class="text-destructive-text" role="alert">{{ error }}</p>
         <template v-if="section === 'blocks'">
           <div v-if="!pane.blocks.length" class="space-y-3">
             <p class="subtle">
@@ -148,14 +177,16 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
           </div>
           <article v-for="block in pane.blocks" :key="block.id">
             <div class="line">
-              <strong :class="{ 'text-destructive': block.exit }">{{
+              <strong :class="{ 'text-destructive-text': block.exit }">{{
                 block.duration === undefined
                   ? $t('continuity.status.running')
                   : block.exit === undefined
                     ? $t('continuity.status.unknown')
                     : $t('continuity.exit', { code: block.exit })
               }}</strong>
-              <span>{{ duration(block.duration ?? Math.max(0, now - block.started)) }}</span>
+              <span class="tabular-nums">{{
+                duration(block.duration ?? Math.max(0, now - block.started))
+              }}</span>
               <span class="subtle truncate">{{ block.cwd }}</span>
             </div>
             <code>{{ block.command || $t('continuity.hidden') }}</code>
@@ -202,7 +233,9 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
             >
           </div>
           <p v-if="pane.discovering" role="status">{{ $t('continuity.searching') }}</p>
-          <p v-else-if="pane.discoveryError" role="alert">{{ pane.discoveryError }}</p>
+          <p v-else-if="pane.discoveryError" class="text-destructive-text" role="alert">
+            {{ pane.discoveryError }}
+          </p>
           <p v-else-if="!pane.tmux.length" class="subtle">{{ $t('continuity.none') }}</p>
           <article v-for="target in pane.tmux" :key="target.id" class="line">
             <code class="flex-1">{{ target.name }}</code><span>{{
@@ -219,18 +252,23 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
         </template>
         <template v-if="section === 'jobs'">
           <p class="subtle">{{ $t('continuity.jobsHint') }}</p>
-          <p v-if="jobsFailed" role="alert">{{ $t('continuity.jobsError') }}</p>
+          <p v-if="jobsFailed" class="text-destructive-text" role="alert">
+            {{ $t('continuity.jobsError') }}
+          </p>
           <p v-else-if="!jobs.length">{{ $t('continuity.noJobs') }}</p>
           <article v-for="job in jobs" :key="job.job_id">
             <div class="line">
               <strong>{{ $t('continuity.status.' + job.status) }}</strong>
               <span>{{ job.source === 'mcp' ? 'MCP' : 'AI' }} · {{ job.target }}</span>
-              <span>{{ duration(job.duration_ms) }} · {{ job.bytes }} B</span>
+              <span class="tabular-nums"
+                >{{ duration(job.duration_ms) }} · {{ formatBytes(job.bytes, locale) }}</span
+              >
               <span v-if="job.exit_status != null">{{
                 $t('continuity.exit', { code: job.exit_status })
               }}</span>
             </div>
             <code>{{ job.command }}</code>
+            <p v-if="job.error" class="text-destructive-text" role="alert">{{ job.error }}</p>
             <pre v-if="job.output" tabindex="0">{{ job.output }}</pre>
             <Button
               v-if="runningJob(job)"
@@ -265,7 +303,7 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
               <option value="off">{{ $t('continuity.off') }}</option>
             </select>
           </label>
-          <p class="subtle">{{ $t('continuity.shellHint') }}</p>
+          <p class="subtle">{{ $t('continuity.shellHint', { shortcut: completionShortcut }) }}</p>
           <label
             ><input
               type="checkbox"
@@ -288,9 +326,13 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
             }}</label
           >
           <label
-            ><input v-model="app.desktopNotifications" type="checkbox" />{{
-              $t('continuity.notify')
-            }}</label
+            ><input
+              :checked="app.desktopNotifications || requesting"
+              :disabled="requesting"
+              :aria-busy="requesting"
+              type="checkbox"
+              @change="toggleNotifications"
+            />{{ $t('continuity.notify') }}</label
           >
         </template>
       </div>
@@ -321,8 +363,13 @@ article {
   border-block-start: 1px solid hsl(var(--border));
   padding-block-start: 12px;
 }
-.line,
-label {
+.activity-body label:not(.line) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.line {
   display: flex;
   align-items: center;
   gap: 8px;

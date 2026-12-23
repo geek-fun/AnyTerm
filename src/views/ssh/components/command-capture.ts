@@ -10,6 +10,9 @@ const pasteText = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]+$/u;
 export const bracketedPaste = (data: string) =>
   data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6, -6) : undefined;
 
+const matchesRightPrompt = (line: Line, suffix: string) =>
+  !!line.rightPrompt && /^ {2,}/.test(suffix) && suffix.trim() === line.rightPrompt;
+
 const unwrapPaste = (data: string) => bracketedPaste(data) ?? data;
 
 export const insertableCommand = (command: string) =>
@@ -68,12 +71,11 @@ export const captureCommands = (terminal: Terminal, record: (_command: string) =
     // Store only text the PTY visibly echoed, so hidden password and OTP input is omitted.
     const expected = line.text.trimEnd();
     const suffix = echo.slice(expected.length);
-    const matchesRightPrompt =
-      !!line.rightPrompt &&
-      echo.startsWith(expected) &&
-      /^ {2,}/.test(suffix) &&
-      suffix.trim() === line.rightPrompt;
-    if (echo.trimEnd() !== expected && !matchesRightPrompt) return;
+    if (
+      echo.trimEnd() !== expected &&
+      !(echo.startsWith(expected) && matchesRightPrompt(line, suffix))
+    )
+      return;
     clearSubmitted();
     record(line.text);
   };
@@ -143,7 +145,8 @@ export const captureCommands = (terminal: Terminal, record: (_command: string) =
       )
         return '';
       const line = buffer.getLine(current.marker.line);
-      if (line?.translateToString(true, buffer.cursorX)) return '';
+      const suffix = line?.translateToString(true, buffer.cursorX);
+      if (suffix && !matchesRightPrompt(current, suffix)) return '';
       return line?.translateToString(false, current.column, buffer.cursorX) === current.text
         ? current.text
         : '';

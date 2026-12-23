@@ -59,11 +59,14 @@
       variant="secondary"
       size="sm"
       class="draft-suggestion"
-      :title="$t('continuity.complete')"
+      :aria-label="
+        $t('continuity.insertSuffix', { suffix: completion, shortcut: completionShortcut })
+      "
+      :title="$t('continuity.complete', { shortcut: completionShortcut })"
       @pointerdown.prevent
       @click="complete"
     >
-      <code class="truncate">{{ completion }}</code><kbd>Alt →</kbd>
+      <code class="truncate">{{ completion }}</code><kbd>{{ completionShortcut }}</kbd>
     </Button>
     <Dialog :open="review !== undefined" @update:open="open => !open && (review = undefined)">
       <DialogContent @close-auto-focus.prevent="focus">
@@ -87,6 +90,7 @@
 
 <script setup lang="ts">
 import { Button } from '@/components/ui/button';
+import { completionShortcut } from '@/common/terminalShortcuts';
 import {
   Dialog,
   DialogContent,
