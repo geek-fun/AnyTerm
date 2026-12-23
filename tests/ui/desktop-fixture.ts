@@ -46,6 +46,8 @@ export const installDesktopFixture = ({
   hardenedVault = false,
   ultimate = true,
   mobileProfile = false,
+  importedAuth = undefined as 'keyFile' | 'agent' | undefined,
+  mobileGoogle = false,
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | 'hostKey' | undefined,
   jumpHost = false,
   routeAllowed = true,
@@ -56,6 +58,8 @@ export const installDesktopFixture = ({
   backgroundJob = false,
   platform = undefined as 'macos' | 'windows' | 'linux' | undefined,
 }) => {
+  let profileEmail = 'demo@example.test';
+  let requestedEmail = '';
   const hosts = new Map<string, unknown>([
     [
       'host-1',
@@ -66,6 +70,14 @@ export const installDesktopFixture = ({
         port: 22,
         username: '',
         secretId: 'key-1',
+        ...(importedAuth
+          ? {
+              authMethod: importedAuth,
+              identityFile: importedAuth === 'keyFile' ? '/example/id_test' : undefined,
+              username: 'demo',
+              secretId: null,
+            }
+          : {}),
       },
     ],
   ]);
@@ -1197,9 +1209,35 @@ export const installDesktopFixture = ({
             return commandRules;
           case 'mobile_account': {
             const request = (
-              args as { request?: { action: string; handle?: string; change?: { kind: string } } }
+              args as {
+                request?: {
+                  action: string;
+                  handle?: string;
+                  change?: { kind: string; email?: string; challenge?: string; code?: string };
+                };
+              }
             ).request;
-            if (request?.action === 'providers') return { apple: false, google: false };
+            if (request?.action === 'providers') return { apple: false, google: mobileGoogle };
+            if (request?.action === 'appearance') return;
+            if (
+              mobileProfile &&
+              request?.action === 'security' &&
+              request.handle === 'mobile-handle'
+            ) {
+              const change = request.change;
+              if (change?.kind === 'email' && change.email) {
+                requestedEmail = change.email;
+                return { challenge: 'opaque-id' };
+              }
+              if (
+                change?.kind === 'verify-email' &&
+                change.challenge === 'opaque-id' &&
+                change.code === '123456'
+              ) {
+                profileEmail = requestedEmail;
+                return { signOut: false };
+              }
+            }
             if (request?.action === 'cancel') return;
             if (
               mobileProfile &&
@@ -1209,7 +1247,7 @@ export const installDesktopFixture = ({
             ) {
               return {
                 accountId: 'fixture-account',
-                email: 'demo@example.test',
+                email: profileEmail,
                 verified: true,
                 methods: ['password'],
                 currentDeviceId: 'tablet-id',
@@ -1250,6 +1288,7 @@ export const installDesktopFixture = ({
             signingIn = true;
             return;
           case 'sign_out_anyterm':
+            mobileProfile = false;
             hasUltimate = false;
             signingIn = false;
             return;

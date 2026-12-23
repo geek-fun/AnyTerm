@@ -70,13 +70,27 @@
             <div class="grid gap-1.5">
               <Label for="conn-method">{{ $t('sshAuth.method') }}</Label>
               <Select :model-value="method" :disabled="busy" @update:model-value="changeMethod">
-                <SelectTrigger id="conn-method"><SelectValue /></SelectTrigger>
+                <SelectTrigger
+                  id="conn-method"
+                  :aria-describedby="unsupported ? 'conn-desktop-auth' : undefined"
+                >
+                  <span v-if="unsupported">{{ $t('sshAuth.' + method) }}</span>
+                  <SelectValue v-else />
+                </SelectTrigger>
                 <SelectContent>
                   <SelectItem v-for="entry in availableMethods" :key="entry" :value="entry">
                     {{ $t(`sshAuth.${entry}`) }}
                   </SelectItem>
                 </SelectContent>
               </Select>
+              <p
+                v-if="unsupported"
+                id="conn-desktop-auth"
+                role="status"
+                class="text-sm text-muted-foreground"
+              >
+                {{ $t('sshAuth.desktopOnly') }}
+              </p>
             </div>
             <div
               v-if="method !== 'password' || !selectedKeychain?.username.trim()"
@@ -92,7 +106,7 @@
                 spellcheck="false"
               />
             </div>
-            <div v-if="method === 'keyFile'" class="grid gap-1.5">
+            <div v-if="!touchTerminal && method === 'keyFile'" class="grid gap-1.5">
               <Label for="conn-key-file">{{ $t('sshAuth.identityFile') }}</Label>
               <div class="flex gap-2">
                 <Input
@@ -107,7 +121,7 @@
                 </Button>
               </div>
             </div>
-            <template v-if="method === 'agent'">
+            <template v-if="!touchTerminal && method === 'agent'">
               <div class="grid gap-1.5">
                 <Label for="conn-agent-socket">{{ $t('sshAuth.agentSocket') }}</Label>
                 <Input
@@ -161,7 +175,7 @@
                 </p>
               </div>
             </template>
-            <div v-else class="grid gap-1.5">
+            <div v-else-if="!unsupported" class="grid gap-1.5">
               <Label for="conn-keychain">
                 {{
                   $t(
@@ -603,7 +617,7 @@ type Alias = {
   keepaliveSeconds?: number;
   sshOptions?: string[];
 };
-const availableMethods = touchTerminal
+const availableMethods: readonly SshAuthMethod[] = touchTerminal
   ? sshAuthMethods.filter(method => method !== 'agent' && method !== 'keyFile')
   : sshAuthMethods;
 const aliases = ref<Alias[]>([]);
@@ -685,6 +699,7 @@ const busy = computed(
   () => saving.value || testing.value || pickingFile.value || listingAgent.value,
 );
 const method = computed(() => form.value.authMethod ?? 'password');
+const unsupported = computed(() => !availableMethods.includes(method.value));
 const needsKeychain = computed(() => method.value === 'savedKey');
 const keychainTypes = {
   password: SecretType.PASSWORD,
@@ -725,6 +740,7 @@ const valid = computed(() => {
   const value = form.value;
   const port = Number(value.port);
   return !!(
+    !unsupported.value &&
     value.name.trim() &&
     value.host.trim() &&
     (value.username.trim() || selectedKeychain.value?.username.trim() || !!value.id) &&

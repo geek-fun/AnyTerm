@@ -126,8 +126,13 @@ pub(crate) async fn terminal_pick_sources(
         #[cfg(mobile)]
         let (name, file, access) = {
             let name = crate::mobile_files::name(&reader, &path).await?;
-            let (file, access) =
-                crate::mobile_files::open(&reader, &path, false).map_err(|_| INVALID_NAME)?;
+            let app = reader.clone();
+            let (file, access) = tauri::async_runtime::spawn_blocking(move || {
+                crate::mobile_files::open(&app, &path, false)
+            })
+            .await
+            .map_err(detail)?
+            .map_err(|_| INVALID_NAME)?;
             (name, File::from_std(file), access)
         };
         #[cfg(desktop)]

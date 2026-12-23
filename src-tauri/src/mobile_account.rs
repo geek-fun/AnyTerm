@@ -2,6 +2,9 @@
 //! receives only a per-login handle, which is never accepted by the server.
 #[path = "mobile_account/security.rs"]
 mod security;
+#[path = "mobile_account/state.rs"]
+mod state;
+use state::{checked_tokens, current, expired, LoginFlow, Plan, Session, Vault};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,7 +14,6 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_mobile_account::native;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -29,35 +31,7 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 pub(crate) fn init(handle: &AppHandle) {
     let _ = APP_HANDLE.set(handle.clone());
 }
-static LOCK: Mutex<()> = Mutex::const_new(());
-
-#[derive(Serialize, Deserialize)]
-struct Vault {
-    installation: String,
-    session: Option<Session>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Session {
-    handle: String,
-    email: String,
-    #[serde(flatten)]
-    tokens: Tokens,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Tokens {
-    #[serde(rename = "accountId")]
-    account: String,
-    access_token: String,
-    refresh_token: String,
-}
-
-impl Session {
-    fn public(&self) -> Value {
-        json!({"handle": self.handle, "accountId": self.tokens.account, "email": self.email})
-    }
-}
+static LOCK: Mutex<LoginFlow> = Mutex::const_new(LoginFlow::new());
 
 pub(crate) fn app() -> Result<&'static tauri::AppHandle, String> {
     APP_HANDLE.get().ok_or_else(|| "account_storage".into())
@@ -97,21 +71,6 @@ async fn device(vault: &Vault, full: bool) -> Result<Value, String> {
     Ok(proof)
 }
 
-fn expired() -> String {
-    "SESSION_REJECTED".into()
-}
-
-fn checked_tokens(data: Value) -> Result<Tokens, String> {
-    let tokens: Tokens = serde_json::from_value(data).map_err(|_| "invalid_response")?;
-    if tokens.account.is_empty()
-        || !tokens.access_token.starts_with("ma1.")
-        || !tokens.refresh_token.starts_with("mr1.")
-    {
-        return Err("invalid_response".into());
-    }
-    Ok(tokens)
-}
-
 async fn post(path: &str, body: Value, access: Option<&str>) -> Result<Value, String> {
     let request = HTTP.post(format!("{}{path}", BASE)).json(&body);
     let request = if let Some(token) = access {
@@ -121,6 +80,9 @@ async fn post(path: &str, body: Value, access: Option<&str>) -> Result<Value, St
     };
     let response = request.send().await.map_err(|_| "network")?;
     let status = response.status();
+    if status.is_server_error() {
+        return Err("network".into());
+    }
     if status.as_u16() == 429 {
         return Err("429".into());
     }
@@ -140,14 +102,6 @@ async fn post(path: &str, body: Value, access: Option<&str>) -> Result<Value, St
     Err(code.to_string())
 }
 
-fn current<'a>(vault: &'a Vault, handle: &str) -> Result<&'a Session, String> {
-    vault
-        .session
-        .as_ref()
-        .filter(|s| s.handle == handle)
-        .ok_or_else(expired)
-}
-
 async fn renew(vault: &mut Vault, handle: &str) -> Result<(), String> {
     let mut body = device(vault, false).await?;
     let s = current(vault, handle)?;
@@ -160,15 +114,21 @@ async fn renew(vault: &mut Vault, handle: &str) -> Result<(), String> {
     save(vault).await
 }
 
+async fn clear_session(vault: &mut Vault, handle: &str) -> Result<(), String> {
+    if vault.clear_session(handle) {
+        security::clear(handle).await;
+        invalidate(app()?);
+        save(vault).await?;
+    }
+    Ok(())
+}
+
 async fn revoke(mut vault: Vault, handle: &str) -> Result<(), String> {
     let Ok(s) = current(&vault, handle) else {
         return Ok(());
     };
     let lease = s.tokens.refresh_token.clone();
-    security::clear(handle).await;
-    invalidate(app()?);
-    vault.session = None;
-    save(&vault).await?;
+    clear_session(&mut vault, handle).await?;
     // Local sign-out must survive a network outage.
     if let Ok(mut proof) = device(&vault, false).await {
         proof["refresh_token"] = json!(lease);
@@ -284,7 +244,7 @@ async fn google(client: &str) -> Result<String, String> {
     }
 }
 
-async fn apple(vault: &Vault, intent: &str) -> Result<Value, String> {
+async fn apple_prompt(intent: &str) -> Result<Value, String> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use sha2::{Digest, Sha256};
     let verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -309,9 +269,6 @@ async fn apple(vault: &Vault, intent: &str) -> Result<Value, String> {
         return Err("invalid_response".into());
     }
     let mut body = json!({"state":state,"code":text(&result,"code")?,"verifier":verifier});
-    if intent == "login" {
-        body["mobile"] = device(vault, true).await?;
-    }
     if let Some(name) = result["name"]
         .as_str()
         .map(str::trim)
@@ -319,15 +276,10 @@ async fn apple(vault: &Vault, intent: &str) -> Result<Value, String> {
     {
         body["name"] = json!(name.chars().take(100).collect::<String>());
     }
-    post("/api/v1/apple/finish", body, None).await
+    Ok(body)
 }
 
-async fn proof(
-    vault: &Vault,
-    method: Provider,
-    password: &str,
-    intent: &str,
-) -> Result<Value, String> {
+async fn proof(method: Provider, password: &str, intent: &str) -> Result<Value, String> {
     if matches!(method, Provider::Password) {
         if password.is_empty() {
             return Err("4001".into());
@@ -336,58 +288,33 @@ async fn proof(
     }
     let config = providers().await?;
     match method {
-        Provider::Apple if config["apple"] == true => apple(vault, intent).await,
+        Provider::Apple if config["apple"] == true => {
+            post("/api/v1/apple/finish", apple_prompt(intent).await?, None).await
+        }
         Provider::Google => Ok(json!({"google":google(text(&config,"client")?).await?,
               "client":{"app":APP,"platform":std::env::consts::OS}})),
         _ => Err("invalid_provider".into()),
     }
 }
 
-struct Pending {
-    id: String,
-    secret: String,
-    issued: std::time::Instant,
-    kind: &'static str,
+async fn finish(
+    flow: &mut LoginFlow,
+    vault: &mut Vault,
     email: String,
-}
-static PENDING: Mutex<Option<Pending>> = Mutex::const_new(None);
-
-async fn park(kind: &'static str, secret: String, email: String) -> String {
-    let id = Uuid::new_v4().to_string();
-    *PENDING.lock().await = Some(Pending {
-        id: id.clone(),
-        secret,
-        issued: std::time::Instant::now(),
-        kind,
-        email,
-    });
-    id
-}
-async fn take(id: &str) -> Result<Pending, String> {
-    let mut pending = PENDING.lock().await;
-    if !pending.as_ref().is_some_and(|item| {
-        item.id == id
-            && item.issued.elapsed().as_secs() < if item.kind == "replace" { 300 } else { 180 }
-    }) {
-        return Err("5043".into());
-    }
-    pending.take().ok_or_else(|| "5043".into())
-}
-
-async fn finish(vault: &mut Vault, email: String, result: Value) -> Result<Value, String> {
+    result: Value,
+) -> Result<Value, String> {
     if let Some(challenge) = result["confirmation"].as_str() {
-        let id = park("replace", challenge.into(), email).await;
+        let id = flow.park("replace", challenge.into(), email);
         return Ok(
             json!({"confirmation":id,"model":result["current"]["model"],"deviceClass":result["current"]["deviceClass"]}),
         );
     }
     if result["needs_consent"] == true {
-        let id = park(
+        let id = flow.park(
             "apple",
             text(&result, "registration")?.to_owned(),
             String::new(),
-        )
-        .await;
+        );
         return Ok(json!({"registration":id}));
     }
     let tokens = checked_tokens(result)?;
@@ -417,6 +344,10 @@ async fn finish(vault: &mut Vault, email: String, result: Value) -> Result<Value
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
     Restore,
+    #[cfg(target_os = "android")]
+    Appearance {
+        dark: bool,
+    },
     Code {
         email: String,
         register: bool,
@@ -465,6 +396,10 @@ pub enum Request {
 #[tauri::command]
 pub async fn mobile_account(request: Request) -> Result<Value, String> {
     let request = match request {
+        #[cfg(target_os = "android")]
+        Request::Appearance { dark } => {
+            return native(app()?, "appearance", json!({"dark":dark})).await
+        }
         Request::Providers => {
             let config = providers().await?;
             return Ok(json!({"apple":config["apple"],"google":config["google"]}));
@@ -472,17 +407,6 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
         Request::Legal { document } => {
             return native(app()?, "legal", json!({"document":document})).await
         }
-        Request::Cancel => {
-            *PENDING.lock().await = None;
-            return Ok(Value::Null);
-        }
-        request => request,
-    };
-    let _guard = LOCK.lock().await;
-    let mut vault = read().await?;
-    let (email, result) = match request {
-        Request::Providers | Request::Legal { .. } | Request::Cancel => unreachable!(),
-        Request::Restore => return Ok(vault.session.as_ref().map_or(Value::Null, Session::public)),
         Request::Code { email, register } => {
             return post(
                 "/api/accounts/mailer",
@@ -496,6 +420,86 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
         Request::Reset { email } => {
             return post("/api/auth/forgot-password", json!({"email":email}), None).await
         }
+        Request::Security { handle, change } => {
+            let mut flow = LOCK.lock().await;
+            let mut vault = read().await?;
+            current(&vault, &handle)?;
+            let body = if change.needs_prompt() {
+                // Do not keep credentials or the vault lock across a native sheet.
+                drop(vault);
+                drop(flow);
+                let proof = security::prepare(&handle, change).await?;
+                flow = LOCK.lock().await;
+                vault = read().await?;
+                current(&vault, &handle)?;
+                proof
+            } else {
+                security::prepare(&handle, change).await?
+            };
+            let result = security::run(&mut vault, &handle, body).await;
+            if matches!(&result, Err(e) if *e == expired())
+                || matches!(&result, Ok(value) if value["signOut"] == true)
+            {
+                flow.reset();
+                clear_session(&mut vault, &handle).await?;
+            }
+            return result;
+        }
+        Request::Provider { provider } => {
+            let prompt = LOCK.lock().await.start();
+            let config = providers().await?;
+            let credential = match provider {
+                Provider::Apple if config["apple"] == true => apple_prompt("login").await?,
+                Provider::Google => json!({"id_token":google(text(&config,"client")?).await?}),
+                _ => return Err("invalid_provider".into()),
+            };
+            let mut flow = LOCK.lock().await;
+            flow.resume(prompt)?;
+            let mut vault = read().await?;
+            let mut body = credential;
+            body["mobile"] = device(&vault, true).await?;
+            let result = match provider {
+                Provider::Apple => post("/api/v1/apple/finish", body, None).await?,
+                Provider::Google => {
+                    body["mode"] = json!("google");
+                    let token = text(&body, "id_token")?.to_owned();
+                    match post("/api/auth/login", body, None).await {
+                        Err(code) if code == "4015" => {
+                            let id = flow.park("google", token, String::new());
+                            return Ok(json!({"registration":id}));
+                        }
+                        result => result?,
+                    }
+                }
+                Provider::Password => unreachable!(),
+            };
+            return finish(&mut flow, &mut vault, String::new(), result).await;
+        }
+        Request::Cancel => {
+            LOCK.lock().await.reset();
+            return Ok(Value::Null);
+        }
+        request => request,
+    };
+    let mut flow = LOCK.lock().await;
+    let mut vault = read().await?;
+    if matches!(
+        request,
+        Request::Login { .. } | Request::LoginCode { .. } | Request::Register { .. }
+    ) {
+        flow.reset();
+    }
+    let (email, result) = match request {
+        #[cfg(target_os = "android")]
+        Request::Appearance { .. } => unreachable!(),
+        Request::Providers
+        | Request::Legal { .. }
+        | Request::Cancel
+        | Request::Provider { .. }
+        | Request::Code { .. }
+        | Request::Reset { .. }
+        | Request::Security { .. } => unreachable!(),
+        Request::Restore => return Ok(vault.session.as_ref().map_or(Value::Null, Session::public)),
         Request::Login {
             email,
             password,
@@ -525,23 +529,6 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
             let body = json!({"email":email,"password":password,"mode":"password","code":code,"consent":true,"mobile":device(&vault,true).await?,"turnstile_token":verification});
             (email, post("/api/auth/register", body, None).await?)
         }
-        Request::Provider { provider } => {
-            let config = providers().await?;
-            let data = match provider {
-                Provider::Apple if config["apple"] == true => apple(&vault, "login").await?,
-                Provider::Google => {
-                    let token = google(text(&config, "client")?).await?;
-                    let response=post("/api/auth/login",json!({"mode":"google","id_token":token,"mobile":device(&vault,true).await?}),None).await;
-                    if matches!(&response,Err(code) if code=="4015") {
-                        let id = park("google", token, String::new()).await;
-                        return Ok(json!({"registration":id}));
-                    }
-                    response?
-                }
-                _ => return Err("invalid_provider".into()),
-            };
-            (String::new(), data)
-        }
         Request::Consent {
             registration,
             consent,
@@ -549,17 +536,23 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
             if !consent {
                 return Err("consent".into());
             }
-            let pending = take(&registration).await?;
+            let pending = flow.pending(&registration)?;
             let mobile = device(&vault, true).await?;
-            let data=match pending.kind{
-                "apple"=>post("/api/v1/apple/register",json!({"registration":pending.secret,"mobile":mobile,"consent":true}),None).await?,
-                "google"=>post("/api/auth/register",json!({"mode":"google","id_token":pending.secret,"mobile":mobile,"consent":true}),None).await?,
-                _=>return Err("5043".into())
+            let (path, body) = match pending.kind {
+                "apple" => (
+                    "/api/v1/apple/register",
+                    json!({"registration":pending.secret,"mobile":mobile,"consent":true}),
+                ),
+                "google" => (
+                    "/api/auth/register",
+                    json!({"mode":"google","id_token":pending.secret,"mobile":mobile,"consent":true}),
+                ),
+                _ => return Err("5043".into()),
             };
-            (String::new(), data)
+            (String::new(), flow.complete(post(path, body, None).await)?)
         }
         Request::Confirm { confirmation } => {
-            let pending = take(&confirmation).await?;
+            let pending = flow.pending(&confirmation)?;
             if pending.kind != "replace" {
                 return Err("5043".into());
             }
@@ -567,45 +560,17 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
             body["confirmation"] = json!(pending.secret);
             (
                 pending.email,
-                post("/api/v1/mobile/confirm", body, None).await?,
+                flow.complete(post("/api/v1/mobile/confirm", body, None).await)?,
             )
         }
-        Request::Security { handle, change } => {
-            let result = security::run(&mut vault, &handle, change).await;
-            if vault.session.is_none() || matches!(&result, Err(e) if *e == expired()) {
-                invalidate(app()?);
-            }
-            return result;
-        }
     };
-    finish(&mut vault, email, result).await
+    finish(&mut flow, &mut vault, email, result).await
 }
 
 // Native authorization follows the same short recheck window as desktop. A WebView
 // account handle identifies the session but cannot grant access to an Agent tool.
 #[derive(Default)]
 pub(crate) struct Runtime(std::sync::Mutex<Option<Plan>>);
-
-struct Plan {
-    handle: String,
-    checked: Instant,
-    expiry: Option<String>,
-}
-
-impl Plan {
-    fn fresh(&self) -> bool {
-        self.checked.elapsed() < Duration::from_secs(60)
-    }
-
-    fn active(&self) -> bool {
-        self.fresh()
-            && self
-                .expiry
-                .as_deref()
-                .and_then(|raw| OffsetDateTime::parse(raw, &Rfc3339).ok())
-                .is_some_and(|date| date > OffsetDateTime::now_utc())
-    }
-}
 
 pub(crate) fn invalidate(app: &AppHandle) {
     *app.state::<Runtime>().0.lock().unwrap() = None;
@@ -630,7 +595,7 @@ async fn plan(vault: &mut Vault, handle: &str) -> Result<Plan, String> {
 
 #[tauri::command]
 pub(crate) async fn get_anyterm_account(app: AppHandle, force: bool) -> Result<Value, String> {
-    let _guard = LOCK.lock().await;
+    let mut flow = LOCK.lock().await;
     let mut vault = read().await?;
     let signed_out = || json!({"signedIn":false, "signingIn":false, "ultimate":false, "expiresAt":null,"error":null});
     let Some(session) = &vault.session else {
@@ -650,10 +615,8 @@ pub(crate) async fn get_anyterm_account(app: AppHandle, force: bool) -> Result<V
         match plan(&mut vault, &handle).await {
             Ok(updated) => *state.0.lock().unwrap() = Some(updated),
             Err(e) if e == expired() => {
-                invalidate(&app);
-                security::clear(&handle).await;
-                vault.session = None;
-                save(&vault).await?;
+                flow.reset();
+                clear_session(&mut vault, &handle).await?;
                 return Ok(signed_out());
             }
             Err(_) => {
@@ -697,6 +660,10 @@ pub(crate) fn check_current(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub(crate) async fn sign_out_anyterm(handle: String) -> Result<(), String> {
-    let _guard = LOCK.lock().await;
-    revoke(read().await?, &handle).await
+    let mut flow = LOCK.lock().await;
+    let vault = read().await?;
+    if current(&vault, &handle).is_ok() {
+        flow.reset();
+    }
+    revoke(vault, &handle).await
 }

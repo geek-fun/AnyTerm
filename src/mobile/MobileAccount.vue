@@ -22,6 +22,23 @@ const message = ref('');
 const error = ref('');
 const cooldown = ref(0);
 const providers = ref<MobileProviders>({ apple: false, google: false });
+const providerError = ref(false);
+const providerBusy = ref(false);
+let providerRequest = 0;
+const loadProviders = async () => {
+  const id = ++providerRequest;
+  providerBusy.value = true;
+  try {
+    const result = await accountRequest<MobileProviders>('providers');
+    if (id !== providerRequest) return;
+    providers.value = result;
+    providerError.value = false;
+  } catch {
+    if (id === providerRequest) providerError.value = true;
+  } finally {
+    if (id === providerRequest) providerBusy.value = false;
+  }
+};
 const pending = ref<{ confirmation: string; model: string; deviceClass: 'phone' | 'tablet' }>();
 const registration = ref('');
 const guest = computed(() => page.value === 'login' || page.value === 'register');
@@ -52,11 +69,8 @@ watch(
     if (next && (!old || (next === 'login' && old === 'manage'))) {
       providers.value = { apple: false, google: false };
       email.value = accountStatus.value?.email ?? '';
-      void accountRequest<MobileProviders>('providers')
-        .then(result => {
-          if (result) providers.value = result;
-        })
-        .catch(() => {});
+      providerError.value = false;
+      void loadProviders();
     }
   },
   { flush: 'sync' },
@@ -70,7 +84,8 @@ const navigate = (next: AccountPage | null) => {
 };
 
 const showError = (e: unknown) => {
-  const reason = String(e);
+  const reason = e instanceof Error ? e.message : String(e);
+  if (reason === 'cancelled') return '';
   if (reason.includes('SESSION_REJECTED')) return label('expired');
   if (reason === '429' || reason === '4291' || reason === '4292') {
     return label(reason === '429' ? 'slow' : 'verifyError');
@@ -80,6 +95,8 @@ const showError = (e: unknown) => {
   if (reason === '4012' || reason === '4013') return label('conflict');
   if (reason === '4014') return label('needPassword');
   if (reason === 'network') return label('network');
+  if (reason === 'unavailable' || reason === 'invalid_provider')
+    return t('accountSecurity.unavailable');
   if (reason === 'account_storage') return label('storage');
   return label('failed');
 };
@@ -92,7 +109,7 @@ const run = async (task: () => Promise<void>) => {
   try {
     await task();
   } catch (e) {
-    if (String(e) !== 'cancelled') error.value = showError(e);
+    error.value = showError(e);
   } finally {
     busy.value = false;
   }
@@ -223,6 +240,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
         v-if="page === 'manage'"
         v-model:busy="busy"
         :providers="providers"
+        @refresh-providers="loadProviders"
         @dismiss="page = null"
         @signed-out="signedOut"
       />
@@ -233,7 +251,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
             :key="mode"
             type="button"
             :disabled="locked"
-            class="font-medium rounded-md"
+            class="ui-pressable font-medium rounded-md"
             :class="page === mode ? 'bg-background shadow-sm' : 'text-muted-foreground'"
             :aria-pressed="page === mode"
             @click="navigate(mode)"
@@ -273,7 +291,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
           <Button
             type="button"
             variant="outline"
-            :disabled="locked || !!cooldown || !/^\S+@\S+\.\S+$/.test(email)"
+            :disabled="locked || !!cooldown || !/^\S+@\S+\.\S+$/.test(email.trim())"
             @click="sendCode"
           >
             {{ cooldown ? `${cooldown} s` : label('send') }}
@@ -334,7 +352,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
         <div v-if="page === 'login'" class="flex flex-wrap gap-x-3 justify-between">
           <button
             type="button"
-            class="text-primary-text underline"
+            class="ui-pressable text-primary-text underline"
             :disabled="locked"
             @click="toggleMethod"
           >
@@ -342,7 +360,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
           </button>
           <button
             type="button"
-            class="text-primary-text underline"
+            class="ui-pressable text-primary-text underline"
             :disabled="locked"
             @click="navigate('reset')"
           >
@@ -350,9 +368,20 @@ onBeforeUnmount(() => window.clearInterval(interval));
           </button>
         </div>
         <template v-if="guest && !locked">
+          <Button
+            v-if="providerError"
+            type="button"
+            variant="outline"
+            :disabled="providerBusy"
+            :pending="providerBusy"
+            :pending-label="$t('common.loading')"
+            @click="loadProviders"
+          >
+            {{ label('retryProviders') }}
+          </Button>
           <button
             v-if="providers.apple"
-            class="text-white font-medium rounded-lg bg-black dark:text-black dark:bg-white"
+            class="ui-pressable text-white font-medium rounded-lg bg-black dark:text-black dark:bg-white"
             type="button"
             @click="signIn('apple')"
           >
@@ -360,7 +389,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
           </button>
           <button
             v-if="providers.google"
-            class="font-medium border border-border rounded-lg"
+            class="ui-pressable font-medium border border-border rounded-lg"
             type="button"
             @click="signIn('google')"
           >
@@ -381,10 +410,20 @@ onBeforeUnmount(() => window.clearInterval(interval));
         {{ error }}
       </p>
       <div class="text-xs text-muted-foreground flex flex-wrap gap-x-4 justify-center">
-        <button type="button" class="underline" :disabled="locked" @click="legal('terms')">
+        <button
+          type="button"
+          class="ui-pressable underline"
+          :disabled="locked"
+          @click="legal('terms')"
+        >
           {{ label('terms') }}
         </button>
-        <button type="button" class="underline" :disabled="locked" @click="legal('privacy')">
+        <button
+          type="button"
+          class="ui-pressable underline"
+          :disabled="locked"
+          @click="legal('privacy')"
+        >
           {{ label('privacy') }}
         </button>
       </div>
@@ -407,6 +446,6 @@ onBeforeUnmount(() => window.clearInterval(interval));
   font-weight: 500;
 }
 .account-sheet input[type='checkbox'] {
-  accent-color: var(--primary);
+  accent-color: hsl(var(--primary));
 }
 </style>

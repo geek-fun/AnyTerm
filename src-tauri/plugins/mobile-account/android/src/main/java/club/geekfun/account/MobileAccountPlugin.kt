@@ -36,6 +36,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @InvokeArg
+class AppearanceArgs { var dark: Boolean = false }
+
+@InvokeArg
 class SessionArgs { lateinit var value: String }
 
 @InvokeArg
@@ -72,6 +75,7 @@ class MobileAccountPlugin(private val host: Activity) : Plugin(host) {
     private val file by lazy { AtomicFile(File(host.noBackupFilesDir, alias)) }
     private val vaultFile by lazy { AtomicFile(File(host.noBackupFilesDir, vaultAlias)) }
 
+    @Synchronized
     private fun key(alias: String): SecretKey {
         val vault = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (vault.getKey(alias, null) as? SecretKey)?.let { return it }
@@ -81,6 +85,21 @@ class MobileAccountPlugin(private val host: Activity) : Plugin(host) {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         return generator.generateKey()
+    }
+
+    @Command
+    fun appearance(invoke: Invoke) {
+        val dark = invoke.parseArgs(AppearanceArgs::class.java).dark
+        host.runOnUiThread {
+            val window = host.window
+            // Keep the exposed inset margins in sync with the workspace chrome.
+            val color = if (dark) 0xff1c1e22.toInt() else 0xfff5f7f8.toInt()
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+            invoke.resolve(JSObject())
+        }
     }
 
     @Command

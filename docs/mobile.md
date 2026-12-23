@@ -13,20 +13,23 @@ npm run tauri -- ios init --ci
 npm run tauri -- ios build --debug --no-sign --ci --target aarch64
 ```
 
-For Android, set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME` to the JDK, SDK and installed NDK. Use the wrapper so native dependencies use the NDK archive tools even when the build host provides tools of the same name.
+If you generated an iOS project before the microphone permission moved to macOS, remove the stale `NSMicrophoneUsageDescription` entry from the generated iOS plist and check the archived app. Keep `NSLocalNetworkUsageDescription` for local SSH connections.
+
+For Android, set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME` to the JDK, SDK and installed NDK. Install Android SDK Platform 36 for the account plugin (`compileSdk = 36`) and the SDK platform selected by the generated app. Use the wrapper so native dependencies use the NDK archive tools even when the build host provides tools of the same name.
 
 ```sh
 npm run android -- init --ci
 npm run android -- build --debug --apk --target aarch64 --ci
 ```
 
-Use a distinct application identifier and a test host for temporary device checks. Keep signing keys and provisioning profiles outside version control. Only enable Apple sign-in after configuring the matching app entitlement and the `GEEKFUNAppleSignIn` flag. Google sign-in on iOS also requires a registered reverse client ID URL scheme. Android requires a registered package and signing certificate. Provider availability depends on the service configuration. Keep client secrets on the server.
+Use a distinct application identifier and a test host for temporary device checks. Keep signing keys and provisioning profiles outside version control. Only enable Apple sign-in after configuring the matching app entitlement and the `GEEKFUNAppleSignIn` flag. On iOS, AnyTerm enables Google sign-in only when Apple sign-in is enabled and the reverse Google client ID is registered as a URL scheme. Android requires a registered package and signing certificate. Provider availability depends on the service configuration. Keep client secrets on the server.
 
 ## Verify the workspace
 
 Run `npm run test:ci`, `npm run test:ui` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The mobile browser tests use a mocked native bridge. Verify these paths separately on devices.
 
 - Compare the first host key against an independent fingerprint. Cancel once. Accept the correct key, reconnect and verify a changed key blocks authentication. Check each jump host separately.
+- Import a host configured for an SSH agent or a desktop key file. Check that the editor asks for a supported method before testing or saving, including for jump hosts.
 - Exercise password and encrypted key authentication, an incorrect passphrase, vault lock, backgrounding and network loss. Confirm that switching sessions preserves drafts and a reconnect never sends a draft automatically.
 - Check the on-screen keyboard, a hardware keyboard, IME composition, long-press selection, multiline paste cancellation, landscape rotation, split view and terminal resizing. Verify each remote PTY receives the new dimensions.
 - Choose files through the system picker. Verify transfers, retry and export with local and cloud providers. Document grants stay native. After a restart a paused transfer may prompt for a document again. Terminal protocols that normally save into a directory prompt for each incoming file.

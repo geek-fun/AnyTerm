@@ -10,6 +10,8 @@ import { Toaster } from 'vue-sonner';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { usePlatform } from '@/composables/usePlatform';
+import { accountRequest } from '@/mobile/account';
 import { refreshAccount } from '@/common/account';
 import { refreshMcp } from '@/common/mcp';
 import { useAppStore } from '../store';
@@ -66,6 +68,12 @@ const isDark = computed(() =>
 );
 watchEffect(() => {
   document.documentElement.classList.toggle('dark', isDark.value);
+});
+
+const { platform } = usePlatform();
+watchEffect(() => {
+  if (isTauri() && platform.value === 'android')
+    void accountRequest('appearance', { dark: isDark.value }).catch(() => {});
 });
 
 const toasterTheme = computed(() => (isDark.value ? 'dark' : 'light'));

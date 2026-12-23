@@ -62,7 +62,8 @@ export const bindTouchSelection = (
   container.addEventListener(
     'touchmove',
     event => {
-      if (!start || event.touches.length !== 1) return;
+      if (event.touches.length !== 1) return reset();
+      if (!start) return;
       const { clientX: x, clientY: y } = event.touches[0];
       if (selecting) {
         consume(event);
@@ -95,6 +96,14 @@ export const bindTouchSelection = (
     options,
   );
   container.addEventListener('touchcancel', reset, options);
+  // The second finger can land outside this pane.
+  window.addEventListener(
+    'touchstart',
+    event => {
+      if (event.touches.length > 1) reset();
+    },
+    options,
+  );
   window.addEventListener('blur', reset, options);
   return () => {
     reset();

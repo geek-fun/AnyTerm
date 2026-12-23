@@ -39,7 +39,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "macOS": { "entitlements": "Entitlements.plist" },
+    "macOS": { "entitlements": "Entitlements.plist", "infoPlist": "Info.macos.plist" },
     "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",

@@ -7,17 +7,24 @@ const emit = defineEmits<{ verified: [token: string]; failed: [] }>();
 const { t } = useI18n();
 const frame = ref<HTMLIFrameElement>();
 const origin = 'https://console.geekfun.club';
-const channel = new MessageChannel();
+let channel: MessageChannel | undefined;
 let complete = false;
 const finish = (token?: string) => {
   if (complete) return;
   complete = true;
+  window.clearTimeout(timeout);
+  channel?.port1.close();
   if (token) emit('verified', token);
   else emit('failed');
 };
 const timeout = window.setTimeout(finish, 60000);
 const start = () => {
-  channel.port1.onmessage = ({ data }) => {
+  if (complete) return;
+  channel?.port1.close();
+  const active = new MessageChannel();
+  channel = active;
+  active.port1.onmessage = ({ data }) => {
+    if (channel !== active) return;
     if (data?.status === 'verified' && typeof data.token === 'string' && data.token.length <= 2048)
       finish(data.token);
     else finish();
@@ -28,7 +35,7 @@ const start = () => {
         action: props.register ? 'register' : 'login',
       },
       origin,
-      [channel.port2],
+      [active.port2],
     );
   } catch {
     finish();
@@ -37,7 +44,7 @@ const start = () => {
 onBeforeUnmount(() => {
   complete = true;
   window.clearTimeout(timeout);
-  channel.port1.close();
+  channel?.port1.close();
 });
 </script>
 

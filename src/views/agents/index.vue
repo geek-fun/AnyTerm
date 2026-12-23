@@ -472,7 +472,8 @@ const exportAudit = async (format: 'json' | 'csv') => {
       actorKind: actorFilter.value === 'all' ? null : actorFilter.value,
       riskLevel: riskFilter.value || null,
     });
-    await navigator.clipboard.writeText(payload);
+    if (isTauri()) await invoke('write_terminal_clipboard', { text: payload });
+    else await navigator.clipboard.writeText(payload);
     exportNotice.value = format === 'csv' ? 'agents.exportedAuditCsv' : 'agents.exportedAuditJson';
   } catch {
     error.value = 'assistant.copyFailed';

@@ -55,6 +55,23 @@ pub(crate) struct Job {
     error: Option<String>,
 }
 
+#[cfg(any(mobile, test))]
+impl Job {
+    fn retry_after_pick(&self, original: &Self) -> Option<Self> {
+        #[cfg(mobile)]
+        if self.document.is_some() {
+            return None;
+        }
+        (matches!(self.status, Status::Paused | Status::Failed)
+            && self.id == original.id
+            && self.direction == original.direction
+            && self.local == original.local
+            && self.remote == original.remote
+            && self.host_id == original.host_id)
+            .then(|| self.clone())
+    }
+}
+
 struct Progress {
     cancelled: AtomicBool,
     bytes: AtomicU64,
@@ -538,12 +555,13 @@ pub(crate) async fn transfer_retry(
             {
                 return Err("SFTP_INVALID_PATH".into());
             }
-            job.document = Some(picked);
             let queue = runtime.queue.lock().await;
             let index = queue.index(id)?;
-            if !matches!(queue.jobs[index].status, Status::Paused | Status::Failed) {
+            let Some(latest) = queue.jobs[index].retry_after_pick(&job) else {
                 return Ok(());
-            }
+            };
+            job = latest;
+            job.document = Some(picked);
             (queue, index)
         } else {
             (queue, index)
@@ -613,4 +631,41 @@ pub(crate) async fn transfer_forget(
     queue.jobs.remove(index);
     queue.leases.remove(&id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_pick_keeps_current_progress_and_rechecks_the_destination() {
+        let original = Job {
+            id: Uuid::new_v4(),
+            host_id: "id".into(),
+            host: "host".into(),
+            direction: Direction::Upload,
+            status: Status::Paused,
+            local: "report.txt".into(),
+            remote: "/report.txt".into(),
+            #[cfg(mobile)]
+            document: None,
+            bytes: 0,
+            total: None,
+            error: None,
+        };
+        let mut latest = Job {
+            bytes: 80,
+            total: Some(100),
+            status: Status::Failed,
+            ..original.clone()
+        };
+        let retry = latest.retry_after_pick(&original).unwrap();
+        assert_eq!(retry.bytes, 80);
+        assert_eq!(retry.total, Some(100));
+        latest.status = Status::Running;
+        assert!(latest.retry_after_pick(&original).is_none());
+        latest.status = Status::Paused;
+        latest.remote = "/other.txt".into();
+        assert!(latest.retry_after_pick(&original).is_none());
+    }
 }
