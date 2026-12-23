@@ -407,7 +407,11 @@ pub(crate) async fn detach(
         }) {
             return;
         }
-        live.remove(tab)
+        let session = live.remove(tab);
+        if session.is_some() {
+            app.state::<crate::jobs::Jobs>().disconnect_session(tab);
+        }
+        session
     };
     let Some(session) = session else { return };
     let Some(host) = hosts.get_mut(&session.connection_id) else {

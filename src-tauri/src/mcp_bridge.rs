@@ -443,7 +443,7 @@ async fn invoke(
             .and_then(Value::as_str)
             .map(|c| terminal_context::risk_level_str(terminal_context::classify_command_risk(c)))
             .unwrap_or("destructive"),
-        OPEN | SFTP_WRITE => "elevated",
+        OPEN | SFTP_WRITE | crate::jobs::JOB => "elevated",
         _ => "safe",
     };
     let summary = input
@@ -506,6 +506,30 @@ async fn invoke(
     Json(response)
 }
 
+fn job_request(
+    headers: &HeaderMap,
+    name: &str,
+    args: &Value,
+) -> Result<Option<crate::jobs::Owner>, &'static str> {
+    if name == crate::jobs::JOB {
+        crate::jobs::validate_action(args)?;
+    } else if name != RUN || !crate::jobs::background(args, false)? {
+        return Ok(None);
+    }
+    let identity = |key: &str| {
+        headers
+            .get(key)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.trim().is_empty() && v.len() <= 100 && !v.chars().any(char::is_control))
+            .map(str::to_owned)
+            .ok_or("Background jobs require client and session headers.")
+    };
+    Ok(Some(crate::jobs::Owner::Mcp(
+        identity("x-data-studio-client")?,
+        identity("x-data-studio-session")?,
+    )))
+}
+
 async fn dispatch(
     app: &AppHandle,
     state: &Runtime,
@@ -550,6 +574,10 @@ async fn dispatch(
     let Some(connection_id) = input.connection_id.as_deref() else {
         return Response::error(400, "connection_id is required.");
     };
+    let owner = match job_request(headers, name, &input.args) {
+        Ok(owner) => owner,
+        Err(e) => return Response::error(400, e),
+    };
     let session_id = input.args.get("session_id").and_then(Value::as_str);
     let is_granted = || {
         let inner = state.inner.lock().unwrap();
@@ -577,11 +605,20 @@ async fn dispatch(
     let still_same_host =
         || hosts::review_identity(app, connection_id).ok().as_ref() == Some(&target);
 
-    let owner = crate::jobs::Owner::Mcp(
-        client.into(),
-        header_value(headers, "x-data-studio-session", 100),
-    );
     if name == crate::jobs::JOB {
+        let Some(owner) = owner else {
+            return Response::error(400, "Missing job owner.");
+        };
+        if !ai_permissions::effective_policy_for_target(app, connection_id).is_ok_and(
+            |(_, _, p)| {
+                !matches!(
+                    p.capability_override(crate::jobs::JOB),
+                    Some("deny" | "ask")
+                )
+            },
+        ) {
+            return Response::error(403, "Job access revoked.");
+        }
         let Some(id) = session_id else {
             return Response::error(400, "session_id is required.");
         };
@@ -700,7 +737,7 @@ async fn dispatch(
     };
     // Request review presents the actual endpoint. A saved host can be edited
     // while a confirmation is open, so its identity is checked again afterward.
-    let background = name == RUN && input.args["background"] == true;
+    let background = owner.is_some();
     let request = RequestView {
         background,
         id: Uuid::new_v4().to_string(),
@@ -779,7 +816,7 @@ async fn dispatch(
             && command_policy.validate(command).is_ok()
             && crate::account::check_current(app)
     };
-    if background {
+    if let Some(owner) = owner {
         let auth = headers.clone();
         let host = connection_id.to_owned();
         let id = approved_id.clone();
@@ -1423,6 +1460,32 @@ mod tests {
     }
 
     #[test]
+    fn background_job_requests_require_valid_flags_actions_and_owner_headers() {
+        let mut headers = HeaderMap::new();
+        let run = json!({"background":true});
+        let status = json!({"job_id":"ticket", "action":"status"});
+        assert!(job_request(&headers, RUN, &json!({"background":false}))
+            .unwrap()
+            .is_none());
+        assert!(job_request(&headers, RUN, &json!({"background":"yes"})).is_err());
+        assert!(job_request(&headers, RUN, &run).is_err());
+        headers.insert("x-data-studio-client", "client".parse().unwrap());
+        assert!(job_request(&headers, crate::jobs::JOB, &status).is_err());
+        headers.insert("x-data-studio-session", "session".parse().unwrap());
+        assert!(job_request(&headers, RUN, &run).unwrap().is_some());
+        assert!(
+            job_request(&headers, RUN, &run).unwrap()
+                == job_request(&headers, crate::jobs::JOB, &status).unwrap()
+        );
+        assert!(job_request(
+            &headers,
+            crate::jobs::JOB,
+            &json!({"job_id":"ticket", "action":"restart"})
+        )
+        .is_err());
+    }
+
+    #[test]
     fn legacy_grants_do_not_include_files_or_telemetry() {
         let mut access: Access = serde_json::from_value(json!({"enabled": true, "hosts": {"a": {"readOutput":true,"openSession":true,"runCommand":true}}})).unwrap();
         for name in [
@@ -1727,7 +1790,7 @@ mod tests {
             ai_permissions::run_channel(
                 &sessions,
                 &matches_host,
-                &|| true,
+                &|| async { true },
                 "active-tab",
                 "printf 'working\\nAPI_TOKEN=example\\n'; sleep 15",
                 &rx,
@@ -1763,6 +1826,41 @@ mod tests {
         .unwrap();
         assert!(transcript.contains("PTY_ACTIVE"));
         assert!(!transcript.contains("MCP_FIXTURE_OK"));
-        write.close().await.unwrap();
+
+        // Change the policy only once the command has produced output. Losing
+        // the session during that check must take precedence over revocation.
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        for disconnect in [false, true] {
+            let progress = crate::jobs::Progress::default();
+            let check = || async {
+                if progress.output.excerpt().is_empty() {
+                    return true;
+                }
+                if disconnect {
+                    sessions.0.lock().await.remove("active-tab");
+                }
+                false
+            };
+            let error = ai_permissions::run_channel(
+                &sessions,
+                &matches_host,
+                &check,
+                "active-tab",
+                "echo working; sleep 10",
+                &rx,
+                5,
+                true,
+                Some(&progress),
+            )
+            .await
+            .unwrap_err();
+            let expected = if disconnect {
+                ai_permissions::DISCONNECTED
+            } else {
+                ai_permissions::REVOKED
+            };
+            assert_eq!(error, expected);
+        }
+        let _ = write.close().await;
     }
 }

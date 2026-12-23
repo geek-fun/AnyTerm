@@ -381,7 +381,7 @@ pub(crate) async fn exec_ssh_command(
     run_channel(
         sessions,
         is_target,
-        is_allowed,
+        &|| std::future::ready(is_allowed()),
         session_id,
         command,
         cancel,
@@ -392,11 +392,14 @@ pub(crate) async fn exec_ssh_command(
     .await
 }
 
+pub(crate) const DISCONNECTED: &str = "The terminal is no longer connected.";
+pub(crate) const REVOKED: &str = "Host access was revoked.";
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_channel(
+pub(crate) async fn run_channel<F: std::future::Future<Output = bool> + Send>(
     sessions: &SshSessions,
     is_target: &(impl Fn(&crate::SshSession) -> bool + Sync),
-    is_allowed: &(impl Fn() -> bool + Sync),
+    is_allowed: &(impl Fn() -> F + Sync),
     session_id: &str,
     command: &str,
     cancel: &watch::Receiver<bool>,
@@ -413,28 +416,52 @@ pub(crate) async fn run_channel(
         map.get(session_id)
             .filter(|s| is_target(s))
             .map(|s| s.handle.clone())
-            .ok_or("The terminal is no longer connected.")?
+            .ok_or(DISCONNECTED)?
     };
-    let mut channel = tokio::time::timeout(Duration::from_secs(5), handle.channel_open_session())
-        .await
-        .map_err(|_| "Opening an SSH execution channel timed out.")?
-        .map_err(|_| "Could not open an SSH execution channel.")?;
-    if !is_allowed() {
-        let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
-        return Err("Host access was revoked.".into());
-    }
+    let check_access =
+        || async {
+            let allowed = is_allowed().await;
+            let connected =
+                !handle.is_closed()
+                    && sessions.0.lock().await.get(session_id).is_some_and(|s| {
+                        std::sync::Arc::ptr_eq(&s.handle, &handle) && is_target(s)
+                    });
+            if !connected {
+                Err(DISCONNECTED.to_owned())
+            } else if !allowed {
+                Err(REVOKED.to_owned())
+            } else {
+                Ok(())
+            }
+        };
     let mut cancel_rx = cancel.clone();
+    let mut channel = tokio::select! {
+        biased;
+        _ = cancel_rx.wait_for(|stopped| *stopped) => return Err("cancelled".into()),
+        opened = tokio::time::timeout(Duration::from_secs(5), handle.channel_open_session()) => {
+            opened.map_err(|_| "Opening an SSH execution channel timed out.")?
+                .map_err(|_| if handle.is_closed() { DISCONNECTED } else { "Could not open an SSH execution channel." })?
+        }
+    };
+    let access = tokio::select! {
+        biased;
+        _ = cancel_rx.wait_for(|stopped| *stopped) => Err("cancelled".into()),
+        result = check_access() => result,
+    };
+    if let Err(reason) = access {
+        let _ = tokio::time::timeout(Duration::from_millis(150), channel.close()).await;
+        return Err(reason);
+    }
     let exec_timeout = Duration::from_secs(timeout_secs);
     let result: Result<(String, Option<u32>), String> = tokio::select! {
         biased;
         _ = cancel_rx.wait_for(|stopped| *stopped) => Err("cancelled".into()),
-        _ = async {
-            if progress.is_none() { std::future::pending::<()>().await; }
+        reason = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if !is_allowed() || !sessions.0.lock().await.get(session_id).is_some_and(is_target) { break; }
+                if let Err(reason) = check_access().await { break reason; }
             }
-        } => Err("Host access was revoked.".into()),
+        }, if progress.is_some() => Err(reason),
         res = tokio::time::timeout(exec_timeout, async {
             channel
                 .exec(true, command)
@@ -464,7 +491,7 @@ pub(crate) async fn run_channel(
             Err(_) => Err(format!("The SSH execution channel timed out after {}s.", exec_timeout.as_secs())),
         }
     };
-    let should_signal = matches!(&result, Err(e) if e == "cancelled" || e.contains("timed out") || e.contains("revoked"));
+    let should_signal = matches!(&result, Err(e) if e == "cancelled" || e.contains("timed out") || e == REVOKED || e == DISCONNECTED);
     let _ = tokio::time::timeout(Duration::from_millis(150), async {
         if should_signal {
             let _ = channel.signal(Sig::TERM).await;
@@ -472,6 +499,9 @@ pub(crate) async fn run_channel(
         channel.close().await
     })
     .await;
+    if progress.is_some() && handle.is_closed() && !matches!(result, Ok((_, Some(_)))) {
+        return Err(DISCONNECTED.into());
+    }
     let (output_text, exit_status) = result?;
     let duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     Ok(json!({
