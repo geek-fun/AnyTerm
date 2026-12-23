@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Command, SquareTerminal } from 'lucide-vue-next';
+import { touchTerminal } from '@/composables/usePlatform';
+import { House, Command, SquareTerminal } from 'lucide-vue-next';
 import WindowControls from './WindowControls.vue';
 import { Button } from '@/components/ui/button';
 import {
@@ -57,6 +58,13 @@ const launch = (event: Event) => {
       </slot>
     </div>
 
+    <RouterLink
+      v-if="touchTerminal && $route.name === 'Terminal'"
+      class="mobile-hosts"
+      :to="{ name: 'Home' }"
+      :aria-label="$t('sessions.browseHosts')"
+      ><House :size="18"
+    /></RouterLink>
     <div
       id="app-main-bar-leading"
       class="app-main-bar-leading flex h-full min-w-0 items-center"
@@ -73,7 +81,7 @@ const launch = (event: Event) => {
       class="app-main-bar-shell-actions flex shrink-0 items-center gap-1"
       :class="{ 'pr-1.5': showWindowControls }"
     >
-      <DropdownMenu @update:open="open => open && refreshLocalShells()">
+      <DropdownMenu v-if="!touchTerminal" @update:open="open => open && refreshLocalShells()">
         <DropdownMenuTrigger as-child>
           <Button
             type="button"

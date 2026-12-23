@@ -1,8 +1,13 @@
+import { touchTerminal } from '@/composables/usePlatform';
 export const shortcutGroups = {
   tabs: ['new-local-terminal', 'close-tab', 'next-tab', 'previous-tab'],
   clipboard: ['copy-terminal', 'paste-terminal'],
   tools: ['palette', 'find', 'snippets', 'history'],
 } as const;
+
+export const visibleShortcutGroups = touchTerminal
+  ? { ...shortcutGroups, tabs: shortcutGroups.tabs.filter(id => id !== 'new-local-terminal') }
+  : shortcutGroups;
 
 export type TerminalShortcut = (typeof shortcutGroups)[keyof typeof shortcutGroups][number];
 export type Shortcut = {

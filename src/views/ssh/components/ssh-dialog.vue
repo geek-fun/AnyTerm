@@ -23,7 +23,7 @@
         </TabsList>
         <TabsContent value="connection">
           <form id="host-connection-form" class="grid gap-4" @submit.prevent="save">
-            <div class="grid gap-1.5">
+            <div v-if="!touchTerminal" class="grid gap-1.5">
               <Label for="conn-import">{{ $t('sshRoute.importHost') }}</Label>
               <Select :disabled="busy || !aliases.length" @update:model-value="importHost">
                 <SelectTrigger id="conn-import">
@@ -72,7 +72,7 @@
               <Select :model-value="method" :disabled="busy" @update:model-value="changeMethod">
                 <SelectTrigger id="conn-method"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem v-for="entry in sshAuthMethods" :key="entry" :value="entry">
+                  <SelectItem v-for="entry in availableMethods" :key="entry" :value="entry">
                     {{ $t(`sshAuth.${entry}`) }}
                   </SelectItem>
                 </SelectContent>
@@ -250,7 +250,11 @@
             <div class="grid gap-1.5 border-t border-border pt-3">
               <p class="text-sm font-medium">{{ $t('sshRoute.hostKey') }}</p>
               <p class="break-all font-mono text-xs text-muted-foreground" aria-live="polite">
-                {{ trustError || fingerprint || $t('sshRoute.hostKeyFirstUse') }}
+                {{
+                  trustError ||
+                  fingerprint ||
+                  $t(touchTerminal ? 'sshAuth.firstUse' : 'sshRoute.hostKeyFirstUse')
+                }}
               </p>
               <Button
                 v-if="fingerprint"
@@ -506,6 +510,7 @@ import {
   testSshConnection,
   type AgentIdentity,
 } from '@/common/ssh';
+import { touchTerminal } from '@/composables/usePlatform';
 import { SecretType, sshAuthMethods, useConnectionStore, useSecretStore } from '@/store';
 import type { Connection, SshAuthMethod } from '@/store';
 import { useLang } from '@/lang';
@@ -598,6 +603,9 @@ type Alias = {
   keepaliveSeconds?: number;
   sshOptions?: string[];
 };
+const availableMethods = touchTerminal
+  ? sshAuthMethods.filter(method => method !== 'agent' && method !== 'keyFile')
+  : sshAuthMethods;
 const aliases = ref<Alias[]>([]);
 const importError = ref('');
 const importHost = (alias: unknown) => {
@@ -777,9 +785,10 @@ const open = (connection?: Connection) => {
   selectedJump.value = undefined;
   aliases.value = [];
   importError.value = '';
-  void invoke<Alias[]>('list_ssh_config_hosts')
-    .then(result => (aliases.value = result ?? []))
-    .catch(() => (importError.value = t('sshRoute.importFailed')));
+  if (!touchTerminal)
+    void invoke<Alias[]>('list_ssh_config_hosts')
+      .then(result => (aliases.value = result ?? []))
+      .catch(() => (importError.value = t('sshRoute.importFailed')));
   void invoke<boolean>('ssh_route_allowed')
     .then(result => (routeAllowed.value = result !== false))
     .catch(() => {});

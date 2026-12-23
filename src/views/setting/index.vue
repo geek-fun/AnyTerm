@@ -105,7 +105,7 @@
           <h3>{{ $t('setting.version') }}</h3>
           <span class="setting-value">{{ appVersion }}</span>
         </div>
-        <AppUpdates />
+        <AppUpdates v-if="!touchTerminal" />
         <div class="setting-row">
           <h3>{{ $t('setting.license') }}</h3>
           <span class="setting-value">Apache 2.0</span>
@@ -134,6 +134,7 @@ import {
   UserRound,
 } from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
+import { touchTerminal } from '@/composables/usePlatform';
 import { isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button } from '@/components/ui/button';
@@ -206,7 +207,12 @@ const sections: readonly {
     showDescription: true,
     icon: ShieldCheck,
   },
-  { id: 'account', title: 'account.title', description: 'account.description', icon: UserRound },
+  {
+    id: 'account',
+    title: 'account.title',
+    description: touchTerminal ? 'account.mobileDescription' : 'account.description',
+    icon: UserRound,
+  },
   { id: 'about', title: 'setting.about', description: 'setting.aboutDescription', icon: Info },
 ];
 const activeSection = computed(

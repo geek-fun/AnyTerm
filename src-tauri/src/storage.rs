@@ -21,6 +21,17 @@ use zeroize::Zeroizing;
 pub(crate) mod assistant_data;
 pub(crate) mod terminal_data;
 
+pub(crate) const DESKTOP_SCHEMA: &str = "CREATE TABLE desktop_certificates (
+    endpoint TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
+);
+CREATE TABLE desktop_profiles (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
+    host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL,
+    tls INTEGER NOT NULL, ssh_host_id TEXT REFERENCES hosts(id) ON DELETE RESTRICT,
+    keychain_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
+    resolution TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}'
+);";
+
 pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
 const DB_VERSION: u32 = 12;
@@ -247,6 +258,9 @@ fn read_json_array(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<V
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SaveKeychain {
+    #[cfg(mobile)]
+    #[serde(default)]
+    import_file: bool,
     id: String,
     name: String,
     #[serde(rename = "type")]
@@ -424,8 +438,7 @@ fn open_db(path: &Path) -> Result<Connection> {
         assistant_data::migrate_v8(&tx)?;
     }
     if tables == 0 || version <= 9 {
-        tx.execute_batch(crate::desktop::SCHEMA)
-            .map_err(|_| DB_ERROR)?;
+        tx.execute_batch(DESKTOP_SCHEMA).map_err(|_| DB_ERROR)?;
     }
     if tables != 0 && version == 10 {
         tx.execute_batch(
@@ -1073,7 +1086,10 @@ impl Runtime {
 }
 
 fn app_dir(app: &AppHandle) -> Result<PathBuf> {
-    app.path().app_data_dir().map_err(|_| DB_ERROR)
+    let dir = app.path().app_data_dir().map_err(|_| DB_ERROR)?;
+    #[cfg(target_os = "android")]
+    let dir = dir.join("no_backup").join("workspace");
+    Ok(dir)
 }
 
 pub(crate) fn known_hosts_path(app: &AppHandle) -> Result<PathBuf> {
@@ -1380,6 +1396,22 @@ pub(crate) async fn save_keychain(
     app: AppHandle,
     keychain: SaveKeychain,
 ) -> std::result::Result<Keychain, String> {
+    #[cfg(mobile)]
+    let keychain = if keychain.import_file {
+        if keychain.kind != SecretKind::SshKey || keychain.material.is_some() {
+            return Err(secrets::INVALID_SECRET.into());
+        }
+        let private_key = crate::ssh_auth::import_key(app.clone()).await?;
+        SaveKeychain {
+            material: Some(SecretInput::SshKey {
+                private_key,
+                public_key: None,
+            }),
+            ..keychain
+        }
+    } else {
+        keychain
+    };
     blocking(app, move |storage| storage.save_keychain(keychain)).await
 }
 

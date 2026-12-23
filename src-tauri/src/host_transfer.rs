@@ -1,12 +1,16 @@
 use crate::storage::{self, AuthMethod, Host, HostDetails, HostTarget};
 use serde::{Deserialize, Serialize};
+#[cfg(any(desktop, test))]
+use std::io::Write;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(desktop)]
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
@@ -194,6 +198,9 @@ pub(crate) fn host_import_sources() -> Sources {
 
 pub(crate) fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
     let dialog = app.dialog().file();
+    #[cfg(mobile)]
+    return dialog;
+    #[cfg(desktop)]
     match app.get_webview_window("main") {
         Some(window) => dialog.set_parent(&window),
         None => dialog,
@@ -211,10 +218,12 @@ fn read_source(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !path.metadata().map_err(|_| READ_FAILED)?.is_file() {
         return Err(READ_FAILED);
     }
+    read_limited(File::open(path).map_err(|_| READ_FAILED)?)
+}
+
+fn read_limited(file: impl Read) -> Result<Vec<u8>, &'static str> {
     let mut contents = Vec::new();
-    File::open(path)
-        .map_err(|_| READ_FAILED)?
-        .take(MAX_FILE_BYTES + 1)
+    file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut contents)
         .map_err(|_| READ_FAILED)?;
     if contents.len() as u64 > MAX_FILE_BYTES {
@@ -302,7 +311,24 @@ pub(crate) async fn preview_host_import(
                 let Some(path) = dialog.blocking_pick_file() else {
                     return Ok(None);
                 };
-                parse_file(&path.into_path().map_err(|_| READ_FAILED)?, source)?
+                #[cfg(desktop)]
+                let archive = parse_file(&path.into_path().map_err(|_| READ_FAILED)?, source)?;
+                #[cfg(mobile)]
+                let archive = {
+                    let (file, _access) =
+                        crate::mobile_files::open(&app, &path, false).map_err(|_| READ_FAILED)?;
+                    let data = read_limited(file)?;
+                    // Do not resolve OpenSSH includes outside the document grant.
+                    match source {
+                        Source::OpenSshFile => Archive::new(openssh::parse(as_utf8(&data)?)?),
+                        Source::PuttyFile => Archive::new(putty::parse(&data)?),
+                        Source::AnyTermFile => {
+                            serde_json::from_str(as_utf8(&data)?).map_err(|_| INVALID)?
+                        }
+                        _ => return Err(INVALID),
+                    }
+                };
+                archive
             }
         };
         if archive.version != VERSION {
@@ -359,17 +385,22 @@ pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String
         else {
             return Ok(None);
         };
-        let path = path.into_path().map_err(|_| WRITE_FAILED)?;
-        let dir = path.parent().ok_or(WRITE_FAILED)?;
         let data = serde_json::to_vec_pretty(&archive).map_err(|_| WRITE_FAILED)?;
         if data.len() as u64 > MAX_FILE_BYTES {
             return Err(TOO_LARGE);
         }
-        // Write in the destination directory so a failed export leaves an existing file intact.
-        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| WRITE_FAILED)?;
-        temp.write_all(&data).map_err(|_| WRITE_FAILED)?;
-        temp.as_file().sync_all().map_err(|_| WRITE_FAILED)?;
-        temp.persist(path).map_err(|_| WRITE_FAILED)?;
+        #[cfg(mobile)]
+        crate::mobile_files::export(&app, &path, data.as_slice()).map_err(|_| WRITE_FAILED)?;
+        #[cfg(desktop)]
+        {
+            let path = path.into_path().map_err(|_| WRITE_FAILED)?;
+            let dir = path.parent().ok_or(WRITE_FAILED)?;
+            // Write in the destination directory so a failed export leaves an existing file intact.
+            let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| WRITE_FAILED)?;
+            temp.write_all(&data).map_err(|_| WRITE_FAILED)?;
+            temp.as_file().sync_all().map_err(|_| WRITE_FAILED)?;
+            temp.persist(path).map_err(|_| WRITE_FAILED)?;
+        }
         Ok(Some(archive.hosts.len()))
     })
     .await

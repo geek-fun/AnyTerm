@@ -6,6 +6,11 @@ import { lang } from './lang';
 import 'virtual:uno.css';
 import './assets/styles/index.css';
 
+import { touchTerminal } from '@/composables/usePlatform';
+import './assets/styles/mobile.css';
+
+if (touchTerminal) document.documentElement.dataset.mobile = 'true';
+
 const app = createApp(App);
 
 app.use(router);

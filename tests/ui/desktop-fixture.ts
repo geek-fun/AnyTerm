@@ -45,7 +45,8 @@ export const installDesktopFixture = ({
     | undefined,
   hardenedVault = false,
   ultimate = true,
-  sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | undefined,
+  mobileProfile = false,
+  sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | 'hostKey' | undefined,
   jumpHost = false,
   routeAllowed = true,
   largeHostLibrary = false,
@@ -171,18 +172,20 @@ export const installDesktopFixture = ({
       const id = `challenge-${++authId}`;
       const received = new Promise<AuthAnswer | null>(resolve => sshAnswers.set(id, resolve));
       const round =
-        sshAuthentication === 'passphrase'
-          ? { kind: 'passphrase', retry }
-          : {
-              kind: 'keyboardInteractive',
-              name: 'Two-factor sign-in',
-              instructions: 'Enter both values to continue.',
-              prompts: [
-                { label: 'Remote password', echo: false },
-                { label: 'Verification code', echo: false },
-              ],
-              otpAvailable: true,
-            };
+        sshAuthentication === 'hostKey'
+          ? { kind: 'hostKey', fingerprint: 'SHA256:fixture-key' }
+          : sshAuthentication === 'passphrase'
+            ? { kind: 'passphrase', retry }
+            : {
+                kind: 'keyboardInteractive',
+                name: 'Two-factor sign-in',
+                instructions: 'Enter both values to continue.',
+                prompts: [
+                  { label: 'Remote password', echo: false },
+                  { label: 'Verification code', echo: false },
+                ],
+                otpAvailable: true,
+              };
       callbacks.get(channelId)?.({ index: index++, message: { id, target, ...round } });
       const response = await received;
       if (!response) throw new Error('SSH_AUTH_CANCELLED');
@@ -1192,7 +1195,50 @@ export const installDesktopFixture = ({
           case 'save_assistant_command_rules':
             commandRules = args.patterns ?? [];
             return commandRules;
+          case 'mobile_account': {
+            const request = (
+              args as { request?: { action: string; handle?: string; change?: { kind: string } } }
+            ).request;
+            if (request?.action === 'providers') return { apple: false, google: false };
+            if (request?.action === 'cancel') return;
+            if (
+              mobileProfile &&
+              request?.action === 'security' &&
+              request.handle === 'mobile-handle' &&
+              request.change?.kind === 'summary'
+            ) {
+              return {
+                accountId: 'fixture-account',
+                email: 'demo@example.test',
+                verified: true,
+                methods: ['password'],
+                currentDeviceId: 'tablet-id',
+                access: {
+                  mobile: {
+                    tablet: {
+                      id: 'tablet-id',
+                      model: 'Test tablet',
+                      platform: 'ios',
+                      activationId: 'activation',
+                    },
+                    phone: null,
+                  },
+                  deviceLimit: 3,
+                  deviceUsed: 0,
+                },
+              };
+            }
+            throw new Error('Unexpected mobile account request');
+          }
           case 'get_anyterm_account':
+            if (mobileProfile)
+              return {
+                signedIn: true,
+                ultimate: true,
+                email: 'demo@example.test',
+                accountId: 'fixture-account',
+                handle: 'mobile-handle',
+              };
             return {
               signedIn: hasUltimate,
               signingIn,

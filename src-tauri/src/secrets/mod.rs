@@ -239,12 +239,14 @@ trait Keychain: Send {
 
 struct OsKeychain(String);
 
+#[cfg(not(target_os = "android"))]
 impl OsKeychain {
     fn entry(&self) -> Result<keyring::Entry> {
         keyring::Entry::new(&self.0, "credential-vault-key").map_err(|_| KEYCHAIN)
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Keychain for OsKeychain {
     fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
         match self.entry()?.get_secret() {
@@ -263,6 +265,48 @@ impl Keychain for OsKeychain {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(KEYCHAIN),
         }
+    }
+}
+
+// Android has no native backend in keyring 3. Never fall back to its in-memory mock.
+#[cfg(target_os = "android")]
+impl Keychain for OsKeychain {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let result = tauri_plugin_mobile_account::vault_key(
+            crate::account::app().map_err(|_| KEYCHAIN)?,
+            "readVaultKey",
+            serde_json::json!({}),
+        )
+        .map_err(|_| KEYCHAIN)?;
+        let key = result["value"].as_str().ok_or(KEYCHAIN)?;
+        if key.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Zeroizing::new(
+            STANDARD.decode(key).map_err(|_| KEYCHAIN)?,
+        )))
+    }
+
+    fn save(&self, key: &[u8]) -> Result<()> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        tauri_plugin_mobile_account::vault_key(
+            crate::account::app().map_err(|_| KEYCHAIN)?,
+            "writeVaultKey",
+            serde_json::json!({"value": STANDARD.encode(key)}),
+        )
+        .map_err(|_| KEYCHAIN)?;
+        Ok(())
+    }
+
+    fn remove(&self) -> Result<()> {
+        tauri_plugin_mobile_account::vault_key(
+            crate::account::app().map_err(|_| KEYCHAIN)?,
+            "deleteVaultKey",
+            serde_json::json!({}),
+        )
+        .map_err(|_| KEYCHAIN)?;
+        Ok(())
     }
 }
 
@@ -329,6 +373,12 @@ impl SecretBroker {
     ) -> Result<Self> {
         prepare_dir(&dir)?;
         let lock = private_file(&dir.join("vault.lock"))?;
+        // File::try_lock returns Unsupported on Android. Keep the descriptor
+        // open for the lifetime of this broker on every platform.
+        #[cfg(target_os = "android")]
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map_err(|_| UNAVAILABLE)?;
+        #[cfg(not(target_os = "android"))]
         lock.try_lock().map_err(|_| UNAVAILABLE)?;
         let metadata = match fs::read(dir.join("vault.meta.json")) {
             Ok(bytes) => serde_json::from_slice::<Metadata>(&bytes).map_err(|_| UNAVAILABLE)?,

@@ -2,6 +2,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { shallowRef } from 'vue';
 
 export type AccountStatus = {
+  handle?: string;
+  accountId?: string;
+  email?: string;
   signedIn: boolean;
   signingIn: boolean;
   ultimate: boolean;

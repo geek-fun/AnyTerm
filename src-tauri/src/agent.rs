@@ -1,7 +1,9 @@
+#[cfg(desktop)]
+use crate::local_terminal;
 use crate::{
     agent_provider,
     ai_permissions::{self, ApprovalMode, ConfirmationOutcome, LOCAL_CONNECTION_ID},
-    hosts, local_terminal, monitoring, port_forwarding, sftp,
+    hosts, monitoring, port_forwarding, sftp,
     storage::assistant_data::AssistantConfig,
     terminal_context::{self, AiPermissionPolicy},
     SshSessions,
@@ -1209,6 +1211,11 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 )
                 .map_err(ToolExecutionError::Denied)?;
                 let output = if is_local {
+                    #[cfg(mobile)]
+                    return Err(ToolExecutionError::Denied(
+                        "Local shells are unavailable.".into(),
+                    ));
+                    #[cfg(desktop)]
                     app.state::<local_terminal::Sessions>()
                         .output(&self.terminal_session_id)?
                 } else {
@@ -1296,32 +1303,39 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     .ok_or_else(|| "A command is required.".to_owned())?;
                 self.policy.validate(command)?;
                 if is_local {
-                    // Verify the local terminal session is still active.
-                    app.state::<local_terminal::Sessions>()
-                        .output(&self.terminal_session_id)?;
-                    let (output, code, duration_ms) = local_terminal::exec_local_command(
-                        command,
-                        cancel,
-                        60,
-                        self.redact_secrets,
-                    )
-                    .await?;
-                    let full = json!({
-                        "command": command,
-                        "output": output,
-                        "exit_status": code,
-                        "duration_ms": duration_ms,
-                    })
-                    .to_string();
-                    let status_label = code
-                        .map(|c| format!("exit {c}"))
-                        .unwrap_or_else(|| "finished".into());
-                    let summary = if output.is_empty() {
-                        format!("Command completed ({status_label}) with no output.")
-                    } else {
-                        format!("Command completed ({status_label}):\n{output}")
-                    };
-                    Ok((summary, full))
+                    #[cfg(mobile)]
+                    return Err(ToolExecutionError::Denied(
+                        "Local shells are unavailable.".into(),
+                    ));
+                    #[cfg(desktop)]
+                    {
+                        // Verify the local terminal session is still active.
+                        app.state::<local_terminal::Sessions>()
+                            .output(&self.terminal_session_id)?;
+                        let (output, code, duration_ms) = local_terminal::exec_local_command(
+                            command,
+                            cancel,
+                            60,
+                            self.redact_secrets,
+                        )
+                        .await?;
+                        let full = json!({
+                            "command": command,
+                            "output": output,
+                            "exit_status": code,
+                            "duration_ms": duration_ms,
+                        })
+                        .to_string();
+                        let status_label = code
+                            .map(|c| format!("exit {c}"))
+                            .unwrap_or_else(|| "finished".into());
+                        let summary = if output.is_empty() {
+                            format!("Command completed ({status_label}) with no output.")
+                        } else {
+                            format!("Command completed ({status_label}):\n{output}")
+                        };
+                        Ok((summary, full))
+                    }
                 } else if args["background"] == true {
                     let policy = self.permissions.clone();
                     let connection = self.connection_id.clone();
@@ -1633,6 +1647,9 @@ async fn verify_terminal_output(
     session_id: &str,
 ) -> Result<terminal_context::Output, String> {
     if connection_id == LOCAL_CONNECTION_ID {
+        #[cfg(mobile)]
+        return Err("Local shells are unavailable.".into());
+        #[cfg(desktop)]
         app.state::<local_terminal::Sessions>().output(session_id)
     } else {
         let identity = hosts::review_identity(app, connection_id)?;
@@ -2351,6 +2368,9 @@ pub(crate) async fn run_assistant_command_direct(
     let exec_result = if !still_allowed() {
         Err("Host access changed.".to_owned())
     } else if is_local {
+        #[cfg(mobile)]
+        return Err("Local shells are unavailable.".into());
+        #[cfg(desktop)]
         local_terminal::exec_local_command(&args.command, &cancel_rx, 60, config.redact_secrets)
             .await
             .map(|(out, code, ms)| (out, code.map(i64::from), ms))

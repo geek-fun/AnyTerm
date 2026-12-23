@@ -9,21 +9,19 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[lib]
+name = "anyterm_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
-aes = "0.9"
-eax = "0.6"
-rsa = { version = "0.10", features = ["pkcs1v15"] }
 rand = "0.10"
-png = "0.18"
 argon2 = { version = "0.6", features = ["zeroize"] }
 async-trait = "0.1"
 axum = "0.8"
 data-studio-agent = { git = "https://github.com/geek-fun/data-studio-agent.git", tag = "v0.4.0", features = ["net"] }
-des = { version = "0.9", features = ["zeroize"] }
 dirs = "6"
 flate2 = "1"
 dunce = "1"
@@ -32,17 +30,9 @@ getrandom = "0.4"
 glob = "0.3"
 hmac = "0.12"
 iota_stronghold = "2.1"
-ironrdp = { version = "0.19", features = ["connector", "graphics", "session", "input", "cliprdr", "dvc", "rdpdr", "rdpsnd", "svc"] }
-ironrdp-tokio = "0.14"
-ironrdp-rdpdr-native = "0.10"
-ironrdp-rdpsnd-native = { version = "0.10", default-features = false, features = ["capture"] }
-ironrdp-rdpeai = "0.4"
-ironrdp-cliprdr-format = "0.3"
-x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
 sha1 = "0.10"
 sha2 = "0.10"
 strip-ansi-escapes = "0.2"
@@ -57,8 +47,6 @@ log = "0.4"
 tauri-plugin-store = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = { version = "2.8.4", default-features = false, features = ["xdg-portal"] }
-tauri-plugin-updater = "2.14"
-tauri-plugin-process = "2"
 tauri-plugin-log = "2"
 tauri-plugin-deep-link = "2"
 tempfile = "3"
@@ -67,8 +55,34 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["serde"] }
 russh-sftp = "4.0.0"
-portable-pty = "0.9.0"
 tauri-plugin-notification = "2"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-mobile-account = { path = "plugins/mobile-account" }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-fs = "2.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
+aes = "0.9"
+eax = "0.6"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+png = "0.18"
+des = { version = "0.9", features = ["zeroize"] }
+ironrdp = { version = "0.19", features = ["connector", "graphics", "session", "input", "cliprdr", "dvc", "rdpdr", "rdpsnd", "svc"] }
+ironrdp-tokio = "0.14"
+ironrdp-rdpdr-native = "0.10"
+ironrdp-rdpsnd-native = { version = "0.10", default-features = false, features = ["capture"] }
+ironrdp-rdpeai = "0.4"
+ironrdp-cliprdr-format = "0.3"
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+tauri-plugin-updater = "2.14"
+tauri-plugin-process = "2"
+portable-pty = "0.9.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

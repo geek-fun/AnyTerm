@@ -36,6 +36,7 @@ export type Secret = {
 };
 
 export type KeychainInput = {
+  importFile?: boolean;
   id?: string;
   name: string;
   type: SecretType;

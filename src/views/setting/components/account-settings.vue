@@ -9,6 +9,13 @@
           $t('account.expires', { date: new Date(accountStatus.expiresAt).toLocaleDateString() })
         }}
       </p>
+      <Button
+        v-if="touchTerminal"
+        variant="outline"
+        class="justify-self-start"
+        @click="openAccount('manage')"
+        >{{ accountStatus.email || $t('mobileAccount.manage') }}</Button
+      >
       <div class="account-actions">
         <Button variant="outline" type="button" :disabled="busy" @click="check">
           {{ $t(busy ? 'account.checking' : 'account.refresh') }}
@@ -18,6 +25,14 @@
         </Button>
       </div>
     </template>
+    <div v-else-if="touchTerminal" class="account-actions">
+      <Button :disabled="busy" @click="openAccount('login')">{{
+        $t('mobileAccount.login')
+      }}</Button>
+      <Button variant="outline" :disabled="busy" @click="openAccount('register')">{{
+        $t('mobileAccount.register')
+      }}</Button>
+    </div>
     <template v-else>
       <p v-if="accountStatus?.signingIn" role="status">{{ $t('account.browserOpen') }}</p>
       <Button type="button" class="justify-self-start" :disabled="busy" @click="signIn">
@@ -28,6 +43,8 @@
 </template>
 
 <script setup lang="ts">
+import { touchTerminal } from '@/composables/usePlatform';
+import { openAccount, signOutMobile } from '@/mobile/account';
 import { invoke } from '@tauri-apps/api/core';
 import { accountErrorKey, accountStatus, refreshAccount } from '@/common/account';
 import { Button } from '@/components/ui/button';
@@ -60,6 +77,7 @@ const signIn = () =>
   });
 const signOut = () =>
   action(async () => {
+    if (touchTerminal) return signOutMobile(accountStatus.value?.handle);
     await invoke('sign_out_anyterm');
     await refreshAccount();
   });

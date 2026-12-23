@@ -1,3 +1,4 @@
+import { touchTerminal } from '@/composables/usePlatform';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { readonly, ref, shallowRef } from 'vue';
 
@@ -28,7 +29,7 @@ const sameShells = (left: readonly LocalShell[], right: readonly LocalShell[]) =
 let refresh: Promise<void> | undefined;
 export const refreshLocalShells = (): Promise<void> => {
   if (refresh) return refresh;
-  if (!isTauri()) return Promise.resolve();
+  if (!isTauri() || touchTerminal) return Promise.resolve();
   pending.value = true;
   failed.value = false;
   refresh = invoke<LocalShell[]>('list_local_shells')

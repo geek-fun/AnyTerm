@@ -1,6 +1,6 @@
 <template>
   <section class="agents-page">
-    <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
+    <Teleport v-if="isPageActive && !touchTerminal" to="#app-main-bar-actions" defer>
       <SegmentedControl
         :model-value="view"
         :options="viewOptions"
@@ -12,27 +12,30 @@
     <p v-if="exportNotice" class="page-notice" role="status">{{ $t(exportNotice) }}</p>
 
     <div v-if="view === 'activity'" class="agents-columns">
-      <section class="agent-pane" aria-labelledby="requests-title">
-        <h2 id="requests-title">{{ $t('agents.requests') }}</h2>
-        <p v-if="!mcpState.requests.length" class="subtle">{{ $t('agents.emptyRequests') }}</p>
-        <ul class="request-list">
-          <li v-for="request in mcpState.requests" :key="request.id">
-            <Button
-              type="button"
-              variant="ghost"
-              class="request-button"
-              :aria-pressed="active?.id === request.id"
-              @click="selected = request.id"
-            >
-              <span>{{ $t(mcpOperationKey(request.name)) }}</span>
-              <small>{{ request.hostLabel }}</small>
-            </Button>
-          </li>
-        </ul>
-
-        <!-- Unified AI & MCP Activity Audit Trail -->
+      <section
+        class="agent-pane"
+        :aria-labelledby="touchTerminal ? 'audit-title' : 'requests-title'"
+      >
+        <template v-if="!touchTerminal">
+          <h2 id="requests-title">{{ $t('agents.requests') }}</h2>
+          <p v-if="!mcpState.requests.length" class="subtle">{{ $t('agents.emptyRequests') }}</p>
+          <ul class="request-list">
+            <li v-for="request in mcpState.requests" :key="request.id">
+              <Button
+                type="button"
+                variant="ghost"
+                class="request-button"
+                :aria-pressed="active?.id === request.id"
+                @click="selected = request.id"
+              >
+                <span>{{ $t(mcpOperationKey(request.name)) }}</span>
+                <small>{{ request.hostLabel }}</small>
+              </Button>
+            </li>
+          </ul>
+        </template>
         <div class="audit-header">
-          <h2 class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
+          <h2 id="audit-title" class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
           <div class="audit-export-actions">
             <Button
               type="button"
@@ -58,7 +61,12 @@
         </div>
 
         <div class="audit-filters" role="group" :aria-label="$t('agents.auditFilters')">
-          <div class="actor-filter-pills" role="group" :aria-label="$t('agents.filterByActor')">
+          <div
+            v-if="!touchTerminal"
+            class="actor-filter-pills"
+            role="group"
+            :aria-label="$t('agents.filterByActor')"
+          >
             <button
               v-for="option in actorFilterOptions"
               :key="option.id"
@@ -113,7 +121,7 @@
         </ul>
       </section>
 
-      <section class="agent-pane agent-detail" aria-labelledby="review-title">
+      <section v-if="!touchTerminal" class="agent-pane agent-detail" aria-labelledby="review-title">
         <h2 id="review-title">{{ $t('agents.review') }}</h2>
         <template v-if="active">
           <dl class="review-details">
@@ -218,6 +226,8 @@
 </template>
 
 <script setup lang="ts">
+import { touchTerminal } from '@/composables/usePlatform';
+
 import FileWritePreview from '@/components/assistant/FileWritePreview.vue';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
@@ -274,7 +284,9 @@ const isPageActive = useRouteActive();
 const { t, te } = useLang();
 const hostStore = useConnectionStore();
 const sessionStore = useSessionStore();
-const view = computed(() => (route.query.view === 'access' ? 'access' : 'activity'));
+const view = computed(() =>
+  !touchTerminal && route.query.view === 'access' ? 'access' : 'activity',
+);
 const views = [
   { id: 'activity', label: 'agents.activity' },
   { id: 'access', label: 'agents.access' },

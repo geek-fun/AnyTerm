@@ -7,6 +7,7 @@ import { accountErrorKey } from './account';
 export type SshChallenge = { id: string; target: string } & (
   | { kind: 'passphrase'; retry: boolean }
   | { kind: 'password' }
+  | { kind: 'hostKey'; fingerprint: string }
   | {
       kind: 'keyboardInteractive';
       name: string;

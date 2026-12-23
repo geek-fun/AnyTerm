@@ -13,6 +13,31 @@
             aria-controls="home-hosts"
           />
         </div>
+        <DropdownMenu v-if="touchTerminal">
+          <DropdownMenuTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              :aria-label="$t('home.filter')"
+              :title="$t('home.' + filter)"
+              :aria-pressed="filter !== 'all'"
+            >
+              <component
+                :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
+                :size="17"
+              />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              v-for="choice in ['all', 'favorites', 'recent'] as const"
+              :key="choice"
+              @select="filter = choice"
+            >
+              {{ $t('home.' + choice) }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button
@@ -181,9 +206,19 @@
                         <component :is="hostIcon(row.host.icon)" :size="16" />
                       </span>
                       <div class="min-w-0">
-                        <strong class="block truncate" :title="row.host.name">{{
-                          row.host.name
-                        }}</strong>
+                        <strong class="block truncate" :title="row.host.name"
+                          ><Star
+                            v-if="
+                              touchTerminal &&
+                              row.host.id &&
+                              library.favorites.includes(row.host.id)
+                            "
+                            class="inline mr-1"
+                            :size="12"
+                            fill="currentColor"
+                            :aria-label="$t('home.favorites')"
+                          />{{ row.host.name }}</strong
+                        >
                         <span class="host-address subtle truncate" :title="hostAddress(row.host)">
                           {{ hostAddress(row.host) }}
                         </span>
@@ -247,6 +282,18 @@
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            v-if="touchTerminal && row.host.id"
+                            @select="library.toggle(row.host.id)"
+                          >
+                            {{
+                              $t(
+                                library.favorites.includes(row.host.id)
+                                  ? 'home.unfavorite'
+                                  : 'home.favorite',
+                              )
+                            }}
+                          </DropdownMenuItem>
                           <DropdownMenuItem
                             @select="openHostDialog(`host-actions-${row.host.id}`, row.host)"
                           >
@@ -530,6 +577,9 @@ import {
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
+import { touchTerminal } from '@/composables/usePlatform';
+import { useHostLibrary } from '@/store/hostLibrary';
+import { Star, History, ListFilter } from 'lucide-vue-next';
 import { useElementSize, useMediaQuery } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
 import { useRouteActive, useShellRightPane } from '@/composables';
@@ -642,6 +692,8 @@ const desktopKeychainControls =
 const compactKeychainControls =
   useTemplateRef<InstanceType<typeof KeychainControls>>('compactKeychainControls');
 const query = ref('');
+const library = useHostLibrary();
+const filter = ref<'all' | 'favorites' | 'recent'>('all');
 const loading = ref(false);
 const loadError = ref(false);
 const removing = ref(false);
@@ -706,9 +758,12 @@ const searchIndex = computed(() => {
 
 const filteredHosts = computed(() => {
   const terms = query.value.trim().toLocaleLowerCase().split(/\s+/);
-  return searchIndex.value
+  const matches = searchIndex.value
     .filter(({ fields }) => terms.every(term => fields.includes(term)))
     .map(({ host }) => host);
+  if (filter.value === 'all') return matches;
+  const byId = new Map(matches.map(host => [host.id, host]));
+  return library[filter.value].map(id => byId.get(id)).filter((host): host is Connection => !!host);
 });
 
 type InventoryRow =
@@ -720,7 +775,7 @@ const hostHeight = 66;
 const inventory = computed(() => {
   const groups = new Map<string, Connection[]>();
   for (const host of filteredHosts.value) {
-    const group = host.group ?? '';
+    const group = filter.value === 'recent' ? '' : (host.group ?? '');
     const entries = groups.get(group);
     if (entries) entries.push(host);
     else groups.set(group, [host]);

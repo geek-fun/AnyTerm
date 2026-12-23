@@ -1,0 +1,36 @@
+# AnyTerm mobile development
+
+The iOS target serves iPhone and iPad. Android uses the same Vue workspace and Rust SSH backend. See [touch layouts](../DESIGN.md#touch-layouts) for interaction rules.
+
+## Build a local debug package
+
+Install the frontend dependencies with `npm ci`. Use the Tauri CLI from this project. The generated Xcode and Android projects are ignored. Keep durable changes in the Tauri configuration, capabilities, Rust sources and native plugin.
+
+On a Mac with Xcode and the iOS platform installed, run the following commands for an unsigned device build. A trusted development signature is required to install it on a device.
+
+```sh
+npm run tauri -- ios init --ci
+npm run tauri -- ios build --debug --no-sign --ci --target aarch64
+```
+
+For Android, set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME` to the JDK, SDK and installed NDK. Use the wrapper so native dependencies use the NDK archive tools even when the build host provides tools of the same name.
+
+```sh
+npm run android -- init --ci
+npm run android -- build --debug --apk --target aarch64 --ci
+```
+
+Use a distinct application identifier and a test host for temporary device checks. Keep signing keys and provisioning profiles outside version control. Only enable Apple sign-in after configuring the matching app entitlement and the `GEEKFUNAppleSignIn` flag. Google sign-in on iOS also requires a registered reverse client ID URL scheme. Android requires a registered package and signing certificate. Provider availability depends on the service configuration. Keep client secrets on the server.
+
+## Verify the workspace
+
+Run `npm run test:ci`, `npm run test:ui` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. The mobile browser tests use a mocked native bridge. Verify these paths separately on devices.
+
+- Compare the first host key against an independent fingerprint. Cancel once. Accept the correct key, reconnect and verify a changed key blocks authentication. Check each jump host separately.
+- Exercise password and encrypted key authentication, an incorrect passphrase, vault lock, backgrounding and network loss. Confirm that switching sessions preserves drafts and a reconnect never sends a draft automatically.
+- Check the on-screen keyboard, a hardware keyboard, IME composition, long-press selection, multiline paste cancellation, landscape rotation, split view and terminal resizing. Verify each remote PTY receives the new dimensions.
+- Choose files through the system picker. Verify transfers, retry and export with local and cloud providers. Document grants stay native. After a restart a paused transfer may prompt for a document again. Terminal protocols that normally save into a directory prompt for each incoming file.
+- Confirm SSH works without an Assistant provider. Verify scoped Assistant actions, denial, revocation and audit history with a configured test provider.
+- Use test accounts for sign-in, recovery, account linking and merging, device replacement, revocation and deletion. Verify store purchases and restoration separately before distribution.
+
+Local shells, remote desktop, the local MCP server and the desktop updater are desktop-only. A debug build does not establish store readiness.
