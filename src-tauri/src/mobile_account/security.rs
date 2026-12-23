@@ -1,4 +1,6 @@
-use super::{current, expired, get, post, proof, renew, save, text, Provider, Vault};
+use super::{
+    current, expired, get, post, proof, renew, save, state::Challenge, text, Provider, Vault,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -17,8 +19,8 @@ pub struct Verification {
 }
 
 impl Verification {
-    async fn resolve(self, vault: &Vault, intent: &str) -> Result<Value, String> {
-        let mut value = proof(vault, self.method, &self.password, intent).await?;
+    async fn resolve(self, intent: &str) -> Result<Value, String> {
+        let mut value = proof(self.method, &self.password, intent).await?;
         if matches!(self.method, Provider::Password) && intent == "merge" {
             value["email"] = json!(self.email.ok_or("4001")?);
         }
@@ -83,14 +85,30 @@ pub enum Change {
     },
 }
 
-// Bind short-lived challenges to this login. Web content only sees an opaque reference.
-struct Challenge {
-    handle: String,
-    reference: String,
-    field: &'static str,
-    value: String,
-    issued: Instant,
+impl Change {
+    pub(super) fn needs_prompt(&self) -> bool {
+        match self {
+            Self::Summary
+            | Self::VerifyEmail { .. }
+            | Self::ConfirmMerge { .. }
+            | Self::CancelMerge { .. } => false,
+            Self::Link { .. } => true,
+            Self::Merge { proof, other } => !matches!(
+                (proof.method, other.method),
+                (Provider::Password, Provider::Password)
+            ),
+            Self::Email { proof, .. }
+            | Self::Password { proof, .. }
+            | Self::Unlink { proof, .. }
+            | Self::LogoutOthers { proof }
+            | Self::RevokeMobile { proof, .. }
+            | Self::RevokeDesktop { proof, .. }
+            | Self::Delete { proof, .. } => !matches!(proof.method, Provider::Password),
+        }
+    }
 }
+
+// Bind short-lived challenges to this login. Web content only sees an opaque reference.
 static CHALLENGE: Mutex<Option<Challenge>> = Mutex::const_new(None);
 
 pub async fn clear(handle: &str) {
@@ -104,17 +122,12 @@ async fn resolve(handle: &str, reference: &str, field: &str) -> Result<String, S
     let pending = CHALLENGE.lock().await;
     pending
         .as_ref()
-        .filter(|entry| {
-            entry.handle == handle
-                && entry.reference == reference
-                && entry.field == field
-                && entry.issued.elapsed().as_secs() < if field == "challenge" { 600 } else { 180 }
-        })
+        .filter(|entry| entry.matches(handle, reference, field))
         .map(|entry| entry.value.clone())
         .ok_or_else(|| "4022".to_string())
 }
 
-async fn prepare(vault: &Vault, handle: &str, change: Change) -> Result<Value, String> {
+pub(super) async fn prepare(handle: &str, change: Change) -> Result<Value, String> {
     let (owner, mut payload) = match change {
         Change::Summary => return Ok(Value::Null),
         Change::VerifyEmail { challenge, code } => {
@@ -143,16 +156,16 @@ async fn prepare(vault: &Vault, handle: &str, change: Change) -> Result<Value, S
             if matches!(provider, Provider::Password) {
                 return Err("invalid_provider".into());
             }
-            let verified = owner.resolve(vault, "verify").await?;
-            let other = proof(vault, provider, "", "link").await?;
+            let verified = owner.resolve("verify").await?;
+            let other = proof(provider, "", "link").await?;
             return Ok(json!({"action":"link","proof":verified,"other":other}));
         }
         Change::Unlink { proof, provider } => {
             (proof, json!({"action":"unlink","provider":provider}))
         }
         Change::Merge { proof, other } => {
-            let verified = proof.resolve(vault, "verify").await?;
-            let second = other.resolve(vault, "merge").await?;
+            let verified = proof.resolve("verify").await?;
+            let second = other.resolve("merge").await?;
             return Ok(json!({"action":"merge","proof":verified,"other":second}));
         }
         Change::LogoutOthers { proof } => (proof, json!({"action":"logout-others"})),
@@ -178,7 +191,7 @@ async fn prepare(vault: &Vault, handle: &str, change: Change) -> Result<Value, S
             (proof, json!({"action":"delete","confirm":true}))
         }
     };
-    payload["proof"] = owner.resolve(vault, "verify").await?;
+    payload["proof"] = owner.resolve("verify").await?;
     Ok(payload)
 }
 
@@ -191,9 +204,7 @@ async fn send(vault: &Vault, handle: &str, body: &Value) -> Result<Value, String
     }
 }
 
-pub async fn run(vault: &mut Vault, handle: &str, change: Change) -> Result<Value, String> {
-    current(vault, handle)?;
-    let body = prepare(vault, handle, change).await?;
+pub async fn run(vault: &mut Vault, handle: &str, body: Value) -> Result<Value, String> {
     let mut response = match send(vault, handle, &body).await {
         Err(e) if e == expired() => {
             renew(vault, handle).await?;
@@ -202,16 +213,14 @@ pub async fn run(vault: &mut Vault, handle: &str, change: Change) -> Result<Valu
         result => result?,
     };
     if body.is_null() {
-        if text(&response, "accountId")? != current(vault, handle)?.tokens.account {
-            return Err(expired());
+        if vault.sync_profile(handle, &response)? {
+            save(vault).await?;
         }
         return Ok(response);
     }
     if let Some(sign_out) = response["signOut"].as_bool() {
-        clear(handle).await;
-        if sign_out {
-            vault.session = None;
-            save(vault).await?;
+        if !sign_out {
+            clear(handle).await;
         }
         return Ok(json!({"signOut":sign_out}));
     }

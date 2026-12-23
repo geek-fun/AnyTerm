@@ -75,6 +75,7 @@ export const enUS = {
     distinct: 'Verify two different accounts to merge them.',
   },
   mobileAccount: {
+    retryProviders: 'Retry sign-in options',
     login: 'Log in',
     register: 'Create account',
     manage: 'GEEKFUN account',
@@ -608,6 +609,8 @@ export const enUS = {
     optionalUsername: 'Username (optional)',
     identityFile: 'Private key file',
     browse: 'Browse…',
+    desktopOnly:
+      'SSH agents and local key files require a desktop. Edit the host and choose a different authentication method on this device.',
     keyFileInvalid: 'Choose a readable private key file using its full path.',
     keyInvalid: 'Could not read this private key. Choose an OpenSSH or PEM key.',
     passphrase: 'Key passphrase',

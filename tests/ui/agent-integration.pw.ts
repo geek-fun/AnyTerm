@@ -481,6 +481,16 @@ test('docked confirmation card gates elevated and destructive runs, supports Mar
   await expect(page.getByText('systemctl reload nginx')).toBeVisible();
   await page.getByRole('button', { name: 'Export CSV' }).click();
   expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('export_ai_audit_log');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.anytermFixture.arguments
+            .filter(([command]) => command === 'write_terminal_clipboard')
+            .at(-1)?.[1],
+      ),
+    )
+    .toEqual({ text: 'id,actorKind,toolName\n1,assistant,anyterm__run_command\n' });
 });
 
 test('live regenerate rewinds exactly once and retains attachments across reopen and edit', async ({

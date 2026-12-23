@@ -76,9 +76,12 @@ fn hex_color(value: &str) -> Option<String> {
 }
 
 fn load(path: &Path) -> Result<ImportedScheme, &'static str> {
+    read_scheme(path, File::open(path).map_err(|_| UNAVAILABLE)?)
+}
+
+fn read_scheme(path: &Path, reader: impl Read) -> Result<ImportedScheme, &'static str> {
     let mut content = String::new();
-    File::open(path)
-        .map_err(|_| UNAVAILABLE)?
+    reader
         .take(MAX_BYTES + 1)
         .read_to_string(&mut content)
         .map_err(|_| INVALID)?;
@@ -162,15 +165,35 @@ pub(crate) async fn list_terminal_schemes(
 pub(crate) async fn import_terminal_scheme(
     app: AppHandle,
 ) -> Result<Option<ImportedScheme>, &'static str> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let dialog = crate::host_transfer::file_dialog(&app).add_filter(
+    let picker = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = crate::host_transfer::file_dialog(&picker).add_filter(
             "Xresources",
             &["Xresources", "xresources", "xrdb", "Xdefaults", "xdefaults"],
         );
-        let Some(path) = dialog.blocking_pick_file() else {
-            return Ok(None);
+        dialog.blocking_pick_file()
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    #[cfg(mobile)]
+    let path = PathBuf::from(
+        crate::mobile_files::name(&app, &picked)
+            .await
+            .map_err(|_| INVALID)?,
+    );
+    #[cfg(desktop)]
+    let path = picked.into_path().map_err(|_| INVALID)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(mobile)]
+        let scheme = {
+            let (file, _access) =
+                crate::mobile_files::open(&app, &picked, false).map_err(|_| UNAVAILABLE)?;
+            read_scheme(&path, file)?
         };
-        let path = path.into_path().map_err(|_| INVALID)?;
+        #[cfg(desktop)]
         let scheme = load(&path)?;
         let dir = directory(&app)?;
         crate::secrets::prepare_dir(&dir).map_err(|_| UNAVAILABLE)?;
@@ -197,6 +220,17 @@ pub(crate) async fn import_terminal_scheme(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_picked_document_by_display_name_with_the_same_size_limit() {
+        let palette = "*.foreground: #abc\n*.background: #123\n";
+        let path = Path::new("Ocean.xrdb");
+        let scheme = read_scheme(path, palette.as_bytes()).unwrap();
+        assert_eq!(scheme.id, "xresources:Ocean.xrdb");
+        assert!(read_scheme(Path::new("Ocean.txt"), palette.as_bytes()).is_err());
+        let large = format!("{}{}", palette, " ".repeat(MAX_BYTES as usize));
+        assert!(read_scheme(path, large.as_bytes()).is_err());
+    }
 
     #[test]
     fn parses_supported_xresources_colors_without_interpreting_directives() {

@@ -39,6 +39,9 @@ mod local_terminal;
 mod mcp_bridge;
 #[cfg(desktop)]
 mod mcp_stdio;
+#[cfg(all(test, desktop))]
+#[path = "mobile_account/state.rs"]
+mod mobile_account_state;
 #[cfg(mobile)]
 mod mobile_files;
 #[cfg(any(mobile, test))]

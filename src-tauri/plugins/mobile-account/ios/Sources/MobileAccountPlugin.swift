@@ -34,17 +34,18 @@ private final class MobileAccountPlugin: Plugin {
   private var webAuth: ASWebAuthenticationSession?
   private var anchor: UIWindow?
 
-  private var item: [String: Any] {
-    [
+  private var item: [String: Any]? {
+    guard let bundle = Bundle.main.bundleIdentifier, !bundle.isEmpty else { return nil }
+    return [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: Bundle.main.bundleIdentifier! + ".account",
+      kSecAttrService as String: bundle + ".account",
       kSecAttrAccount as String: "mobile-session-v1",
       kSecAttrSynchronizable as String: false
     ]
   }
 
   @objc func readSession(_ invoke: Invoke) {
-    var query = item
+    guard var query = item else { invoke.reject("Keychain unavailable"); return }
     query[kSecReturnData as String] = true
     var data: CFTypeRef?
     let result = SecItemCopyMatching(query as CFDictionary, &data)
@@ -59,7 +60,7 @@ private final class MobileAccountPlugin: Plugin {
 
   @objc func writeSession(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SessionArgs.self)
-    let query = item
+    guard let query = item else { invoke.reject("Keychain unavailable"); return }
     let changes: [String: Any] = [
       kSecValueData as String: Data(args.value.utf8),
       kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -144,7 +145,7 @@ extension MobileAccountPlugin: ASAuthorizationControllerDelegate, ASAuthorizatio
   @objc func apple(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(AppleArgs.self)
     DispatchQueue.main.async {
-      guard let window = self.window(), self.appleRequest == nil else { invoke.reject("Not ready"); return }
+      guard let window = self.window(), self.appleRequest == nil, self.webAuth == nil else { invoke.reject("Not ready"); return }
       self.anchor = window
       self.appleRequest = invoke
       let request = ASAuthorizationAppleIDProvider().createRequest()
@@ -159,19 +160,26 @@ extension MobileAccountPlugin: ASAuthorizationControllerDelegate, ASAuthorizatio
   }
 
   func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization auth: ASAuthorization) {
-    defer { appleRequest = nil; anchor = nil }
-    guard let credential = auth.credential as? ASAuthorizationAppleIDCredential,
-          let data = credential.authorizationCode, let code = String(data: data, encoding: .utf8) else {
-      appleRequest?.reject("Invalid authorization"); return
+    DispatchQueue.main.async { [self] in
+      defer { appleRequest = nil; anchor = nil }
+      guard let credential = auth.credential as? ASAuthorizationAppleIDCredential,
+            let data = credential.authorizationCode, let code = String(data: data, encoding: .utf8) else {
+        appleRequest?.reject("Invalid authorization"); return
+      }
+      let name = credential.fullName.map { PersonNameComponentsFormatter().string(from: $0) } ?? ""
+      appleRequest?.resolve(["code": code, "name": name, "state": credential.state ?? ""])
     }
-    let name = credential.fullName.map { PersonNameComponentsFormatter().string(from: $0) } ?? ""
-    appleRequest?.resolve(["code": code, "name": name, "state": credential.state ?? ""])
   }
 
   func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-    appleRequest?.resolve(["cancelled": (error as? ASAuthorizationError)?.code == .canceled])
-    appleRequest = nil
-    anchor = nil
+    DispatchQueue.main.async { [self] in
+      defer { appleRequest = nil; anchor = nil }
+      if (error as? ASAuthorizationError)?.code == .canceled {
+        appleRequest?.resolve(["cancelled": true])
+      } else {
+        appleRequest?.reject("unavailable")
+      }
+    }
   }
 
   @objc func google(_ invoke: Invoke) throws {
@@ -190,21 +198,23 @@ extension MobileAccountPlugin: ASAuthorizationControllerDelegate, ASAuthorizatio
       "state":state,"prompt":"select_account"].map { URLQueryItem(name:$0.key, value:$0.value) }
     guard let authorize = url.url else { invoke.reject("Invalid request"); return }
     DispatchQueue.main.async {
-      guard let window = self.window(), self.webAuth == nil else { invoke.reject("Not ready"); return }
+      guard let window = self.window(), self.appleRequest == nil, self.webAuth == nil else { invoke.reject("Not ready"); return }
       self.anchor = window
       let session = ASWebAuthenticationSession(url: authorize, callbackURLScheme: scheme) { callback, error in
-        self.webAuth = nil
-        self.anchor = nil
-        if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-          invoke.resolve(["cancelled": true]); return
+        DispatchQueue.main.async {
+          self.webAuth = nil
+          self.anchor = nil
+          if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+            invoke.resolve(["cancelled": true]); return
+          }
+          guard let callback = callback, callback.scheme == scheme, callback.host == nil, callback.path == "/oauthredirect",
+                let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+                items.first(where: { $0.name == "state" })?.value == state,
+                let code = items.first(where: { $0.name == "code" })?.value else {
+            invoke.reject("Invalid authorization"); return
+          }
+          invoke.resolve(["code":code, "verifier":verifier, "redirect":redirect])
         }
-        guard let callback = callback, callback.scheme == scheme, callback.host == nil, callback.path == "/oauthredirect",
-              let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
-              items.first(where: { $0.name == "state" })?.value == state,
-              let code = items.first(where: { $0.name == "code" })?.value else {
-          invoke.reject("Invalid authorization"); return
-        }
-        invoke.resolve(["code":code, "verifier":verifier, "redirect":redirect])
       }
       self.webAuth = session
       session.presentationContextProvider = self

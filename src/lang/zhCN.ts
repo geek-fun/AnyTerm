@@ -72,6 +72,7 @@ export const zhCN = {
     distinct: '请分别验证两个不同的账号。',
   },
   mobileAccount: {
+    retryProviders: '重新加载登录方式',
     login: '登录',
     register: '注册账号',
     manage: 'GEEKFUN 账号',
@@ -582,6 +583,7 @@ export const zhCN = {
     optionalUsername: '用户名（可选）',
     identityFile: '私钥文件',
     browse: '浏览…',
+    desktopOnly: 'SSH 代理和本地私钥文件仅支持桌面端。请编辑主机，为这台设备选择其他认证方式。',
     keyFileInvalid: '请使用完整路径选择可读取的私钥文件。',
     keyInvalid: '无法读取此私钥。请选择 OpenSSH 或 PEM 格式的密钥。',
     passphrase: '私钥口令',

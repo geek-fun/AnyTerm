@@ -77,6 +77,7 @@ export const listSshAgentIdentities = (socket: string) =>
 
 const authErrors: Record<string, string> = {
   SSH_USERNAME_REQUIRED: 'usernameRequired',
+  SSH_DESKTOP_AUTH: 'desktopOnly',
   SSH_KEY_FILE_INVALID: 'keyFileInvalid',
   SSH_KEY_INVALID: 'keyInvalid',
   SSH_AGENT_UNAVAILABLE: 'agentUnavailable',

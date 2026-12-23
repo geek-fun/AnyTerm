@@ -55,16 +55,20 @@ test('phone filters saved favorites and records only successful sessions', async
   await button(page, 'Actions for host Example host').tap();
   await page.getByRole('menuitem', { name: 'Add to favorites' }).tap();
   await page.reload();
-  await button(page, 'Filter hosts').tap();
+  await button(page, 'Filter hosts, All hosts').tap();
   await page.getByRole('menuitem', { name: 'Favorites' }).tap();
   await expect(button(page, 'Connect to Example host')).toBeVisible();
-  await button(page, 'Filter hosts').tap();
+  await button(page, 'Filter hosts, Favorites').tap();
+  await expect(page.getByRole('menuitem', { name: 'Favorites' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
   await page.getByRole('menuitem', { name: 'Recently connected' }).tap();
   await expect(button(page, 'Connect to Example host')).toHaveCount(0);
   await page.reload();
   await connect(page);
   await page.getByRole('link', { name: 'Browse hosts' }).tap();
-  await button(page, 'Filter hosts').tap();
+  await button(page, 'Filter hosts, All hosts').tap();
   await page.getByRole('menuitem', { name: 'Recently connected' }).tap();
   await expect(button(page, 'Open Example host')).toBeVisible();
 });
@@ -265,4 +269,171 @@ test('landscape software keyboard preserves multiple PTY rows and restores the s
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   await expect(page.locator('.session-tab')).toHaveCount(1);
+});
+
+for (const importedAuth of ['keyFile', 'agent'] as const) {
+  test('requires a supported method before using imported ' + importedAuth, async ({ page }) => {
+    await launch(page, { importedAuth });
+    await button(page, 'Actions for host Example host').tap();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).tap();
+    const dialog = page.getByRole('dialog', { name: 'Edit host' });
+    const method = dialog.locator('#conn-method');
+    await expect(method).toHaveText(importedAuth === 'agent' ? 'SSH agent' : 'Private key file');
+    await expect(dialog.getByText(/SSH agents and local key files/)).toBeVisible();
+    await expect(dialog.locator('#conn-key-file, #conn-agent-socket, #conn-keychain')).toHaveCount(
+      0,
+    );
+    await expect(button(page, 'Test SSH')).toBeDisabled();
+    await expect(button(page, 'Save')).toBeDisabled();
+    await method.tap();
+    await page.getByRole('option', { name: 'Password', exact: true }).tap();
+    await expect(button(page, 'Test SSH')).toBeEnabled();
+    await expect(button(page, 'Save')).toBeEnabled();
+    const calls = await page.evaluate(() => window.anytermFixture.calls);
+    expect(calls).not.toContain('ssh_pick_key_file');
+    expect(calls).not.toContain('ssh_agent_identities');
+  });
+}
+
+test('provider retry and keyboard activation work without reopening the sheet', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  await launch(page, { mobileGoogle: true });
+  await account(page);
+  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
+  await button(page, 'Log in').tap();
+  const sheet = page.locator('.account-sheet');
+  await expect(sheet).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.settle('mobile_account', 'network'));
+  const retry = button(page, 'Retry sign-in options');
+  await expect(retry).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
+  await retry.tap();
+  await expect(sheet.locator('button:disabled')).not.toHaveCount(0);
+  await page.evaluate(() => window.anytermFixture.settle('mobile_account'));
+  const google = button(page, 'Sign in with Google');
+  await expect(google).toBeVisible();
+  for (const result of ['cancelled', 'unavailable']) {
+    await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
+    await google.tap();
+    await expect(google).toBeHidden();
+    await page.evaluate(status => window.anytermFixture.settle('mobile_account', status), result);
+    await expect(google).toBeVisible();
+    if (result === 'cancelled') await expect(sheet.getByRole('alert')).toHaveCount(0);
+    else await expect(sheet.getByRole('alert')).toHaveText('Unavailable on this device');
+  }
+  const register = sheet.locator('button[aria-pressed=false]');
+  await register.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(register).toBeFocused();
+  await expect(register).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('Enter');
+  await sheet.locator('input[type=email]').fill('demo@example.test ');
+  await expect(button(page, 'Send code')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(button(page, 'Log in')).toBeFocused();
+});
+
+test('verification iframe can reload and only the latest port submits', async ({ page }) => {
+  await launch(page);
+  await page.route('https://console.geekfun.club/mobile-verification.html', route =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<script>onmessage = e => { window.ports = [...(window.ports || []),e.ports[0]] }</script>',
+    }),
+  );
+  await account(page);
+  await button(page, 'Log in').tap();
+  const sheet = page.locator('.account-sheet');
+  await sheet.locator('input[type=email]').fill('demo@example.test');
+  await sheet.locator('input[type=password]').fill('test-password');
+  await sheet.locator('button[type=submit]').tap();
+  const frame = sheet.frameLocator('iframe').locator('body');
+  const count = () =>
+    frame.evaluate(() => (window as Window & { ports?: MessagePort[] }).ports?.length);
+  await expect.poll(count).toBe(1);
+  await sheet.locator('iframe').dispatchEvent('load');
+  await expect.poll(count).toBe(2);
+  await frame.evaluate(() => {
+    const ports = (window as Window & { ports?: MessagePort[] }).ports!;
+    ports[0].postMessage({ status: 'failed' });
+    ports[1].postMessage({ status: 'verified', token: 'fixture-verification' });
+    ports[1].postMessage({ status: 'verified', token: 'duplicate' });
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([cmd]) => cmd === 'mobile_account')
+          .map(([, args]) => (args as { request: { verification?: string } }).request.verification)
+          .filter(Boolean),
+      ),
+    )
+    .toEqual(['fixture-verification']);
+});
+
+test('profile refresh recovers sign-in methods and email changes update Settings', async ({
+  page,
+}) => {
+  await launch(page, { mobileProfile: true, mobileGoogle: true });
+  await account(page);
+  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
+  await button(page, 'demo@example.test').tap();
+  const sheet = page.locator('.account-sheet');
+  await expect(sheet.getByText('Merge accounts')).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.settle('mobile_account', 'network'));
+  await expect(sheet.getByRole('button', { name: /Link Google/ })).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Refresh' }).tap();
+  await expect(sheet.getByRole('button', { name: /Link Google/ })).toBeEnabled();
+  const row = sheet.getByRole('button', { name: /Verify or change email/ });
+  await row.hover();
+  await page.mouse.down();
+  await expect.poll(() => row.evaluate(el => getComputedStyle(el, '::after').opacity)).toBe('1');
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await expect(row).toBeVisible();
+  await row.tap();
+  await sheet.locator('input[type=password]').fill('test-password');
+  await sheet.locator('input[name=new-email]').fill('new@example.test');
+  await button(page, 'Send code').tap();
+  await sheet.locator('input[name=code]').fill('123456');
+  await button(page, 'Verify email').tap();
+  await expect(sheet.getByText('new@example.test')).toBeVisible();
+  await sheet.locator('.dialog-close-button').tap();
+  await expect(button(page, 'new@example.test')).toBeVisible();
+});
+
+test('a rejected security request returns to sign-in', async ({ page }) => {
+  await launch(page, { mobileProfile: true });
+  await account(page);
+  await button(page, 'demo@example.test').tap();
+  const sheet = page.locator('.account-sheet');
+  await expect(sheet.getByText('Merge accounts')).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
+  await sheet.getByText('Verify or change email').tap();
+  await sheet.locator('input[type=password]').fill('test-password');
+  await sheet.locator('input[name=new-email]').fill('new@example.test');
+  await button(page, 'Send code').tap();
+  await page.evaluate(() => window.anytermFixture.settle('mobile_account', 'SESSION_REJECTED'));
+  await expect(sheet.getByText(/Your session expired/)).toBeVisible();
+  await expect(sheet.locator('input[name=password]')).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('sign_out_anyterm');
+});
+
+test('the Chinese host editor explains unsupported authentication on a tablet', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 834, height: 1050 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+  await page.addInitScript(installDesktopFixture, { importedAuth: 'agent' });
+  await page.goto('/');
+  await button(page, '主机 Example host 的操作').tap();
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).tap();
+  const dialog = page.getByRole('dialog', { name: '编辑主机' });
+  await expect(dialog.getByText(/仅支持桌面端/)).toBeVisible();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
 });

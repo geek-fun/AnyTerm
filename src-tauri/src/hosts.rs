@@ -63,6 +63,13 @@ fn resolve_chain(
     let mut hops: Vec<HostCredentials> = chain
         .into_iter()
         .map(|saved| {
+            #[cfg(mobile)]
+            if matches!(
+                saved.auth_method,
+                storage::AuthMethod::Agent | storage::AuthMethod::KeyFile
+            ) {
+                return Err("SSH_DESKTOP_AUTH");
+            }
             let credentials = storage.ssh_credentials(&saved)?;
             let username = credentials.username.clone();
             Ok((

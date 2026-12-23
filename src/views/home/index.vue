@@ -18,9 +18,8 @@
             <Button
               variant="ghost"
               size="icon-sm"
-              :aria-label="$t('home.filter')"
+              :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
               :title="$t('home.' + filter)"
-              :aria-pressed="filter !== 'all'"
             >
               <component
                 :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
@@ -32,9 +31,11 @@
             <DropdownMenuItem
               v-for="choice in ['all', 'favorites', 'recent'] as const"
               :key="choice"
+              :aria-current="filter === choice ? 'true' : undefined"
               @select="filter = choice"
             >
               {{ $t('home.' + choice) }}
+              <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -579,7 +580,7 @@ import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
 import { touchTerminal } from '@/composables/usePlatform';
 import { useHostLibrary } from '@/store/hostLibrary';
-import { Star, History, ListFilter } from 'lucide-vue-next';
+import { Star, History, ListFilter, Check } from 'lucide-vue-next';
 import { useElementSize, useMediaQuery } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
 import { useRouteActive, useShellRightPane } from '@/composables';

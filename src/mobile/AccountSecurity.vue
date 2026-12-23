@@ -21,7 +21,7 @@ import MergeReview from './MergeReview.vue';
 import VerifyIdentity from './VerifyIdentity.vue';
 
 const props = defineProps<{ providers: MobileProviders }>();
-const emit = defineEmits<{ dismiss: []; signedOut: [message: string] }>();
+const emit = defineEmits<{ dismiss: []; refreshProviders: []; signedOut: [message: string] }>();
 const busy = defineModel<boolean>('busy', { required: true });
 const { t } = useI18n();
 const label = (key: string) => t(`accountSecurity.${key}`);
@@ -206,6 +206,9 @@ const load = async () => {
     )
       throw new Error();
     profile.value = result;
+    const status = accountStatus.value;
+    if (status && result.email && status.email !== result.email)
+      accountStatus.value = { ...status, email: result.email };
   } catch (e) {
     profile.value = undefined;
     await reportError(e);
@@ -293,6 +296,7 @@ const submit = () =>
   });
 const refresh = () =>
   run(async () => {
+    emit('refreshProviders');
     await load();
     if (current()) await refreshAccount(true);
   });
@@ -355,7 +359,7 @@ onBeforeUnmount(() => {
               required
             />
           </label>
-          <button type="button" class="underline" @click="begin({ kind: 'email' })">
+          <button type="button" class="ui-pressable underline" @click="begin({ kind: 'email' })">
             {{ label('restart') }}
           </button>
         </template>
@@ -459,7 +463,7 @@ onBeforeUnmount(() => {
     <template v-else>
       <div v-if="!devices || !profile" class="flex gap-2 items-center justify-between">
         <div class="grid min-w-0">
-          <strong class="break-all">{{ accountStatus?.email || profile?.email }}</strong>
+          <strong class="break-all">{{ profile?.email || accountStatus?.email }}</strong>
           <span class="text-xs text-muted-foreground">{{
             t(accountStatus?.ultimate ? 'account.active' : 'account.inactive')
           }}</span>
@@ -480,7 +484,12 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
           <section class="divide-border divide-y">
-            <button type="button" class="row" :disabled="busy" @click="begin({ kind: 'email' })">
+            <button
+              type="button"
+              class="row ui-pressable"
+              :disabled="busy"
+              @click="begin({ kind: 'email' })"
+            >
               <span>{{ label('email') }}</span><span>{{
                 label(
                   profile.relayDisabled ? 'relay' : profile.verified ? 'verified' : 'notVerified',
@@ -489,7 +498,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="row"
+              class="row ui-pressable"
               :disabled="busy || !canAddPassword"
               @click="begin({ kind: 'password' })"
             >
@@ -501,7 +510,7 @@ onBeforeUnmount(() => {
               v-for="row in rows"
               :key="row.provider"
               type="button"
-              class="row"
+              class="row ui-pressable"
               :disabled="busy || row.disabled"
               @click="begin({ kind: row.exists ? 'unlink' : 'link', provider: row.provider })"
             >
@@ -514,12 +523,17 @@ onBeforeUnmount(() => {
               }}</span>
               <span>{{ label(row.status) }}</span>
             </button>
-            <button type="button" class="row" :disabled="busy" @click="begin({ kind: 'merge' })">
+            <button
+              type="button"
+              class="row ui-pressable"
+              :disabled="busy"
+              @click="begin({ kind: 'merge' })"
+            >
               {{ label('merge') }}
             </button>
             <button
               type="button"
-              class="row"
+              class="row ui-pressable"
               :disabled="busy || !profile.currentDeviceId"
               @click="showDevices"
             >
@@ -573,7 +587,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 400;
 }
-.security .row:not(:disabled)::after {
+.security .row:not(:disabled)::before {
+  order: 1;
   content: '';
   width: 7px;
   height: 7px;
@@ -583,13 +598,10 @@ onBeforeUnmount(() => {
   border-right: 1.5px solid currentColor;
   transform: rotate(45deg);
 }
-.security .row:has(span:nth-child(2))::after {
+.security .row:has(span:nth-child(2))::before {
   margin-inline-start: 0;
 }
 .security .row:disabled {
   opacity: 0.7;
-}
-.security .row:active:not(:disabled) {
-  background: hsl(var(--muted));
 }
 </style>
