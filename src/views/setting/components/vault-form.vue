@@ -1,0 +1,307 @@
+<script setup lang="ts">
+import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { RadioGroup } from '@/components/ui/radio-group';
+import { RadioGroupItem, RadioGroupIndicator } from 'radix-vue';
+import { Check } from 'lucide-vue-next';
+import { useVaultStore } from '@/store/vaultStore';
+import {
+  changeVaultMode,
+  recoverVault,
+  setupVault,
+  unlockVault,
+  vaultErrorKey,
+  type VaultMode,
+} from '@/common/vault';
+
+const props = defineProps<{
+  initialMode?: VaultMode;
+  action: 'setup' | 'recover' | 'unlock' | 'password' | 'mode';
+}>();
+const emit = defineEmits<{
+  done: [];
+  cancel: [];
+  recover: [];
+  generate: [mode: VaultMode];
+}>();
+const vault = useVaultStore();
+const form = ref<HTMLFormElement>();
+const passwordId = props.action === 'recover' ? 'vault-new-password' : 'vault-passphrase';
+const startRecovery = () => {
+  form.value?.reset();
+  clear();
+  emit('recover');
+};
+const current = props.action === 'mode' ? vault.status?.mode : undefined;
+const mode = ref<VaultMode>(current ?? props.initialMode ?? 'standard');
+const hasInput = ref(false);
+const updateInput = (event: Event) => {
+  hasInput.value = Boolean((event.target as HTMLInputElement).value);
+};
+const error = ref('');
+const invalid = ref('');
+const submitting = ref(false);
+const switching = computed(() => props.action === 'mode' && mode.value !== current);
+const needsPassword = computed(() => {
+  if (props.action === 'mode') return switching.value && mode.value === 'hardened';
+  return true;
+});
+const existingPassword = computed(
+  () => props.action === 'unlock' || (props.action === 'mode' && vault.status?.hasPassphrase),
+);
+const actions = computed(() => ({
+  setup: hasInput.value ? 'vault.create' : 'vault.generate',
+  recover: 'vault.chooseRecovery',
+  unlock: 'vault.unlock',
+  mode: switching.value
+    ? mode.value === 'standard'
+      ? 'vault.enableStandard'
+      : 'vault.enableHardened'
+    : 'vault.apply',
+  password: 'vault.savePassword',
+}));
+const focus = async (name: string) => {
+  await nextTick();
+  form.value?.querySelector<HTMLElement>(name ? `[name="${name}"]` : '[type="submit"]')?.focus();
+};
+const clear = () => {
+  error.value = '';
+  invalid.value = '';
+};
+watch(mode, clear);
+onMounted(() => {
+  if (props.action !== 'setup' && props.action !== 'mode')
+    void focus(needsPassword.value ? 'passphrase' : '');
+});
+
+const submit = async () => {
+  if (vault.busy || !form.value || (props.action === 'mode' && !switching.value)) return;
+  clear();
+  const fields = new FormData(form.value);
+  const password = String(fields.get('passphrase') ?? '');
+  const { action } = props;
+  if (action === 'setup') {
+    if (!password && !fields.get('confirmation')) {
+      emit('generate', mode.value);
+      return;
+    }
+    // Password managers may fill the field without dispatching an input event.
+    if (password) hasInput.value = true;
+  }
+  if (needsPassword.value) {
+    if (
+      !password ||
+      (!existingPassword.value &&
+        (!password.trim() ||
+          [...password].length < 12 ||
+          new TextEncoder().encode(password).length > 1024))
+    ) {
+      error.value = existingPassword.value ? 'vault.passphraseRequired' : 'vault.passphraseHelp';
+      invalid.value = 'passphrase';
+    } else if (!existingPassword.value && password !== fields.get('confirmation')) {
+      error.value = 'vault.passphraseMismatch';
+      invalid.value = 'confirmation';
+    }
+    if (invalid.value) return focus(invalid.value);
+  }
+  try {
+    submitting.value = true;
+    const ok = await vault.run(() => {
+      if (action === 'setup') return setupVault(mode.value, password);
+      if (action === 'recover') return recoverVault(password);
+      if (action === 'unlock') return unlockVault(password);
+      const target = action === 'password' ? vault.status!.mode : mode.value;
+      return changeVaultMode(target, password || undefined);
+    });
+    if (!ok) return focus('');
+    form.value?.reset();
+    emit('done');
+  } catch (cause) {
+    error.value = vaultErrorKey(cause, 'vault.unavailable');
+    if (error.value === 'vault.invalidPassphrase' || error.value === 'vault.passphraseHelp') {
+      invalid.value = 'passphrase';
+    }
+    await focus(invalid.value);
+  } finally {
+    submitting.value = false;
+  }
+};
+</script>
+
+<template>
+  <form ref="form" class="vault-form" @submit.prevent="submit" @input="clear">
+    <template v-if="action === 'setup' || action === 'mode'">
+      <RadioGroup
+        v-model="mode"
+        :disabled="vault.busy"
+        :aria-label="$t('vault.method')"
+        orientation="vertical"
+      >
+        <RadioGroupItem
+          v-for="option in ['standard', 'hardened'] as const"
+          :key="option"
+          :value="option"
+          class="vault-choice ui-pressable"
+        >
+          <span class="choice-mark"
+            ><RadioGroupIndicator><Check :size="14" aria-hidden="true" /></RadioGroupIndicator
+          ></span>
+          <span class="flex-1">
+            <span class="flex flex-wrap items-center justify-between gap-1">
+              <strong>{{ $t('vault.' + option) }}</strong>
+              <span v-if="current === option" class="current-mode">{{
+                $t('vault.currentMode')
+              }}</span>
+            </span>
+            <span class="hint">{{
+              $t(option === 'standard' ? 'vault.standardHelp' : 'vault.hardenedHelp')
+            }}</span></span
+          >
+        </RadioGroupItem>
+      </RadioGroup>
+    </template>
+    <p v-if="switching" class="hint" role="status">
+      {{
+        $t(
+          mode === 'standard'
+            ? 'vault.switchStandardHelp'
+            : existingPassword
+              ? 'vault.confirmHardened'
+              : 'vault.switchHardenedHelp',
+        )
+      }}
+    </p>
+    <template v-if="needsPassword">
+      <div class="vault-field">
+        <Label :for="passwordId">{{
+          $t(
+            action === 'recover' || action === 'password'
+              ? 'vault.newPassword'
+              : 'vault.passphrase',
+          )
+        }}</Label>
+        <input
+          :id="passwordId"
+          :placeholder="action === 'setup' ? $t('vault.generateHint') : undefined"
+          name="passphrase"
+          type="password"
+          class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+          autocomplete="off"
+          :disabled="vault.busy"
+          :aria-invalid="invalid === 'passphrase' || undefined"
+          :aria-describedby="
+            invalid === 'passphrase'
+              ? 'vault-form-error'
+              : !existingPassword
+                ? 'vault-passphrase-help'
+                : undefined
+          "
+          @input="updateInput"
+        />
+        <p v-if="!existingPassword" id="vault-passphrase-help" class="hint">
+          {{
+            $t(action === 'setup' && !hasInput ? 'vault.setupPasswordHelp' : 'vault.passphraseHelp')
+          }}
+        </p>
+      </div>
+      <div v-if="!existingPassword && (action !== 'setup' || hasInput)" class="vault-field">
+        <Label for="vault-confirm">{{ $t('vault.confirmPassphrase') }}</Label>
+        <input
+          id="vault-confirm"
+          name="confirmation"
+          type="password"
+          class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+          autocomplete="off"
+          :disabled="vault.busy"
+          :aria-invalid="invalid === 'confirmation' || undefined"
+          :aria-describedby="invalid === 'confirmation' ? 'vault-form-error' : undefined"
+        />
+      </div>
+    </template>
+    <p v-if="error" id="vault-form-error" class="text-sm text-destructive-text" role="alert">
+      {{ $t(error) }}
+    </p>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        type="submit"
+        :disabled="vault.busy || (action === 'mode' && !switching)"
+        :pending="submitting"
+        :pending-label="$t('vault.working')"
+        >{{ $t(actions[action]) }}</Button
+      >
+      <Button
+        v-if="action === 'unlock' && vault.status?.recoveryAvailable"
+        id="vault-recover"
+        type="button"
+        variant="ghost"
+        :disabled="vault.busy"
+        @click="startRecovery"
+        >{{ $t('vault.useRecovery') }}</Button
+      >
+      <Button
+        v-else-if="action !== 'unlock' && action !== 'setup'"
+        type="button"
+        variant="outline"
+        :disabled="vault.busy"
+        @click="emit('cancel')"
+        >{{ $t('dialogOps.cancel') }}</Button
+      >
+    </div>
+  </form>
+</template>
+
+<style scoped>
+.vault-form,
+.vault-field {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.vault-field {
+  gap: 6px;
+}
+.vault-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: start;
+  padding: 12px;
+  border: 1px solid hsl(var(--input));
+  border-radius: 7px;
+  font-size: 14px;
+}
+.current-mode {
+  font-size: 12px;
+  font-weight: 550;
+  color: hsl(var(--status-success));
+}
+.vault-choice:hover {
+  background: var(--list-hover-bg);
+}
+.vault-choice[data-state='checked'] {
+  border-color: hsl(var(--ring));
+  background: hsl(var(--selection));
+}
+.choice-mark {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  flex: none;
+  border: 1px solid hsl(var(--muted-foreground));
+  border-radius: 50%;
+}
+[data-state='checked'] > .choice-mark {
+  color: hsl(var(--background));
+  background: hsl(var(--ring));
+  border-color: transparent;
+}
+.hint {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground));
+}
+</style>

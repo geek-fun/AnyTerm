@@ -197,7 +197,9 @@ No. AnyTerm collects no telemetry and makes no update checks. It connects only t
 <details>
 <summary><strong>How are credentials stored?</strong></summary>
 
-AnyTerm stores saved SSH credentials in a local encrypted Stronghold vault and keeps host details and credential references in SQLite. Standard mode unlocks the vault with your system keychain. In **Settings → Credential vault**, you can enable Hardened mode to unlock with a passphrase. Hardened mode locks with your screen or after five minutes without credential use.
+AnyTerm stores saved SSH credentials in a local encrypted Stronghold vault. SQLite stores host details and references to credentials. Choose your own master password or save the one AnyTerm generates during setup. **Standard mode** unlocks automatically with the system keychain. **Hardened mode** asks for the master password at startup. Both modes support a Recovery Key without a subscription.
+
+Open **Settings → Credential vault** to check your current mode, change your master password or verify a Recovery Key. The key can unlock an existing vault. It contains no saved credentials and cannot replace lost vault data. See [Vault setup and recovery](docs/credential-vault.md).
 </details>
 
 <details>

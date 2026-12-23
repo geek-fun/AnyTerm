@@ -46,7 +46,7 @@
           @local-shell="openLocalShell"
         />
         <div
-          v-if="vault.status?.mode === 'hardened' && vault.status.locked && !viewingVault"
+          v-if="vault.status?.locked && !vault.status.needsSetup && !viewingVault"
           class="vault-notice"
         >
           <span role="status">{{ $t('vault.locked') }}</span>
@@ -75,6 +75,7 @@
       </aside>
     </div>
     <LinuxResizeHandles v-if="!touchTerminal" />
+    <VaultSetup />
     <CommandPalette ref="palette" :actions="actions" />
     <ShortcutsDialog
       v-model:open="shortcutsOpen"
@@ -93,6 +94,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Button } from '@/components/ui/button';
 import { AppMainBar, LinuxResizeHandles } from '@/components/layout';
 import type { VaultStatus } from '@/common/vault';
+import VaultSetup from '@/views/setting/components/vault-setup.vue';
 import { useVaultStore } from '@/store/vaultStore';
 import {
   provideShellRightPane,

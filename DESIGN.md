@@ -42,6 +42,8 @@ AnyTerm uses Home as the landing page for saved SSH hosts and credentials. Home,
 - Monitoring shows saved watched hosts, including hosts without terminal tabs. Start and Pause control collection. Keep rows and numeric columns steady, show the last successful sample time, and let each host update independently. Open terminal focuses or connects the host.
 - Agents provides Activity for reviewing requests and their outcomes, and Client access for managing host permissions and sharing terminal output.
 - Settings has a section list beside its detail panel. General contains language, Appearance contains theme, and About contains app details. Use selectable previews of AnyTerm for System, Light, and Dark, with both palettes visible in the System preview. Apply the selected theme immediately and remember the preference.
+- Give every new vault a master password. When the field is empty, show a generated password once during setup and require explicit confirmation that the user saved it before creating the vault. Keep the Recovery Key in a separate step.
+- Keep the active vault mode and lock state visible together. Give the master password, auto-lock and Recovery Key explicit text states even while locked. Mark the current mode separately from an unconfirmed choice. Report a download only after a successful save on this device. Show a configured key without a local download record as **Configured**. Keep verification separate from replacement. Explain that the Recovery Key unlocks an existing vault and cannot restore missing data. Keep host configuration export on Home separate from vault recovery.
 
 ## Interaction feedback and motion
 

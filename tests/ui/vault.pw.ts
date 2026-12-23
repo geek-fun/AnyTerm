@@ -31,7 +31,7 @@ test('the locked vault exposes a recovery path and serializes unlock attempts', 
   await page.addInitScript(installDesktopFixture, { hardenedVault: true });
   await page.goto('/');
   await page.getByRole('link', { name: 'Unlock vault' }).click();
-  const field = page.getByLabel('Vault passphrase');
+  const field = page.locator('form').getByLabel('Master password');
   const unlock = page.getByRole('button', { name: 'Unlock vault' });
   await expect(field).toHaveValue('');
   await field.fill('incorrect fixture passphrase');
@@ -49,7 +49,7 @@ test('the locked vault exposes a recovery path and serializes unlock attempts', 
   ).toBe(1);
   await page.evaluate(() => window.anytermFixture.settle('vault_unlock'));
   await expect(page.getByRole('alert')).toHaveText(
-    'Could not unlock the vault with this passphrase.',
+    'Could not unlock the vault with this password.',
   );
   await expect(field).toBeFocused();
   await field.fill('test fixture passphrase');
@@ -70,26 +70,534 @@ test('vault mode controls work in a compact dark layout and in Simplified Chines
   await page.goto('/');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('link', { name: 'Credential vault', exact: true }).click();
-  const enable = page.getByRole('button', { name: 'Enable Hardened mode' });
-  await enable.focus();
-  await enable.press('Enter');
-  const passphrase = page.getByLabel('Vault passphrase');
-  const confirm = page.getByLabel('Confirm passphrase');
-  await expect(passphrase).toBeFocused();
+  const change = page.getByRole('button', { name: 'Change mode' });
+  await expect(page.getByRole('region', { name: 'Current mode' })).toContainText('Standard mode');
+  await expect(page.getByRole('region', { name: 'Master password' })).toContainText('Not set');
+  await expect(page.getByRole('region', { name: 'Recovery Key' })).toContainText('Not downloaded');
+  await change.focus();
+  await change.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('radio', { name: /Standard mode.*Current mode/ })).toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  await dialog.getByRole('radio', { name: /Hardened mode/ }).click();
+  await page.keyboard.press('Escape');
+  await expect(change).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Standard mode' })).toBeVisible();
+  await change.click();
+  await dialog.getByRole('radio', { name: /Hardened mode/ }).click();
+  const enable = dialog.getByRole('button', { name: 'Switch to Hardened mode' });
+  const passphrase = dialog.getByLabel('Master password');
+  const confirm = dialog.getByLabel('Confirm password');
   await passphrase.fill('test fixture passphrase');
   await confirm.fill('different fixture passphrase');
   await enable.click();
   await expect(confirm).toBeFocused();
-  await expect(confirm).toHaveAccessibleDescription('The passphrases do not match.');
+  await expect(confirm).toHaveAccessibleDescription('The passwords do not match.');
   await confirm.fill('test fixture passphrase');
   await confirm.press('Enter');
-  await expect(page.getByRole('button', { name: 'Lock vault' })).toBeFocused();
+  await expect(change).toBeFocused();
+  await expect(page.getByRole('region', { name: 'Current mode' })).toContainText('Hardened mode');
+  await expect(page.getByRole('region', { name: 'Master password' })).toContainText('Set');
+  await expect(page.getByRole('region', { name: 'Auto-lock' })).toContainText('Always on');
 
   await page.getByRole('link', { name: 'General' }).click();
   await page.getByRole('combobox', { name: 'Language' }).click();
   await page.getByRole('option', { name: '简体中文' }).click();
   await page.getByRole('link', { name: '凭据保险库' }).click();
-  await page.getByRole('button', { name: '使用标准模式' }).click();
-  await page.getByRole('button', { name: '使用标准模式' }).press('Enter');
+  await expect(page.getByRole('region', { name: '当前模式' })).toContainText('强化模式');
+  await page.getByRole('button', { name: '更改模式' }).click();
+  await dialog.getByRole('radio', { name: /标准模式/ }).click();
+  await dialog.getByRole('button', { name: '切换到标准模式' }).press('Enter');
   await expect(page.getByRole('heading', { name: '标准模式' })).toBeVisible();
+});
+
+test('first run lets a free user choose a master password and save the Recovery Key', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog', { name: 'Set up your credential vault' });
+  const standard = dialog.getByRole('radio', { name: /Standard mode/ });
+  await expect(standard).toBeChecked();
+  await expect(dialog.getByRole('button', { name: /restore from backup/i })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await standard.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(dialog.getByRole('radio', { name: /Hardened mode/ })).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(dialog.getByRole('radio', { name: /Hardened mode/ })).toBeChecked();
+  const password = dialog.getByLabel('Master password', { exact: true });
+  await password.fill('short');
+  await password.press('Enter');
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAttribute('aria-invalid', 'true');
+  await password.fill('fixture master password');
+  await dialog.getByLabel('Confirm password').fill('fixture master password');
+  const create = dialog.getByRole('button', { name: 'Create vault' });
+  await page.evaluate(() => window.anytermFixture.defer('vault_setup'));
+  await create.hover();
+  const color = await create.evaluate(el => getComputedStyle(el, '::after').opacity);
+  await page.mouse.down();
+  await expect
+    .poll(() => create.evaluate(el => getComputedStyle(el, '::after').opacity))
+    .not.toBe(color);
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await expect(create).toBeEnabled();
+  const rect = await create.boundingBox();
+  await create.click();
+  const pending = dialog.getByRole('button', { name: 'Working…' });
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(rect);
+  await pending.evaluate(el => el.closest('form')?.requestSubmit());
+  expect(
+    await page.evaluate(() => window.anytermFixture.calls.filter(c => c === 'vault_setup').length),
+  ).toBe(1);
+  await page.evaluate(() => window.anytermFixture.settle('vault_setup'));
+  const download = page.getByRole('button', { name: 'Download Recovery Key' });
+  await expect(download).toBeFocused();
+  await expect(page.getByRole('dialog')).toContainText('cannot restore lost vault data');
+  await page.evaluate(() => window.anytermFixture.defer('vault_save_recovery'));
+  await download.press('Enter');
+  await expect(page.getByRole('button', { name: 'Download later' })).toBeDisabled();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_save_recovery', 'VAULT_FILE_EXISTS'),
+  );
+  await expect(page.getByRole('alert')).toContainText('new filename');
+  await download.click();
+  const saved = page.getByRole('dialog', { name: 'Recovery Key saved' });
+  await expect(saved).toContainText('Keep this file private');
+  await expect(saved).not.toContainText(/export|backup/i);
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    'fixture master password',
+  );
+});
+
+test('a failed Standard unlock waits for an explicit retry and keeps password unlock available', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    autoUnlockError: 'VAULT_KEYCHAIN_UNAVAILABLE',
+    hasVaultPassword: true,
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Unlock vault' }).click();
+  const mode = page.getByRole('region', { name: 'Current mode' });
+  const password = mode.getByLabel('Master password');
+  const retry = mode.getByRole('button', { name: 'Retry' });
+  await expect(mode).toContainText('Could not access the system keychain');
+  await expect(password).toBeFocused();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'vault_retry_device',
+  );
+  await page.evaluate(() => window.anytermFixture.defer('vault_retry_device'));
+  await retry.hover();
+  const opacity = () => retry.evaluate(el => getComputedStyle(el, '::after').opacity);
+  const before = await opacity();
+  const bounds = await retry.boundingBox();
+  await page.mouse.down();
+  await expect.poll(opacity).not.toBe(before);
+  await page.mouse.up();
+  const pending = mode.getByRole('button', { name: 'Working…' });
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(bounds);
+  await expect(password).toBeDisabled();
+  await pending.evaluate(el => (el as HTMLButtonElement).click());
+  const retries = () =>
+    page.evaluate(() => window.anytermFixture.calls.filter(c => c === 'vault_retry_device').length);
+  expect(await retries()).toBe(1);
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_retry_device', 'VAULT_KEYCHAIN_UNAVAILABLE'),
+  );
+  await expect(page.getByRole('alert')).toContainText('Could not access the system keychain');
+  await expect(mode.getByText(/Could not access the system keychain/)).toHaveCount(1);
+  await expect(retry).toBeFocused();
+  await expect(password).toBeEnabled();
+  await retry.press('Enter');
+  await expect(mode.getByRole('button', { name: 'Change mode' })).toBeFocused();
+  await expect(mode).toContainText('Unlocked');
+  await expect(retry).toHaveCount(0);
+  expect(await retries()).toBe(2);
+});
+
+test('a snapshot failure shows the vault error and accepts the master password without a device retry', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+  await page.addInitScript(installDesktopFixture, {
+    autoUnlockError: 'VAULT_UNAVAILABLE',
+    hasVaultPassword: true,
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: '解锁保险库' }).click();
+  const mode = page.getByRole('region', { name: '当前模式' });
+  await expect(mode).toContainText('无法访问凭据保险库');
+  await expect(mode).not.toContainText('无法访问系统钥匙串');
+  await expect(mode.getByRole('button', { name: '重试' })).toBeVisible();
+  const password = mode.getByLabel('主密码');
+  await password.fill('test fixture passphrase');
+  await password.press('Enter');
+  await expect(mode).toContainText('已解锁');
+  await expect(mode).not.toContainText('无法访问凭据保险库');
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'vault_retry_device',
+  );
+});
+
+test('a legacy vault without a password allows local recovery without a subscription', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    autoUnlockError: 'VAULT_KEYCHAIN_UNAVAILABLE',
+    hasRecovery: true,
+    ultimate: false,
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Unlock vault' }).click();
+  await expect(page.locator('#vault-passphrase')).toHaveCount(0);
+  const recover = page.getByRole('button', { name: 'Use Recovery Key' });
+  await recover.click();
+  await page.getByLabel('New master password').fill('new fixture passphrase');
+  await page.getByLabel('Confirm password').fill('new fixture passphrase');
+  const choose = page.getByRole('button', { name: 'Choose Recovery Key' });
+  await page.evaluate(() => window.anytermFixture.defer('vault_recover'));
+  await choose.click();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_recover', 'VAULT_INVALID_RECOVERY'),
+  );
+  await expect(page.getByRole('alert')).toContainText('invalid');
+  await expect(choose).toBeFocused();
+  await choose.press('Enter');
+  await expect(page.getByRole('button', { name: 'Lock vault' })).toBeFocused();
+  await page.getByRole('button', { name: 'Replace key' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('button', { name: 'Replace key' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Export backup' })).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.anytermFixture.arguments
+        .filter(([cmd]) => cmd === 'vault_recover')
+        .map(([, args]) => Object.keys(args as object)),
+    ),
+  ).toEqual([['passphrase'], ['passphrase']]);
+});
+
+test('free Standard setup supports a custom password in compact Chinese dark mode', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 610 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('主密码', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '生成主密码' })).toBeVisible();
+  await expect(dialog.getByLabel('确认密码')).toHaveCount(0);
+  await expect(dialog).not.toContainText('从备份恢复');
+  await dialog.getByLabel('主密码', { exact: true }).fill('fixture standard password');
+  await dialog.getByLabel('确认密码').fill('fixture standard password');
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await dialog.evaluate(el => getComputedStyle(el).animationName)).toBe('none');
+  await dialog.getByRole('button', { name: '创建保险库' }).click();
+  await expect(dialog).toContainText('无法恢复已丢失的保险库数据');
+  await expect(dialog.getByRole('button', { name: '下载恢复密钥' })).toBeFocused();
+  await page.getByRole('button', { name: '稍后下载' }).click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'vault_setup')?.[1],
+    ),
+  ).toMatchObject({ mode: 'standard', passphrase: 'fixture standard password' });
+});
+
+test('a configured key without a local save receipt is never labeled downloaded', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    hasRecovery: true,
+    recoveryDownloaded: false,
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'Credential vault' }).click();
+  const key = page.getByRole('region', { name: 'Recovery Key' });
+  await expect(key.getByText('Configured', { exact: true })).toBeVisible();
+  await expect(key).toContainText('No download recorded');
+  await key.getByRole('button', { name: 'Verify file' }).press('Enter');
+  await expect(key.getByRole('status')).toContainText('matches');
+  await expect(key.getByText('Downloaded', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Export backup' })).toHaveCount(0);
+});
+
+test('vault settings separate current state from edits and only report completed file saves', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { ultimate: false });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'Credential vault' }).click();
+  const mode = page.getByRole('region', { name: 'Current mode' });
+  const key = page.getByRole('region', { name: 'Recovery Key' });
+  const password = page.getByRole('region', { name: 'Master password' });
+  const backup = page.getByRole('region', { name: 'Encrypted SSH backup' });
+  await expect(mode).toContainText('Unlocked');
+  await expect(key).toContainText('Not downloaded');
+  await expect(backup).toHaveCount(0);
+  await password.getByRole('button', { name: 'Set master password' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel('New master password').fill('fixture master password');
+  await editor.getByLabel('Confirm password').fill('fixture master password');
+  await editor.getByRole('button', { name: 'Save password' }).click();
+  await expect(password.getByText('Set', { exact: true })).toBeVisible();
+  await expect(password.getByRole('button', { name: 'Change master password' })).toBeFocused();
+  await expect(mode).toContainText('Standard mode');
+  const auto = page.getByRole('switch', { name: 'Auto-lock' });
+  await auto.click();
+  await expect(auto).toBeChecked();
+  await expect(auto).toBeFocused();
+  const change = mode.getByRole('button', { name: 'Change mode' });
+  await change.click();
+  await editor.getByRole('radio', { name: /Hardened mode/ }).click();
+  await expect(editor.getByText('Current mode')).toBeVisible();
+  await expect(editor.getByLabel('Confirm password')).toHaveCount(0);
+  await expect(editor.getByText(/Enter your existing master password/)).toBeVisible();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(change).toBeFocused();
+  await expect(mode).toContainText('Standard mode');
+  const download = key.getByRole('button', { name: 'Download Recovery Key' });
+  await page.evaluate(() => window.anytermFixture.defer('vault_save_recovery'));
+  const rect = await download.boundingBox();
+  await download.click();
+  const busy = key.getByRole('button', { name: 'Working…' });
+  await expect(busy).toBeDisabled();
+  expect(await busy.boundingBox()).toEqual(rect);
+  await expect(key).toContainText('Not downloaded');
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_save_recovery', 'VAULT_FILE_ERROR'),
+  );
+  await expect(key.getByRole('alert')).toBeVisible();
+  await expect(key).toContainText('Not downloaded');
+  await expect(backup).toHaveCount(0);
+  await expect(download).toBeFocused();
+  await download.press('Enter');
+  await expect(key.getByText('Downloaded', { exact: true })).toBeVisible();
+  await expect(key).toContainText('Downloaded on this device');
+  await expect(backup).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Export backup' })).toHaveCount(0);
+  const verify = key.getByRole('button', { name: 'Verify file' });
+  await page.evaluate(() => window.anytermFixture.defer('vault_verify_recovery'));
+  await verify.click();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_verify_recovery', 'VAULT_INVALID_RECOVERY'),
+  );
+  await expect(key.getByRole('alert')).toContainText('invalid');
+  await expect(verify).toBeFocused();
+  await verify.press('Enter');
+  await expect(key.getByRole('status')).toContainText('matches');
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_recover');
+  await key.getByRole('button', { name: 'Replace key' }).click();
+  await expect(editor).toContainText('old key will stop working');
+  await expect(editor.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('vault_save_recovery'));
+  await editor.getByRole('button', { name: 'Save new key' }).click();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_save_recovery', 'VAULT_FILE_ERROR'),
+  );
+  await expect(editor.getByRole('alert')).toBeVisible();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(key.getByText('Downloaded', { exact: true })).toBeVisible();
+  await key.getByRole('button', { name: 'Replace key' }).click();
+  await editor.getByRole('button', { name: 'Save new key' }).click();
+  await expect(key).toContainText('New key saved');
+  await expect(key).not.toContainText(/backup|export/i);
+  await expect(backup).toHaveCount(0);
+  await mode.getByRole('button', { name: 'Lock vault' }).click();
+  await expect(mode.getByText('Locked', { exact: true })).toBeVisible();
+  await expect(password.getByText('Set', { exact: true })).toBeVisible();
+  await expect(key.getByText('Downloaded', { exact: true })).toBeVisible();
+  await mode.getByRole('button', { name: 'Use Recovery Key' }).click();
+  await expect(editor.getByLabel('New master password')).toBeFocused();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(mode.getByRole('button', { name: 'Use Recovery Key' })).toBeFocused();
+});
+
+test('blank Standard setup shows one password and requires acknowledgement before creating the vault', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.addInitScript(() => {
+    let copies = 0;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (value: string) => {
+          if (++copies === 1 || value !== document.querySelector('.vault-setup code')?.textContent)
+            throw new Error('Clipboard unavailable');
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  const master = dialog.getByLabel('Master password', { exact: true });
+  await master.fill('              ');
+  await master.press('Enter');
+  await expect(master).toHaveAttribute('aria-invalid', 'true');
+  await master.clear();
+  await master.press('Enter');
+  await expect(dialog).toHaveAccessibleName('Save your master password');
+  const generated = dialog.locator('code');
+  const displayed = await generated.innerText();
+  expect(/^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){6}$/.test(displayed)).toBe(true);
+  const submit = dialog.getByRole('button', { name: 'Create vault' });
+  await expect(submit).toBeDisabled();
+  await submit.evaluate(node => node.closest('form')?.requestSubmit());
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  const copy = dialog.getByRole('button', { name: 'Copy password' });
+  await expect(copy).toBeFocused();
+  const icon = await copy.locator('svg').boundingBox();
+  const boundsBeforeCopy = await copy.boundingBox();
+  expect(icon!.y).toBeGreaterThanOrEqual(boundsBeforeCopy!.y);
+  await copy.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('Could not copy');
+  await copy.click();
+  await expect(dialog.getByRole('button', { name: 'Password copied' })).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_setup');
+  const saved = dialog.getByRole('checkbox', { name: 'I have saved my master password' });
+  await saved.focus();
+  await saved.press('Space');
+  await expect(submit).toBeEnabled();
+  await page.evaluate(() => window.anytermFixture.defer('vault_setup'));
+  const bounds = await submit.boundingBox();
+  await submit.click();
+  const pending = dialog.getByRole('button', { name: 'Working…' });
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(bounds);
+  await expect(saved).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Set my own password' })).toBeDisabled();
+  await pending.evaluate(node => node.closest('form')?.requestSubmit());
+  await page.evaluate(() =>
+    window.anytermFixture.settle('vault_setup', 'VAULT_KEYCHAIN_UNAVAILABLE'),
+  );
+  await expect(dialog.getByRole('alert')).toContainText('keychain');
+  expect((await generated.innerText()) === displayed).toBe(true);
+  await expect(submit).toBeFocused();
+  await submit.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Download Recovery Key' })).toBeFocused();
+  await expect(dialog.getByText('Set', { exact: true })).toBeVisible();
+  await expect(generated).toHaveCount(0);
+  expect(
+    await page.evaluate(pw => {
+      const attempts = window.anytermFixture.arguments.filter(
+        ([command]) => command === 'vault_setup',
+      );
+      return (
+        attempts.length === 2 &&
+        attempts.every(([, args]) => {
+          const setup = args as { mode: string; passphrase: string };
+          return setup.mode === 'standard' && setup.passphrase === pw;
+        }) &&
+        ![
+          document.body.innerText,
+          JSON.stringify(localStorage),
+          JSON.stringify(sessionStorage),
+        ].some(value => value.includes(pw))
+      );
+    }, displayed),
+  ).toBe(true);
+});
+
+test('generated password can be discarded before Hardened setup and is never automatically copied', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 550 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'zhCN');
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async () => document.body.setAttribute('data-clipboard-used', 'true'),
+      },
+    });
+  });
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  const hardened = dialog.getByRole('radio', { name: /强化模式/ });
+  await hardened.click();
+  const generate = dialog.getByRole('button', { name: '生成主密码' });
+  await generate.click();
+  const first = await dialog.locator('code').innerText();
+  await dialog.getByRole('checkbox').click();
+  await dialog.getByRole('button', { name: '改为自行设置' }).click();
+  await expect(hardened).toBeChecked();
+  await expect(dialog.getByLabel('主密码', { exact: true })).toBeFocused();
+  await expect(dialog.locator('code')).toHaveCount(0);
+  await generate.click();
+  expect((await dialog.locator('code').innerText()) !== first).toBe(true);
+  const saved = dialog.getByRole('checkbox', { name: '我已妥善保存主密码' });
+  await expect(saved).not.toBeChecked();
+  await expect(dialog.getByRole('button', { name: '创建保险库' })).toBeDisabled();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await saved.click();
+  await dialog.getByRole('button', { name: '创建保险库' }).click();
+  await expect(dialog.getByRole('button', { name: '下载恢复密钥' })).toBeVisible();
+  await expect(page.locator('body')).not.toHaveAttribute('data-clipboard-used', 'true');
+  expect(
+    await page.evaluate(() => window.anytermFixture.calls.includes('write_terminal_clipboard')),
+  ).toBe(false);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window.anytermFixture.arguments.find(([cmd]) => cmd === 'vault_setup')?.[1] as {
+            mode: string;
+          }
+        )?.mode,
+    ),
+  ).toBe('hardened');
+});
+
+test('failed generation leaves the vault uncreated and lets the user set a password', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(crypto, 'getRandomValues', {
+      configurable: true,
+      value: () => {
+        throw new Error('Randomness unavailable');
+      },
+    });
+  });
+  await dialog.getByRole('button', { name: 'Generate master password' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Could not generate');
+  await expect(dialog.getByRole('button', { name: 'Create vault' })).toHaveCount(0);
+  await expect(dialog.locator('code')).toBeHidden();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_setup');
+  await page.evaluate(() => Reflect.deleteProperty(crypto, 'getRandomValues'));
+  const back = dialog.getByRole('button', { name: 'Set my own password' });
+  await expect(back).toBeFocused();
+  await back.press('Enter');
+  const master = dialog.getByLabel('Master password', { exact: true });
+  await expect(master).toBeFocused();
+  await master.evaluate(input => {
+    (input as HTMLInputElement).value = 'fixture custom password';
+  });
+  await master.press('Enter');
+  const confirm = dialog.getByLabel('Confirm password');
+  await expect(confirm).toBeFocused();
+  await confirm.fill('fixture custom password');
+  await confirm.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Download Recovery Key' })).toBeVisible();
 });

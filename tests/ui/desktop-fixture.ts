@@ -44,6 +44,11 @@ export const installDesktopFixture = ({
       }
     | undefined,
   hardenedVault = false,
+  freshVault = false,
+  autoUnlockError = null as string | null,
+  hasVaultPassword = hardenedVault,
+  hasRecovery = false,
+  recoveryDownloaded = hasRecovery,
   ultimate = true,
   mobileProfile = false,
   importedAuth = undefined as 'keyFile' | 'agent' | undefined,
@@ -396,7 +401,13 @@ export const installDesktopFixture = ({
   let commandRules: string[] = [];
   let vault = {
     mode: hardenedVault ? 'hardened' : 'standard',
-    locked: hardenedVault,
+    locked: hardenedVault || freshVault || !!autoUnlockError,
+    needsSetup: freshVault,
+    hasPassphrase: hasVaultPassword,
+    autoLock: hardenedVault,
+    autoUnlockError,
+    recoveryAvailable: hasRecovery,
+    recoverySavedAt: (hasRecovery && recoveryDownloaded ? 1753401600 : null) as number | null,
     keychainCleanupPending: false,
   };
   const announceVault = () => {
@@ -709,6 +720,10 @@ export const installDesktopFixture = ({
             return;
           case 'vault_status':
             return vault;
+          case 'vault_retry_device':
+            vault = { ...vault, locked: false, autoUnlockError: null };
+            announceVault();
+            return vault;
           case 'vault_retry_keychain_cleanup':
             vault = { ...vault, keychainCleanupPending: false };
             providerProfiles = providerProfiles.map(p => ({
@@ -716,9 +731,40 @@ export const installDesktopFixture = ({
               legacyKeychainCleanupPending: false,
             }));
             return vault;
+          case 'vault_verify_recovery':
+            return vault;
+          case 'vault_save_recovery':
+            vault = { ...vault, recoveryAvailable: true, recoverySavedAt: 1767312000 };
+            announceVault();
+            return vault;
+          case 'vault_recover':
+            vault = {
+              ...vault,
+              locked: false,
+              needsSetup: false,
+              mode: 'hardened',
+              autoUnlockError: null,
+              recoveryAvailable: true,
+              hasPassphrase: true,
+              autoLock: true,
+            };
+            announceVault();
+            return vault;
+          case 'vault_set_auto_lock':
+            vault = { ...vault, autoLock: !!args.enabled };
+            announceVault();
+            return vault;
+          case 'vault_setup':
           case 'vault_change_mode':
             if (args.mode) {
-              vault = { ...vault, mode: args.mode, locked: false };
+              vault = {
+                ...vault,
+                mode: args.mode,
+                locked: false,
+                needsSetup: false,
+                hasPassphrase: !!args.passphrase || vault.hasPassphrase,
+                autoLock: args.mode === 'hardened',
+              };
               announceVault();
             }
             return vault;
@@ -729,7 +775,7 @@ export const installDesktopFixture = ({
             if (args.passphrase !== 'test fixture passphrase') {
               throw new Error('VAULT_INVALID_PASSPHRASE');
             }
-            vault = { ...vault, locked: false };
+            vault = { ...vault, locked: false, autoUnlockError: null };
             announceVault();
             return vault;
           case 'ssh_route_allowed':
