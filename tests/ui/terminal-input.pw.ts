@@ -46,10 +46,23 @@ test('desktop draft owns IME, survives switches, keeps terminal reports and send
   await expect(draft(page)).toHaveValue('echo 中文');
   await output(page, prompt);
   await expect(button(page, 'Run')).toBeEnabled();
+  await page.clock.install();
   await draft(page).dispatchEvent('compositionstart');
   await draft(page).press('Control+Enter');
   await expect(button(page, 'Run')).toBeDisabled();
-  await draft(page).dispatchEvent('compositionend', { data: '中文' });
+  await draft(page).evaluate(field => {
+    field.dispatchEvent(new CompositionEvent('compositionend', { data: '中文', bubbles: true }));
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  // A deliberate retry must fall outside the 100 ms IME commit guard.
+  await page.clock.fastForward(101);
   expect(await writes(page)).toEqual([]);
   await output(page, '\x1b[6n');
   await expect
