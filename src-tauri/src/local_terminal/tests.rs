@@ -208,13 +208,10 @@ async fn shutdown_waits_for_sessions_to_exit() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn unix_reader_exits_promptly_when_background_child_keeps_slave_open() {
-    let mut command = shells::command("bash")
-        .await
-        .or(shells::command("zsh").await)
-        .unwrap();
-    command.args(["-c", "sleep 5 &"]);
+#[test]
+fn unix_reader_exits_promptly_when_background_child_keeps_slave_open() {
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.args(["-c", "trap '' HUP; sleep 5 &"]);
     let pair = native_pty_system().openpty(size(80, 24)).unwrap();
     let (reader, _writer) = pty_io(&*pair.master).unwrap();
     let (wake_rx, wake_tx) = wake_pair().unwrap();
@@ -230,8 +227,9 @@ async fn unix_reader_exits_promptly_when_background_child_keeps_slave_open() {
         }
     });
 
-    let started = Instant::now();
     reap(&mut *child, stop_signal);
+    // The reader's shutdown deadline starts when the shell exits, excluding shell startup.
+    let started = Instant::now();
     exited.store(true, Ordering::Release);
     drop(wake_tx);
     reader_thread.join().unwrap();
