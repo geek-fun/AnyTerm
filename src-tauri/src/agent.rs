@@ -994,19 +994,24 @@ impl TerminalAgentExecutor<'_> {
     }
 
     fn evaluate_tool(&self, name: &str, args: &Value) -> Result<(RiskLevel, bool), String> {
-        if name == RUN_COMMAND
-            && args
-                .get("background")
-                .is_some_and(|b| !b.is_boolean() || self.connection_id == LOCAL_CONNECTION_ID)
-        {
-            return Err("Background execution requires SSH.".into());
+        let background = name == RUN_COMMAND
+            && crate::jobs::background(args, self.connection_id == LOCAL_CONNECTION_ID)?;
+        let mut policy_name = name;
+        let mut rule = session_rule(&self.db, &self.thread_id, name)?;
+        if name == crate::jobs::JOB {
+            crate::jobs::validate_action(args)?;
+            let run_rule = session_rule(&self.db, &self.thread_id, RUN_COMMAND)?;
+            if self.permissions.capability_override(RUN_COMMAND) == Some("deny")
+                || run_rule.as_deref() == Some("deny_always")
+            {
+                return Err("POLICY_DENIED[host_policy]: Command access is disabled.".to_owned());
+            }
+            if self.permissions.capability_override(name).is_none() {
+                policy_name = RUN_COMMAND;
+            }
+            rule = rule.or(run_rule);
         }
-        let policy_name = if name == crate::jobs::JOB {
-            RUN_COMMAND
-        } else {
-            name
-        };
-        let session_rule = session_rule(&self.db, &self.thread_id, policy_name)?;
+        let session_rule = rule;
         if name == SFTP_WRITE {
             sftp::FileWrite::parse(args)?;
         }
@@ -1061,9 +1066,7 @@ impl TerminalAgentExecutor<'_> {
         };
 
         match outcome {
-            ConfirmationOutcome::AutoApprove => {
-                Ok((risk, name == RUN_COMMAND && args["background"] == true))
-            }
+            ConfirmationOutcome::AutoApprove => Ok((risk, background)),
             ConfirmationOutcome::RequireConfirmation { .. } => Ok((risk, true)),
             ConfirmationOutcome::PolicyDenied { reason, source } => {
                 Err(format!("POLICY_DENIED[{source}]: {reason}"))

@@ -545,7 +545,7 @@ async fn ssh_disconnect(
     session_id: String,
 ) -> Result<(), String> {
     runtime.cancel(&session_id);
-    app.state::<jobs::Jobs>().cancel_session(&session_id);
+    app.state::<jobs::Jobs>().disconnect_session(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
     if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
         recorder.close(&app, &session_id).await;
@@ -730,6 +730,7 @@ fn main() {
             jobs::cancel_terminal_job,
             shell_integration::ssh_tmux_sessions,
             shell_integration::redact_terminal_block,
+            shell_integration::request_terminal_notifications,
             shell_integration::notify_terminal_completion,
             storage::vault_status,
             storage::vault_unlock,

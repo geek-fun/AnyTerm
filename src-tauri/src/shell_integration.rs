@@ -55,7 +55,7 @@ async fn discover(
             uuid::Uuid::new_v4().simple()
         )
     } else {
-        format!("tmux list-sessions -F {FORMAT}")
+        format!("env LC_MESSAGES=C tmux list-sessions -F {FORMAT}")
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut channel = handle
@@ -139,7 +139,7 @@ fn quote(value: &str) -> String {
 }
 
 // Only used when an operator explicitly selects a shell. No commands are typed into
-// an existing PTY or appended to startup files. OSC 633 P uses a raw absolute path.
+// an existing PTY or appended to startup files. Escape literal backslashes before OSC 633 decoding.
 pub(crate) fn launch(shell: Shell) -> String {
     match shell {
         Shell::Bash => {
@@ -147,7 +147,7 @@ pub(crate) fn launch(shell: Shell) -> String {
 [[ ! -r ~/.bashrc ]] || source ~/.bashrc
 __anyterm_prompt() {
   local rc=$?
-  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "$PWD"
+  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "${PWD//\\/\\\\}"
   return "$rc"
 }
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
@@ -167,18 +167,20 @@ PS0=$'\e]133;C\a'"${PS0-}"
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/anyterm.XXXXXXXX")
 trap 'rm -f "$dir/.zshrc"; rmdir "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
 cat >"$dir/.zshrc" <<'AT_ZSH'
 ZDOTDIR=$AT_ORIGINAL_ZDOTDIR
 unset AT_ORIGINAL_ZDOTDIR
 [[ ! -r "$ZDOTDIR/.zshrc" ]] || source "$ZDOTDIR/.zshrc"
 __anyterm_precmd() {
   local rc=$?
-  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "$PWD"
+  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "${PWD//\\/\\\\}"
   return "$rc"
 }
 __anyterm_preexec() { printf '\033]133;C\007'; }
-precmd_functions=(__anyterm_precmd $precmd_functions)
-preexec_functions=(__anyterm_preexec $preexec_functions)
+typeset -ga precmd_functions preexec_functions
+precmd_functions=(__anyterm_precmd "${precmd_functions[@]}")
+preexec_functions=(__anyterm_preexec "${preexec_functions[@]}")
 PROMPT+=$'%{\033]133;B\007%}'
 AT_ZSH
 export AT_ORIGINAL_ZDOTDIR="${ZDOTDIR:-$HOME}"
@@ -196,7 +198,12 @@ function __anyterm_end --on-event fish_postexec
   printf '\033]133;D;%s\007' $status
 end
 function __anyterm_prompt --on-event fish_prompt
-  printf '\033]633;P;Cwd=%s\007\033]133;A\007' "$PWD"
+  printf '\033]633;P;Cwd=%s\007\033]133;A\007' (string replace -a '\\' '\\\\' -- "$PWD")
+end
+functions --copy fish_prompt __anyterm_original_prompt
+function fish_prompt
+  __anyterm_original_prompt
+  printf '\033]133;B\007'
 end
 "#;
             format!("exec fish -i -C {}", quote(script))
@@ -208,6 +215,15 @@ end
 pub(crate) fn redact_terminal_block(text: String) -> String {
     let text = crate::terminal_context::redact(&text);
     text[..text.floor_char_boundary(11 * 1024)].to_owned()
+}
+
+#[tauri::command]
+pub(crate) fn request_terminal_notifications(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    match app.notification().request_permission() {
+        Ok(PermissionState::Granted) => Ok(()),
+        _ => Err("NOTIFICATION_DENIED".into()),
+    }
 }
 
 #[tauri::command]
@@ -284,7 +300,8 @@ mod tests {
         }
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
             let mut channel = open(&handle, launch(shell)).await;
-            wait_for(&mut channel, "\x1b]133;A").await;
+            let prompt = wait_for(&mut channel, "\x1b]133;B").await;
+            assert!(prompt.contains("\x1b]133;A"), "{prompt:?}");
             channel
                 .data(&b"cd /tmp; echo sample; false\r"[..])
                 .await
@@ -294,6 +311,14 @@ mod tests {
                 output.contains("\x1b]133;C") && output.contains("\x1b]133;D;1"),
                 "{output:?}"
             );
+            let dir = format!("at-{}\\x3b", uuid::Uuid::new_v4());
+            let create = format!("mkdir '{dir}' && cd '{dir}'\r");
+            channel.data(create.as_bytes()).await.unwrap();
+            let escaped = dir.replace('\\', "\\\\");
+            wait_for(&mut channel, &format!("\x1b]633;P;Cwd=/tmp/{escaped}\x07")).await;
+            let cleanup = format!("cd ..; rmdir '{dir}'\r");
+            channel.data(cleanup.as_bytes()).await.unwrap();
+            wait_for(&mut channel, "\x1b]133;D;0").await;
             channel.data(&b"exit\r"[..]).await.unwrap();
             let _ = channel.close().await;
         }

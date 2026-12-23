@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
     },
     time::Instant,
 };
@@ -19,6 +19,28 @@ const NOT_FOUND: &str = "Job unavailable for this caller or terminal.";
 const MAX_RUNNING: usize = 6;
 const LIMIT: usize = 32;
 const TIME_LIMIT: u64 = 24 * 60 * 60;
+
+pub(crate) fn background(args: &Value, local: bool) -> Result<bool, &'static str> {
+    match args.get("background") {
+        None | Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) if local => Err("Background execution requires SSH."),
+        Some(Value::Bool(true)) => Ok(true),
+        _ => Err("background must be a boolean."),
+    }
+}
+
+pub(crate) fn validate_action(args: &Value) -> Result<(), &'static str> {
+    if !matches!(args["action"].as_str(), Some("status" | "cancel")) {
+        return Err("Expected status or cancel.");
+    }
+    if args["job_id"]
+        .as_str()
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err("job_id is required.");
+    }
+    Ok(())
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Owner {
@@ -46,6 +68,7 @@ struct Job {
     command: String,
     started: Instant,
     cancel: watch::Sender<bool>,
+    disconnected: bool,
     state: JobState,
 }
 
@@ -53,6 +76,7 @@ enum JobState {
     Running(Arc<Progress>),
     Finished {
         status: &'static str,
+        error: Option<String>,
         code: Option<i64>,
         elapsed: u64,
         bytes: u64,
@@ -64,15 +88,29 @@ impl Job {
     fn running(&self) -> bool {
         matches!(self.state, JobState::Running(_))
     }
+    fn stop(&mut self, disconnected: bool) {
+        if self.running() && !*self.cancel.borrow() {
+            self.disconnected = disconnected;
+            self.cancel.send_replace(true);
+        }
+    }
     fn view(&self) -> Value {
-        let (state, code, elapsed, bytes, output) = match &self.state {
+        let (state, code, elapsed, bytes, output, error) = match &self.state {
             JobState::Finished {
                 status,
                 code,
                 elapsed,
                 bytes,
                 output,
-            } => (*status, *code, *elapsed, *bytes, output.clone()),
+                error,
+            } => (
+                *status,
+                *code,
+                *elapsed,
+                *bytes,
+                output.clone(),
+                error.as_deref(),
+            ),
             JobState::Running(progress) => (
                 if *self.cancel.borrow() {
                     "stopping"
@@ -83,6 +121,7 @@ impl Job {
                 self.started.elapsed().as_millis() as u64,
                 progress.bytes.load(Ordering::Relaxed),
                 progress.output.excerpt(),
+                None,
             ),
         };
         json!({
@@ -95,7 +134,8 @@ impl Job {
             "exit_status": code,
             "duration_ms": elapsed,
             "bytes": bytes,
-            "output": output
+            "output": output,
+            "error": error
         })
     }
 }
@@ -104,33 +144,27 @@ impl Job {
 pub(crate) struct Jobs(Mutex<VecDeque<Job>>);
 
 impl Jobs {
-    pub fn cancel_session(&self, session: &str) {
-        for job in self
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|j| j.session == session && j.running())
-        {
-            job.cancel.send_replace(true);
+    fn lock(&self) -> MutexGuard<'_, VecDeque<Job>> {
+        // Teardown must still stop live channels if a previous caller panicked.
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn disconnect_session(&self, session: &str) {
+        for job in self.lock().iter_mut().filter(|j| j.session == session) {
+            job.stop(true);
         }
     }
 
     pub fn access(&self, owner: &Owner, session: &str, args: &Value) -> Result<Value, String> {
+        validate_action(args)?;
         let id = args["job_id"].as_str().ok_or(NOT_FOUND)?;
-        let jobs = self.0.lock().unwrap();
+        let mut jobs = self.lock();
         let job = jobs
-            .iter()
+            .iter_mut()
             .find(|j| j.id == id && j.session == session && &j.owner == owner)
             .ok_or(NOT_FOUND)?;
-        match args["action"].as_str() {
-            Some("status") => {}
-            Some("cancel") => {
-                if job.running() {
-                    job.cancel.send_replace(true);
-                }
-            }
-            _ => return Err("Expected status or cancel.".into()),
+        if args["action"] == "cancel" {
+            job.stop(false);
         }
         Ok(job.view())
     }
@@ -138,18 +172,40 @@ impl Jobs {
 
 #[tauri::command]
 pub(crate) async fn terminal_jobs(jobs: State<'_, Jobs>) -> Result<Vec<Value>, String> {
-    let jobs = jobs.0.lock().map_err(|_| "Job state unavailable.")?;
+    let jobs = jobs.lock();
     Ok(jobs.iter().map(Job::view).collect())
 }
 
 #[tauri::command]
-pub(crate) fn cancel_terminal_job(jobs: State<'_, Jobs>, job_id: String) -> Result<(), String> {
-    let jobs = jobs.0.lock().unwrap();
-    let job = jobs.iter().find(|job| job.id == job_id).ok_or(NOT_FOUND)?;
-    if job.running() {
-        job.cancel.send_replace(true);
-    }
+pub(crate) fn cancel_terminal_job(
+    app: AppHandle,
+    jobs: State<'_, Jobs>,
+    job_id: String,
+) -> Result<(), String> {
+    jobs.lock()
+        .iter_mut()
+        .find(|job| job.id == job_id)
+        .ok_or(NOT_FOUND)?
+        .stop(false);
+    let _ = app.emit("terminal-jobs-changed", ());
     Ok(())
+}
+
+fn outcome(
+    disconnected: bool,
+    code: Option<i64>,
+    error: Option<&str>,
+) -> (&'static str, Option<String>) {
+    match (code, error) {
+        (Some(0), _) => ("completed", None),
+        (Some(_), _) => ("failed", None),
+        _ if disconnected || error == Some(ai_permissions::DISCONNECTED) => ("disconnected", None),
+        (_, Some("cancelled")) => ("cancelled", None),
+        (_, Some(ai_permissions::REVOKED)) => ("revoked", None),
+        (_, Some(message)) if message.contains("timed out") => ("timeout", None),
+        (_, Some(message)) => ("failed", Some(terminal_context::redact(message))),
+        _ => ("unknown", None),
+    }
 }
 
 pub(crate) async fn start(
@@ -163,26 +219,54 @@ pub(crate) async fn start(
 ) -> Result<Value, String> {
     let label = target.label();
     let db = app.state::<agent::Runtime>().database(app).await?.clone();
-    if !app
-        .state::<SshSessions>()
-        .0
-        .lock()
-        .await
-        .get(session)
-        .is_some_and(|s| s.connection_id == connection && s.host_identity == target)
-        || crate::hosts::review_identity(app, connection)? != target
-        || !allowed(app)
-        || !account::check_current(app)
-    {
+    let command = command.to_owned();
+    let connection = connection.to_owned();
+    // Both policy and identity reads can block on the vault or SQLite. Never
+    // hold a session lock while waiting for them, including at job admission.
+    let check = {
+        let app = app.clone();
+        let connection = connection.clone();
+        let command = command.clone();
+        let target = target.clone();
+        let validate = Arc::new(move || {
+            account::check_current(&app)
+                && allowed(&app)
+                && app
+                    .state::<terminal_context::CommandPolicy>()
+                    .validate(&command)
+                    .is_ok()
+                && crate::hosts::review_identity(&app, &connection)
+                    .ok()
+                    .as_ref()
+                    == Some(&target)
+        });
+        move || {
+            let validate = validate.clone();
+            async move {
+                tokio::task::spawn_blocking(move || validate())
+                    .await
+                    .unwrap_or(false)
+            }
+        }
+    };
+    if !check().await {
         return Err(NOT_FOUND.into());
     }
     let id = Uuid::new_v4().to_string();
     let progress = Arc::new(Progress::default());
     let (cancel, rx) = watch::channel(false);
-    let display = terminal_context::redact(command);
+    let display = terminal_context::redact(&command);
     let initial = {
+        let sessions = app.state::<SshSessions>();
+        let live = sessions.0.lock().await;
+        if !live
+            .get(session)
+            .is_some_and(|s| s.connection_id == connection && s.host_identity == target)
+        {
+            return Err(NOT_FOUND.into());
+        }
         let jobs = app.state::<Jobs>();
-        let mut list = jobs.0.lock().unwrap();
+        let mut list = jobs.lock();
         if list.iter().filter(|j| j.running()).count() >= MAX_RUNNING {
             return Err("Background job limit reached.".into());
         }
@@ -200,6 +284,7 @@ pub(crate) async fn start(
             started: Instant::now(),
             state: JobState::Running(progress.clone()),
             cancel,
+            disconnected: false,
         };
         let view = job.view();
         list.push_front(job);
@@ -207,22 +292,8 @@ pub(crate) async fn start(
     };
     let _ = app.emit("terminal-jobs-changed", ());
     let app = app.clone();
-    let connection = connection.to_owned();
     let session = session.to_owned();
-    let command = command.to_owned();
     tauri::async_runtime::spawn(async move {
-        let check = || {
-            account::check_current(&app)
-                && allowed(&app)
-                && app
-                    .state::<terminal_context::CommandPolicy>()
-                    .validate(&command)
-                    .is_ok()
-                && crate::hosts::review_identity(&app, &connection)
-                    .ok()
-                    .as_ref()
-                    == Some(&target)
-        };
         let sessions = app.state::<SshSessions>();
         let res = ai_permissions::run_channel(
             &sessions,
@@ -237,34 +308,34 @@ pub(crate) async fn start(
         )
         .await;
         let code = res.as_ref().ok().and_then(|v| v["exit_status"].as_i64());
-        let status = match (&res, code) {
-            (Ok(_), Some(0)) => "completed",
-            (Ok(_), Some(_)) => "failed",
-            (Err(e), _) if e == "cancelled" => "cancelled",
-            (Err(e), _) if e.contains("revoked") => "revoked",
-            (Err(e), _) if e.contains("timed out") => "timeout",
-            _ => "unknown",
-        };
         let output = progress.output.excerpt();
-        let duration = {
+        let (duration, status) = {
             let jobs = app.state::<Jobs>();
-            let mut list = jobs.0.lock().unwrap();
+            let mut list = jobs.lock();
             let Some(job) = list.iter_mut().find(|j| j.id == id) else {
                 return;
             };
+            let (status, error) = outcome(
+                job.disconnected,
+                code,
+                res.as_ref().err().map(String::as_str),
+            );
             let ms = job.started.elapsed().as_millis() as u64;
             let bytes = progress.bytes.load(Ordering::Relaxed);
             job.state = JobState::Finished {
                 status,
+                error,
                 code,
                 elapsed: ms,
                 bytes,
                 output,
             };
-            ms
+            (ms, status)
         };
         let _ = app.emit("terminal-jobs-changed", ());
-        let _ = app.emit("terminal-job-finished", status);
+        if !matches!(status, "cancelled" | "disconnected") {
+            let _ = app.emit("terminal-job-finished", status);
+        }
         let (kind, actor) = match owner {
             Owner::Assistant(_) => ("assistant", "Terminal Assistant".to_owned()),
             Owner::Mcp(name, _) => ("mcp", name),
@@ -285,7 +356,11 @@ pub(crate) async fn start(
                 "approved",
                 code,
                 Some(duration as i64),
-                res.err(),
+                if status == "disconnected" {
+                    Some(ai_permissions::DISCONNECTED.into())
+                } else {
+                    res.err()
+                },
             ),
         )
         .await;
@@ -298,6 +373,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn foreground_and_background_flags_are_unambiguous() {
+        assert_eq!(background(&json!({}), true), Ok(false));
+        assert_eq!(background(&json!({"background": false}), true), Ok(false));
+        assert_eq!(background(&json!({"background": true}), false), Ok(true));
+        assert!(background(&json!({"background": true}), true).is_err());
+        for flag in [json!(1), json!("false"), Value::Null] {
+            assert!(background(&json!({"background": flag}), false).is_err());
+        }
+    }
+
+    #[test]
+    fn distinguish_disconnect_revocation_and_channel_errors() {
+        assert_eq!(outcome(true, None, Some("cancelled")).0, "disconnected");
+        assert_eq!(
+            outcome(false, None, Some(ai_permissions::DISCONNECTED)).0,
+            "disconnected"
+        );
+        assert_eq!(
+            outcome(false, None, Some(ai_permissions::REVOKED)).0,
+            "revoked"
+        );
+        assert_eq!(outcome(false, None, Some("cancelled")).0, "cancelled");
+        assert_eq!(
+            outcome(false, None, Some("The host declined the command.")),
+            ("failed", Some("The host declined the command.".into()))
+        );
+        assert_eq!(outcome(true, Some(0), None).0, "completed");
+    }
+
+    #[test]
     fn status_and_cancel_require_the_original_caller_and_tab() {
         let jobs = Jobs::default();
         let (cancel, rx) = watch::channel(false);
@@ -305,7 +410,7 @@ mod tests {
         let progress = Arc::new(Progress::default());
         progress.output.append(b"API_TOKEN=test\n");
         progress.add(15);
-        jobs.0.lock().unwrap().push_back(Job {
+        jobs.lock().push_back(Job {
             id: "ticket".into(),
             session: "tab".into(),
             owner: owner.clone(),
@@ -314,6 +419,7 @@ mod tests {
             started: Instant::now(),
             state: JobState::Running(progress),
             cancel,
+            disconnected: false,
         });
         let args = json!({"action":"cancel","job_id":"ticket"});
         assert!(jobs
@@ -335,5 +441,17 @@ mod tests {
             "stopping"
         );
         assert!(*rx.borrow());
+        jobs.disconnect_session("tab");
+        assert!(
+            !jobs.lock()[0].disconnected,
+            "user cancellation won the race"
+        );
+        let (new_cancel, new_rx) = watch::channel(false);
+        jobs.lock()[0].cancel = new_cancel;
+        jobs.disconnect_session("other");
+        assert!(!*new_rx.borrow());
+        jobs.disconnect_session("tab");
+        assert!(*new_rx.borrow());
+        assert!(jobs.lock()[0].disconnected);
     }
 }
