@@ -57,6 +57,8 @@ export const installDesktopFixture = ({
   jumpHost = false,
   routeAllowed = true,
   largeHostLibrary = false,
+  importHostCount = 1,
+  importWithJump = false,
   echoTerminalInput = false,
   localCursorReport = false,
   monitoringHosts = 0,
@@ -666,19 +668,29 @@ export const installDesktopFixture = ({
           case 'preview_host_import':
             return {
               version: 1,
-              hosts: [
-                {
-                  id: 'imported',
-                  name: 'Build runner',
-                  host: 'runner.example.test',
-                  port: 2222,
-                  username: 'build',
-                  authMethod: 'keyFile',
-                  identityFile: '~/.ssh/build_key',
-                  keepaliveSeconds: 45,
-                  sshOptions: ['FutureDirective preserved'],
-                },
-              ],
+              hosts: Array.from({ length: importHostCount }, (_, index) =>
+                index
+                  ? {
+                      id: `node-${index}`,
+                      name: `Node ${index}`,
+                      host: `node-${index}.example.test`,
+                      port: 22,
+                      username: 'demo',
+                      authMethod: 'password',
+                      routeHops: importWithJump && index === 1 ? ['node-2'] : [],
+                    }
+                  : {
+                      id: 'imported',
+                      name: 'Build runner',
+                      host: 'runner.example.test',
+                      port: 2222,
+                      username: 'build',
+                      authMethod: 'keyFile',
+                      identityFile: '~/.ssh/build_key',
+                      keepaliveSeconds: 45,
+                      sshOptions: ['FutureDirective preserved'],
+                    },
+              ),
             };
           case 'import_hosts':
             for (const host of args.archive?.hosts ?? [])
@@ -785,16 +797,6 @@ export const installDesktopFixture = ({
           case 'unpin_ssh_host':
             fingerprint = null;
             return;
-          case 'list_ssh_config_hosts':
-            return [
-              {
-                host: 'fixture-ssh',
-                hostName: 'fixture.example.test',
-                port: 2202,
-                user: 'tester',
-                identityFile: '/test/key',
-              },
-            ];
           case 'ssh_test_connection':
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');

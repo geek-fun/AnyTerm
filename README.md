@@ -59,7 +59,9 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 - **Connect from the list** — pick a saved connection and it opens in a terminal tab
 - **Tabs** — keep up to 10 tabs open and switch between them without leaving the app
 
-Use **Home → + → Import hosts** to preview named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
+Use **Home → + → Import hosts** to preview an AnyTerm JSON file, named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
+
+Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **OpenSSH · ~/.ssh/config** in **Import hosts** and click **Preview**. Keep passwords and private keys in AnyTerm Keychains. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
 
 **Export hosts** writes an AnyTerm JSON file with connection settings, groups, tags, markers, and jump routes. Keychains and private key material stay on the original machine. After importing on another machine, link the appropriate keychains and update any local file paths.
 

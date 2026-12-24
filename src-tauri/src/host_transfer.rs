@@ -116,50 +116,55 @@ impl Archive {
         }
     }
 
-    fn into_saved(self) -> Result<Vec<Host>, &'static str> {
+    fn validate(&self) -> Result<(), &'static str> {
         if self.version != VERSION {
             return Err("HOST_IMPORT_VERSION");
         }
         if self.hosts.len() > MAX_HOSTS {
             return Err(TOO_LARGE);
         }
+        // Preview selection and route remapping both rely on unique archive IDs.
+        let ids: HashSet<_> = self.hosts.iter().map(|host| &host.id).collect();
+        if ids.len() != self.hosts.len() {
+            return Err(INVALID);
+        }
+        let has_text =
+            |value: &str| !value.trim().is_empty() && !value.contains(['\r', '\n', '\0']);
+        for host in &self.hosts {
+            let mut seen = HashSet::new();
+            if !has_text(&host.id)
+                || !has_text(&host.name)
+                || !has_text(&host.host)
+                || host.username.contains(['\r', '\n', '\0'])
+                || host.port == 0
+                || host.keepalive_seconds.is_some_and(|seconds| seconds < 5)
+                || host
+                    .route_hops
+                    .iter()
+                    .any(|hop| *hop == host.id || !ids.contains(hop) || !seen.insert(hop))
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(())
+    }
+
+    fn into_saved(self) -> Result<Vec<Host>, &'static str> {
+        self.validate()?;
         let ids: HashMap<_, _> = self
             .hosts
             .iter()
             .map(|host| (host.id.clone(), Uuid::new_v4().to_string()))
             .collect();
-        if ids.len() != self.hosts.len() {
-            return Err(INVALID);
-        }
-        self.hosts
+        let hosts = self
+            .hosts
             .into_iter()
             .map(|mut host| {
-                let has_text =
-                    |value: &str| !value.trim().is_empty() && !value.contains(['\r', '\n', '\0']);
-                if !has_text(&host.id)
-                    || !has_text(&host.name)
-                    || !has_text(&host.host)
-                    || host.username.contains(['\r', '\n', '\0'])
-                    || host.port == 0
-                    || host.keepalive_seconds.is_some_and(|seconds| seconds < 5)
-                {
-                    return Err(INVALID);
-                }
-                let mut seen = HashSet::new();
-                let route_hops = host
-                    .route_hops
-                    .iter()
-                    .map(|hop| {
-                        if *hop == host.id || !seen.insert(hop) {
-                            return Err(INVALID);
-                        }
-                        ids.get(hop).cloned().ok_or(INVALID)
-                    })
-                    .collect::<Result<_, _>>()?;
+                let route_hops = host.route_hops.iter().map(|hop| ids[hop].clone()).collect();
                 host.details
                     .ssh_options
                     .retain(|line| openssh::can_store(line));
-                Ok(Host {
+                Host {
                     id: ids[&host.id].clone(),
                     name: host.name,
                     target: HostTarget {
@@ -177,9 +182,10 @@ impl Archive {
                     }
                     .normalized(),
                     details: host.details,
-                })
+                }
             })
-            .collect()
+            .collect();
+        Ok(hosts)
     }
 }
 
@@ -248,44 +254,6 @@ fn parse_file(path: &Path, source: Source) -> Result<Archive, &'static str> {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Alias {
-    host: String,
-    host_name: String,
-    port: u16,
-    user: String,
-    identity_file: Option<String>,
-    keepalive_seconds: Option<u32>,
-    ssh_options: Vec<String>,
-}
-
-#[tauri::command]
-pub(crate) async fn list_ssh_config_hosts() -> Result<Vec<Alias>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = local_ssh_config()?;
-        if !path.try_exists().map_err(|_| READ_FAILED)? {
-            return Ok(Vec::new());
-        }
-        Ok(parse_file(&path, Source::OpenSshDefault)?
-            .hosts
-            .into_iter()
-            .map(|host| Alias {
-                host: host.name,
-                host_name: host.host,
-                port: host.port,
-                user: host.username,
-                identity_file: host.identity_file,
-                keepalive_seconds: host.keepalive_seconds,
-                ssh_options: host.details.ssh_options,
-            })
-            .collect())
-    })
-    .await
-    .map_err(|_| READ_FAILED)?
-    .map_err(str::to_owned)
-}
-
 #[tauri::command]
 pub(crate) async fn preview_host_import(
     app: AppHandle,
@@ -331,12 +299,7 @@ pub(crate) async fn preview_host_import(
                 archive
             }
         };
-        if archive.version != VERSION {
-            return Err("HOST_IMPORT_VERSION");
-        }
-        if archive.hosts.len() > MAX_HOSTS {
-            return Err(TOO_LARGE);
-        }
+        archive.validate()?;
         Ok(Some(archive))
     })
     .await

@@ -133,7 +133,7 @@ const launch = (event: Event) => {
 <style scoped>
 .app-main-bar {
   grid-template-columns:
-    max(14px, var(--app-traffic-light-clearance, 0px)) auto minmax(0, 1fr)
+    var(--app-bar-inset, 14px) auto minmax(0, 1fr)
     auto auto auto;
   padding-inline-end: 10px;
 }

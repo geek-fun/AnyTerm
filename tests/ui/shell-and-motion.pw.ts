@@ -90,21 +90,70 @@ test('all five routes share a unified 40px top bar and desktop right columns rea
   await expect(page.locator('.settings-panel-header p')).toHaveCount(0);
 });
 
-test('macOS shell reserves 40px traffic-light clearance on sidebar and hides native buttons', async ({
+test('macOS keeps the sidebar control beside the traffic lights as the rail shrinks', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1200, height: 800 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.addInitScript(installDesktopFixture, { platform: 'macos' });
   await page.goto('/');
-  await expect(page.locator('.sidebar-traffic-inset')).toBeVisible();
-  expect((await page.locator('.sidebar-traffic-inset').boundingBox())?.height).toBe(40);
+  const toggle = page.getByRole('button', { name: /sidebar/ });
+  const home = page.getByRole('link', { name: 'Home', exact: true });
+  const title = page.getByRole('heading', { name: 'Home', exact: true });
+  await expect(toggle).toHaveAccessibleName('Collapse sidebar');
+  await expect(toggle).toHaveAttribute('aria-controls', 'app-navigation');
   await expect(page.locator('.window-controls')).toHaveCount(0);
+  const anchor = (await toggle.boundingBox())!;
+  expect(anchor.x).toBeGreaterThanOrEqual(84);
+  expect(anchor.y + anchor.height / 2).toBe(20);
+  expect((await home.boundingBox())!.y).toBe(48);
+  await toggle.hover();
+  await expect(page.getByRole('tooltip', { includeHidden: true })).toHaveText('Collapse sidebar');
+  await page.mouse.down();
+  expect(await toggle.evaluate(el => getComputedStyle(el, '::after').opacity)).not.toBe('0');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await page.mouse.up();
+  await expect(toggle).toHaveAccessibleName('Expand sidebar');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(await toggle.boundingBox()).toEqual(anchor);
+  expect((await title.boundingBox())!.x).toBeGreaterThanOrEqual(anchor.x + anchor.width + 8);
+  expect((await home.boundingBox())!.y).toBe(48);
+  await expect(page.locator('.app-shell')).toHaveCSS('transition-duration', '0s');
+  await page.keyboard.press('Tab');
+  await expect(home).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveCSS('outline-width', '2px');
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(await toggle.boundingBox()).toEqual(anchor);
+  await expect(toggle).toBeFocused();
+});
 
-  // Compact macOS keeps traffic-light clearance on row 1 only so row 2 nav uses full width
+test('compact macOS keeps the toggle above the full-width navigation and centers icons', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 400, height: 680 });
-  const navBox = (await page.locator('#app-navigation').boundingBox())!;
+  await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+  await page.addInitScript(installDesktopFixture, { platform: 'macos' });
+  await page.goto('/');
+  const toggle = page.getByRole('button', { name: '隐藏导航文字' });
+  const anchor = (await toggle.boundingBox())!;
+  expect(anchor.x).toBeGreaterThanOrEqual(84);
+  const nav = page.locator('#app-navigation');
+  const navBox = (await nav.boundingBox())!;
   expect(navBox.x).toBeLessThan(24);
   expect(navBox.width).toBeGreaterThan(360);
+  expect(navBox.y).toBeGreaterThanOrEqual(anchor.y + anchor.height);
+  await toggle.click();
+  expect(await page.getByRole('button', { name: '显示导航文字' }).boundingBox()).toEqual(anchor);
+  const links = nav.getByRole('link');
+  await expect(links).toHaveCount(4);
+  for (const link of await links.all()) {
+    const box = (await link.boundingBox())!;
+    const icon = (await link.locator('svg').boundingBox())!;
+    expect(Math.abs(icon.x + icon.width / 2 - box.x - box.width / 2)).toBeLessThan(1);
+  }
 });
 
 test('empty Home renders minimal landing state without redundant table headers or lines', async ({
@@ -127,7 +176,14 @@ test('Windows shell mounts window controls at top-rightmost visible pane and kee
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.addInitScript(installDesktopFixture, { platform: 'windows' });
   await page.goto('/');
-  await expect(page.locator('.sidebar-traffic-inset')).toHaveCount(0);
+  const toggle = page.getByRole('button', { name: /sidebar/ });
+  const anchor = (await toggle.boundingBox())!;
+  const homeIcon = (await page.locator('#app-navigation a svg').first().boundingBox())!;
+  expect(anchor.x + anchor.width / 2).toBe(homeIcon.x + homeIcon.width / 2);
+  expect(anchor.y + anchor.height / 2).toBe(20);
+  await toggle.click();
+  await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
+  expect(await toggle.boundingBox()).toEqual(anchor);
   const winClose = page.getByRole('button', { name: 'Close', exact: true });
   await expect(winClose).toBeVisible();
   const winCloseBox = (await winClose.boundingBox())!;
@@ -157,7 +213,7 @@ test('Linux shell mounts window controls and 8 edge resize handles', async ({ pa
   await page.setViewportSize({ width: 385, height: 641 });
   const main = page.getByRole('main');
   const top = (await main.boundingBox())!.y;
-  const toggle = page.getByRole('button', { name: /sidebar/ });
+  const toggle = page.getByRole('button', { name: 'Hide navigation labels' });
   await toggle.press('Space');
   await expect(page.locator('.sidebar-window-controls')).toBeVisible();
   expect((await main.boundingBox())!.y).toBe(top);

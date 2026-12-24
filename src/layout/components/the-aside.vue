@@ -1,10 +1,29 @@
 <template>
+  <div class="sidebar-heading" data-tauri-drag-region>
+    <Tooltip>
+      <TooltipTrigger as-child>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="sidebar-toggle text-muted-foreground hover:text-foreground"
+          :aria-label="$t(toggleLabel)"
+          :aria-expanded="!app.sidebarCollapsed"
+          aria-controls="app-navigation"
+          @click="app.sidebarCollapsed = !app.sidebarCollapsed"
+        >
+          <component :is="toggleIcon" :size="18" aria-hidden="true" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{{ $t(toggleLabel) }}</TooltipContent>
+    </Tooltip>
+  </div>
   <aside
     ref="asideRef"
     class="sidebar"
     :class="{ 'sidebar--liquid-ready': asideWashVisible }"
-    :data-collapsed="app.sidebarCollapsed"
-    :data-compact-mac="compactMacClearance || undefined"
+    :data-collapsed="collapsed"
+    :data-tauri-drag-region="compact || undefined"
   >
     <span
       v-show="asideWashVisible"
@@ -23,33 +42,6 @@
       }"
       :style="asideBarStyle"
     />
-    <div
-      v-if="reserveTrafficLights"
-      class="sidebar-traffic-inset"
-      data-tauri-drag-region
-      aria-hidden="true"
-    />
-    <div class="sidebar-heading" data-tauri-drag-region>
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <button
-            type="button"
-            class="sidebar-toggle ui-pressable"
-            :aria-label="$t(toggleLabel)"
-            :aria-expanded="!app.sidebarCollapsed"
-            aria-controls="app-navigation"
-            @click="app.sidebarCollapsed = !app.sidebarCollapsed"
-          >
-            <component
-              :is="app.sidebarCollapsed ? PanelLeftOpen : PanelLeftClose"
-              :size="17"
-              aria-hidden="true"
-            />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="right">{{ $t(toggleLabel) }}</TooltipContent>
-      </Tooltip>
-    </div>
     <nav id="app-navigation" class="navigation" :aria-label="$t('navigation.main')">
       <Tooltip v-for="item in navigation" :key="item.name">
         <TooltipTrigger as-child>
@@ -72,7 +64,7 @@
             />
           </RouterLink>
         </TooltipTrigger>
-        <TooltipContent v-if="app.sidebarCollapsed" side="right">
+        <TooltipContent v-if="collapsed" :side="compact ? 'bottom' : 'right'">
           {{ $t(item.label) }}
         </TooltipContent>
       </Tooltip>
@@ -89,7 +81,7 @@
             <span class="sidebar-label" aria-hidden="true">{{ $t('navigation.settings') }}</span>
           </RouterLink>
         </TooltipTrigger>
-        <TooltipContent v-if="app.sidebarCollapsed" side="right">
+        <TooltipContent v-if="collapsed" :side="compact ? 'bottom' : 'right'">
           {{ $t('navigation.settings') }}
         </TooltipContent>
       </Tooltip>
@@ -105,24 +97,27 @@ import {
   House,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelTopClose,
+  PanelTopOpen,
   Settings,
   Terminal,
 } from 'lucide-vue-next';
 import { useMediaQuery } from '@vueuse/core';
+import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { mcpState } from '@/common/mcp';
 import { useAppStore } from '@/store';
 import WindowControls from '@/components/layout/WindowControls.vue';
 import { useLiquidIndicator } from '@/composables';
+import { touchTerminal } from '@/composables/usePlatform';
 
 defineProps<{
-  reserveTrafficLights?: boolean;
-  compactMacClearance?: boolean;
   showCompactWindowControls?: boolean;
 }>();
 const route = useRoute();
 const app = useAppStore();
 const compact = useMediaQuery('(max-width: 790px)');
+const collapsed = computed(() => app.sidebarCollapsed && !(touchTerminal && compact.value));
 const asideRef = ref<HTMLElement | null>(null);
 const getActiveLink = () =>
   asideRef.value?.querySelector<HTMLElement>('a[aria-current="page"]') ?? null;
@@ -134,7 +129,7 @@ const {
 } = useLiquidIndicator({
   containerRef: asideRef,
   getActiveElement: getActiveLink,
-  watchSources: [() => route.path, () => app.sidebarCollapsed, compact],
+  watchSources: [() => route.path, collapsed, compact],
   copyBorderRadius: true,
 });
 
@@ -145,7 +140,7 @@ const {
 } = useLiquidIndicator({
   containerRef: asideRef,
   getActiveElement: getActiveLink,
-  watchSources: [() => route.path, () => app.sidebarCollapsed, compact],
+  watchSources: [() => route.path, collapsed, compact],
   jellyIntensity: 0,
   mapRect: rect =>
     compact.value
@@ -163,9 +158,16 @@ const {
         },
 });
 const pendingRequests = computed(() => mcpState.value.requests.length);
-const toggleLabel = computed(() =>
-  app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar',
-);
+const toggleIcon = computed(() => {
+  if (compact.value) return app.sidebarCollapsed ? PanelTopOpen : PanelTopClose;
+  return app.sidebarCollapsed ? PanelLeftOpen : PanelLeftClose;
+});
+const toggleLabel = computed(() => {
+  if (compact.value) {
+    return app.sidebarCollapsed ? 'navigation.showLabels' : 'navigation.hideLabels';
+  }
+  return app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar';
+});
 const navigation = [
   { name: 'Home', icon: House, label: 'navigation.home' },
   { name: 'Terminal', icon: Terminal, label: 'navigation.terminal' },
@@ -175,7 +177,27 @@ const navigation = [
 </script>
 
 <style scoped>
+/* Share the rail's grid cell without clipping the window controls when it narrows. */
+.sidebar-heading {
+  grid-area: 1 / 1;
+  align-self: start;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  height: 40px;
+  min-width: var(--sidebar-controls-end);
+  padding-inline-start: var(--sidebar-toggle-start);
+  background: hsl(var(--background));
+  box-shadow: inset 0 -1px var(--workspace-divider);
+}
+
+.sidebar-toggle {
+  width: var(--sidebar-toggle-size);
+  height: var(--sidebar-toggle-size);
+}
+
 .sidebar {
+  grid-area: 1 / 1;
   position: relative;
   isolation: isolate;
   display: flex;
@@ -185,7 +207,7 @@ const navigation = [
   gap: 8px;
   border-inline-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   background: hsl(var(--chrome));
-  padding: 0 8px 10px;
+  padding: 48px 8px 10px;
 }
 
 .aside-liquid-wash {
@@ -213,17 +235,6 @@ const navigation = [
   pointer-events: none;
 }
 
-.sidebar-traffic-inset {
-  height: 40px;
-  flex-shrink: 0;
-}
-
-.sidebar-heading {
-  display: flex;
-  height: 40px;
-  align-items: center;
-}
-
 .navigation,
 .sidebar-footer {
   display: grid;
@@ -235,12 +246,13 @@ const navigation = [
   margin-block-start: auto;
 }
 
-.sidebar a,
-.sidebar-toggle {
+.sidebar a {
   position: relative;
+  z-index: 1;
   display: flex;
   min-width: 0;
   min-height: 36px;
+  font-weight: 500;
   align-items: center;
   gap: 8px;
   border-radius: 5px;
@@ -248,13 +260,6 @@ const navigation = [
   color: hsl(var(--muted-foreground));
   text-align: start;
   white-space: nowrap;
-}
-
-.sidebar-toggle {
-  width: 36px;
-  flex: 0 0 36px;
-  justify-content: center;
-  padding: 0;
 }
 
 .sidebar svg {
@@ -271,12 +276,7 @@ const navigation = [
   background: hsl(var(--primary));
 }
 
-.sidebar :is(a, button:not(:disabled)) {
-  z-index: 1;
-  font-weight: 500;
-}
-
-.sidebar :is(a, button:not(:disabled)):hover {
+.sidebar a:hover {
   background: var(--list-hover-bg);
   color: hsl(var(--foreground));
 }
@@ -317,24 +317,28 @@ const navigation = [
 @media (max-width: 790px) {
   .sidebar {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 4px 10px;
     border-inline-end: 0;
     border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
     padding: 4px 10px;
-  }
-
-  .sidebar[data-compact-mac] {
-    padding-inline-start: 78px;
-  }
-
-  .sidebar-traffic-inset {
-    display: none;
+    padding-inline-start: calc(var(--sidebar-controls-end) + 10px);
   }
 
   .sidebar-heading {
-    height: 36px;
+    justify-self: start;
+    height: 44px;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .sidebar[data-collapsed='true'] .sidebar-label {
+    display: none;
+  }
+
+  .sidebar[data-collapsed='true'] .pending-dot {
+    inset-inline-start: calc(50% + 5px);
   }
 
   .sidebar-window-controls {
@@ -362,15 +366,7 @@ const navigation = [
 
 @media (max-width: 700px) {
   .sidebar {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .sidebar[data-compact-mac] {
     padding-inline-start: 10px;
-  }
-
-  .sidebar[data-compact-mac] .sidebar-heading {
-    padding-inline-start: 68px;
   }
 
   .sidebar-footer {
@@ -380,6 +376,7 @@ const navigation = [
 
   .navigation {
     grid-column: 1 / -1;
+    grid-row: 2;
   }
 
   .navigation a {

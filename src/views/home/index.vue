@@ -57,7 +57,7 @@
               <Server :size="15" aria-hidden="true" />{{ $t('home.addHost') }}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem class="gap-2" @select="importDialog?.open()">
+            <DropdownMenuItem class="gap-2" @select="openImportDialog('home-add-item')">
               <FileUp :size="15" aria-hidden="true" />{{ $t('hostLibrary.importHosts') }}
             </DropdownMenuItem>
             <DropdownMenuItem
@@ -149,7 +149,13 @@
               <Plus :size="15" aria-hidden="true" />
               {{ $t('home.addHost') }}
             </Button>
-            <Button type="button" variant="outline" class="gap-1.5" @click="importDialog?.open()">
+            <Button
+              id="home-empty-import-hosts"
+              type="button"
+              variant="outline"
+              class="gap-1.5"
+              @click="openImportDialog('home-empty-import-hosts')"
+            >
               <FileUp :size="15" aria-hidden="true" />
               {{ $t('hostLibrary.importHosts') }}
             </Button>
@@ -849,6 +855,11 @@ const toggleKeychains = async (event?: MouseEvent) => {
     return;
   }
   if (keyboardActivation) desktopKeychainControls.value?.focusToggle();
+};
+
+const openImportDialog = (opener: string) => {
+  dialogOpeners.transfer = opener;
+  importDialog.value?.open();
 };
 
 const openHostDialog = (opener: string, host?: Connection) => {

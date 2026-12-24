@@ -1,6 +1,7 @@
 <template>
   <Dialog :open="showModal" @update:open="value => (value ? (showModal = true) : closeModal())">
     <DialogContent
+      class="grid-rows-[auto_minmax(0,1fr)]"
       :show-close="!saveLoading"
       :aria-describedby="undefined"
       @close-auto-focus="$emit('close-auto-focus', $event)"
@@ -13,11 +14,12 @@
       </DialogHeader>
       <form
         ref="form"
-        class="grid gap-4"
+        class="flex min-h-0 min-w-0 flex-col gap-4"
+        :class="{ 'touch-form': touchTerminal }"
         @input="clearValidation"
         @submit.prevent="submitSaveSecret"
       >
-        <div class="grid gap-4">
+        <div class="grid min-h-0 grid-cols-1 gap-4 overflow-y-auto overscroll-contain">
           <div class="grid gap-1.5">
             <Label for="secret-name">{{ $t('secret.name') }}</Label>
             <Input
@@ -26,30 +28,22 @@
               :disabled="saveLoading"
               :aria-invalid="invalidField === 'name' || undefined"
               :aria-describedby="invalidField === 'name' ? 'secret-error' : undefined"
-              :placeholder="$t('secret.name')"
             />
           </div>
-        </div>
-        <Tabs
-          :model-value="formData.type"
-          class="mt-2"
-          @update:model-value="value => (formData.type = value as SecretType)"
-        >
-          <TabsList class="grid h-auto w-full grid-cols-2">
-            <TabsTrigger value="SSH_KEY" class="flex-1" :disabled="saveLoading">
-              {{ $t('home.sshKey') }}
-            </TabsTrigger>
-            <TabsTrigger value="PASSWORD" class="flex-1" :disabled="saveLoading">
-              {{ $t('home.password') }}
-            </TabsTrigger>
-            <TabsTrigger value="KEY_PASSPHRASE" :disabled="saveLoading">
-              {{ $t('sshAuth.passphrase') }}
-            </TabsTrigger>
-            <TabsTrigger value="OTP_SEED" :disabled="saveLoading">
-              {{ $t('sshAuth.oneTimeCode') }}
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent :key="formData.type" :value="formData.type" class="grid gap-4">
+          <div class="grid gap-1.5">
+            <Label for="secret-type">{{ $t('secret.type') }}</Label>
+            <Select v-model="formData.type" :disabled="saveLoading" @update:open="focusTypeTrigger">
+              <SelectTrigger id="secret-type" class="text-left">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="(label, type) in keychainTypeLabels" :key="type" :value="type">
+                  {{ $t(label) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div :key="formData.type" class="grid min-w-0 grid-cols-1 gap-4">
             <template v-if="formData.type === SecretType.SSH_KEY">
               <div class="grid gap-1.5">
                 <Label for="secret-key-username">{{ $t('sshAuth.optionalUsername') }}</Label>
@@ -60,7 +54,12 @@
                 />
               </div>
               <label v-if="touchTerminal" class="flex gap-2 items-center min-h-10">
-                <input v-model="importFile" type="checkbox" :disabled="saveLoading" />
+                <input
+                  v-model="importFile"
+                  class="ui-field"
+                  type="checkbox"
+                  :disabled="saveLoading"
+                />
                 {{ $t('sshAuth.importFile') }}
               </label>
               <div v-if="!importFile" class="grid gap-1.5">
@@ -73,8 +72,8 @@
                   :disabled="saveLoading"
                   :aria-invalid="invalidField === 'priKey' || undefined"
                   :aria-describedby="invalidField === 'priKey' ? 'secret-error' : undefined"
-                  class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
-                  :placeholder="keepMaterial ? $t('vault.keepPrivateKey') : $t('secret.priKey')"
+                  class="ui-field flex min-h-20 w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
+                  :placeholder="keepMaterial ? $t('vault.keepPrivateKey') : undefined"
                 />
               </div>
               <div v-if="!importFile" class="grid gap-1.5">
@@ -85,8 +84,7 @@
                   autocomplete="off"
                   spellcheck="false"
                   :disabled="saveLoading"
-                  class="ui-field flex min-h-20 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
-                  :placeholder="$t('secret.pubKey')"
+                  class="ui-field flex min-h-20 w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground"
                 />
               </div>
               <div class="grid gap-1.5">
@@ -120,7 +118,6 @@
                   :disabled="saveLoading"
                   :aria-invalid="invalidField === 'username' || undefined"
                   :aria-describedby="invalidField === 'username' ? 'secret-error' : undefined"
-                  :placeholder="$t('secret.username')"
                 />
               </div>
               <div class="grid gap-1.5">
@@ -134,7 +131,7 @@
                   :aria-invalid="invalidField === 'password' || undefined"
                   :aria-describedby="invalidField === 'password' ? 'secret-error' : undefined"
                   type="password"
-                  :placeholder="keepMaterial ? $t('vault.keepPassword') : $t('secret.password')"
+                  :placeholder="keepMaterial ? $t('vault.keepPassword') : undefined"
                 />
               </div>
             </template>
@@ -169,7 +166,9 @@
               <div class="grid gap-1.5">
                 <Label for="secret-otp-kind">{{ $t('sshAuth.otpType') }}</Label>
                 <Select v-model="otpKind" :disabled="saveLoading">
-                  <SelectTrigger id="secret-otp-kind"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="secret-otp-kind" class="text-left">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="totp">{{ $t('sshAuth.totp') }}</SelectItem>
                     <SelectItem value="hotp">{{ $t('sshAuth.hotp') }}</SelectItem>
@@ -205,8 +204,8 @@
                 />
               </div>
             </fieldset>
-          </TabsContent>
-        </Tabs>
+          </div>
+        </div>
         <p
           v-if="invalidField || error"
           id="secret-error"
@@ -216,7 +215,7 @@
           {{ error || (invalidField && $t(requiredFields[invalidField].message)) }}
         </p>
         <p class="sr-only" role="status">{{ saveLoading ? $t('common.saving') : '' }}</p>
-        <DialogFooter class="mt-2">
+        <DialogFooter class="shrink-0">
           <Button type="button" variant="outline" :disabled="saveLoading" @click="closeModal">
             {{ $t('dialogOps.cancel') }}
           </Button>
@@ -243,7 +242,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -254,7 +252,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { SecretType, useSecretStore } from '@/store';
+import { keychainTypeLabels, SecretType, useSecretStore } from '@/store';
 import type { KeychainInput, OtpKind, Secret } from '@/store';
 import { touchTerminal } from '@/composables/usePlatform';
 import { saveKeychain } from '@/dataSource/secretDataSource';
@@ -307,6 +305,11 @@ const showOtp = computed(
 const keepMaterial = computed(() => originalType.value === formData.value.type);
 const keepOtp = computed(() => keepMaterial.value && originalOtp.value === otpKind.value);
 const hasPassphrase = computed(() => keepMaterial.value && storedPassphrase.value);
+
+const focusTypeTrigger = (open: boolean) => {
+  // The previously focused field can disappear when the user changes credential type.
+  if (open) document.getElementById('secret-type')?.focus({ preventScroll: true });
+};
 
 const clearValidation = (event: Event) => {
   error.value = '';
@@ -443,3 +446,11 @@ const submitSaveSecret = async () => {
 
 defineExpose({ open });
 </script>
+
+<style scoped>
+.touch-form :deep(button),
+.touch-form :deep(input:not([type='checkbox'])),
+.touch-form label:has(input[type='checkbox']) {
+  min-height: 42px;
+}
+</style>

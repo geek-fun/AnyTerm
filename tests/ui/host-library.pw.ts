@@ -1,5 +1,13 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
+
+const importedIds = (page: Page) =>
+  page.evaluate(() => {
+    const args = window.anytermFixture.arguments.findLast(
+      ([command]) => command === 'import_hosts',
+    )?.[1] as { archive: { hosts: { id: string }[] } };
+    return args.archive.hosts.map(host => host.id);
+  });
 
 test('large inventories stay windowed and search across groups, names, and tags', async ({
   page,
@@ -33,7 +41,7 @@ test('large inventories stay windowed and search across groups, names, and tags'
 test('import preview, pending recovery, editing, and export use the Home actions', async ({
   page,
 }) => {
-  await page.addInitScript(installDesktopFixture, {});
+  await page.addInitScript(installDesktopFixture, { importHostCount: 6 });
   await page.goto('/');
   const hostMenu = page.getByRole('button', { name: 'Add or transfer hosts' });
   await hostMenu.focus();
@@ -41,9 +49,55 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await page.getByRole('menuitem', { name: 'Import hosts' }).click();
   const dialog = page.getByRole('dialog', { name: 'Import hosts' });
   await expect(dialog.getByRole('button', { name: 'Import hosts' })).toBeDisabled();
-  await dialog.getByRole('button', { name: 'Preview' }).click();
-  await expect(dialog.getByText('Build runner')).toBeVisible();
+  const closeButton = dialog.getByRole('button', { name: 'Close', exact: true });
+  const dialogBounds = (await dialog.boundingBox())!;
+  await expect
+    .poll(async () => (await closeButton.boundingBox())!.x)
+    .toBeGreaterThan(dialogBounds.x + dialogBounds.width - 48);
+  const source = dialog.getByRole('combobox', { name: 'Source' });
+  await expect(source).toHaveText('AnyTerm hosts (.json)');
+  await source.click();
+  await page.getByRole('option', { name: 'OpenSSH · ~/.ssh/config' }).click();
+  const preview = dialog.getByRole('button', { name: 'Preview' });
+  await expect(preview).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'preview_host_import',
+  );
+  await page.evaluate(() => window.anytermFixture.defer('preview_host_import'));
+  const previewBounds = await preview.boundingBox();
+  await preview.click();
+  const reading = dialog.getByRole('button', { name: 'Reading…' });
+  await expect(reading).toBeDisabled();
+  await expect(source).toBeDisabled();
+  expect(await reading.boundingBox()).toEqual(previewBounds);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.settle('preview_host_import'));
+  await expect(preview).toBeFocused();
+  expect(
+    await page.evaluate(() =>
+      window.anytermFixture.arguments.filter(([command]) => command === 'preview_host_import'),
+    ),
+  ).toEqual([['preview_host_import', { source: 'openSshDefault' }]]);
   const submit = dialog.getByRole('button', { name: 'Import hosts' });
+  await expect(submit).toBeDisabled();
+  await expect(dialog.getByText('0 of 6 selected')).toBeVisible();
+  await expect(dialog.getByText('Node 5')).toBeVisible();
+  const runner = dialog.getByRole('checkbox', {
+    name: /Build runner.*build@runner.example.test:2222/,
+  });
+  const label = dialog.getByText('Build runner', { exact: true });
+  await label.hover();
+  await page.mouse.down();
+  await expect
+    .poll(() => label.evaluate(el => getComputedStyle(el.closest('label')!, '::after').opacity))
+    .toBe('1');
+  await page.mouse.up();
+  await expect(runner).toBeChecked();
+  await expect(dialog.getByText('1 of 6 selected')).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name: 'Select all' })).toBeChecked({
+    indeterminate: true,
+  });
   const bounds = await submit.boundingBox();
   await page.evaluate(() => window.anytermFixture.defer('import_hosts'));
   await submit.hover();
@@ -53,6 +107,8 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await page.mouse.up();
   const pending = dialog.getByRole('button', { name: 'Importing hosts…' });
   await expect(pending).toBeDisabled();
+  await expect(runner).toBeDisabled();
+  await expect(dialog.getByRole('checkbox', { name: 'Select all' })).toBeDisabled();
   expect(await pending.boundingBox()).toEqual(bounds);
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
   expect(
@@ -62,10 +118,13 @@ test('import preview, pending recovery, editing, and export use the Home actions
   ).toBe(1);
   await page.evaluate(() => window.anytermFixture.settle('import_hosts', 'fixture failure'));
   await expect(dialog.getByRole('alert')).toHaveText('Could not add these hosts. Try again.');
+  await expect(submit).toBeFocused();
+  await expect(runner).toBeChecked();
   await submit.click();
   await expect(dialog).toBeHidden();
   await expect(hostMenu).toBeFocused();
   await expect(page.getByText('Imported 1 host.')).toBeVisible();
+  expect(await importedIds(page)).toEqual(['imported']);
 
   await page.getByRole('button', { name: 'Actions for host Build runner' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
@@ -102,7 +161,7 @@ test('compact Simplified Chinese import exposes the PuTTY sources and restores f
   await page.setViewportSize({ width: 400, height: 620 });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
-  await page.addInitScript(installDesktopFixture, {});
+  await page.addInitScript(installDesktopFixture, { importHostCount: 6 });
   await page.goto('/');
   const menu = page.locator('#home-add-item');
   await menu.click();
@@ -112,9 +171,167 @@ test('compact Simplified Chinese import exposes the PuTTY sources and restores f
   await source.press('Space');
   await expect(page.getByRole('option', { name: 'PuTTY · Windows 注册表' })).toBeVisible();
   await page.getByRole('option', { name: 'PuTTY 注册表导出文件 (.reg)' }).click();
-  await expect(dialog.getByRole('button', { name: '选择文件…' })).toBeVisible();
+  await dialog.getByRole('button', { name: '选择文件…' }).click();
+  const all = dialog.getByRole('checkbox', { name: '全选' });
+  await page.keyboard.press('Tab');
+  await expect(all).toBeFocused();
+  await expect(all).toHaveCSS('outline-width', '2px');
+  await page.keyboard.press('Space');
+  await expect(dialog.getByText('已选 6 台，共 6 台')).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name: /Node 5/ })).toBeChecked();
+  await page.keyboard.press('Space');
+  await expect(dialog.getByRole('button', { name: '导入主机' })).toBeDisabled();
   await expect(dialog).toBeInViewport();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(
+    await all.evaluate(el => getComputedStyle(el.closest('label')!, '::after').transitionDuration),
+  ).toBe('0s');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(menu).toBeFocused();
+});
+
+test('creating and editing hosts start with the name and leave SSH config unread', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Add host' }).click();
+  for (const name of ['Add host', 'Edit host']) {
+    if (name === 'Edit host') {
+      await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+      await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    }
+    const editor = page.getByRole('dialog', { name });
+    await expect(editor.locator('#conn-name')).toBeFocused();
+    await expect(editor.getByText('Import from SSH config')).toHaveCount(0);
+    await expect(editor.locator('#host-connection-form label').first()).toHaveAttribute(
+      'for',
+      'conn-name',
+    );
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeHidden();
+  }
+  const calls = await page.evaluate(() => window.anytermFixture.calls);
+  expect(calls).not.toContain('list_ssh_config_hosts');
+  expect(calls).not.toContain('preview_host_import');
+});
+
+test('a partial import requires explicit selection of jump hosts and preserves archive order', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { importHostCount: 7, importWithJump: true });
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Import hosts' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Import hosts' });
+  await dialog.getByRole('button', { name: 'Choose file…' }).click();
+  const submit = dialog.getByRole('button', { name: 'Import hosts' });
+  await dialog.getByRole('checkbox', { name: /Node 6/ }).check();
+  await dialog.getByRole('checkbox', { name: /Node 1/ }).check();
+  await expect(dialog.getByText('Select the jump host “Node 2” to import “Node 1”.')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  const jump = dialog.getByRole('checkbox', { name: /Node 2/ });
+  await expect(jump).not.toBeChecked();
+  await jump.check();
+  await expect(dialog.getByText('3 of 7 selected')).toBeVisible();
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  expect(await importedIds(page)).toEqual(['node-1', 'node-2', 'node-6']);
+  await expect(page.getByText('Imported 3 hosts.')).toBeVisible();
+});
+
+test('search keeps other selections and selecting all includes hosts beyond the first batch', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { importHostCount: 103 });
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Import hosts' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Import hosts' });
+  const read = dialog.getByRole('button', { name: 'Choose file…' });
+  await read.click();
+  await dialog.getByRole('checkbox', { name: /Build runner/ }).check();
+  await dialog.getByRole('button', { name: 'Show more hosts' }).click();
+  await expect(dialog.getByRole('checkbox', { name: /Node 100/ })).toBeFocused();
+  await expect(dialog.getByText('Node 102', { exact: true })).toBeVisible();
+  const search = dialog.getByRole('searchbox');
+  await search.fill('NODE 10');
+  const matches = dialog.getByRole('checkbox', { name: 'Select all matches' });
+  await matches.check();
+  await expect(dialog.getByText('5 of 103 selected')).toBeVisible();
+  await matches.uncheck();
+  await expect(dialog.getByText('1 of 103 selected')).toBeVisible();
+  await search.fill('unmatched');
+  await expect(dialog.getByText('No matching hosts.')).toBeVisible();
+  await expect(matches).toBeDisabled();
+  await search.clear();
+  await dialog.getByRole('checkbox', { name: 'Select all' }).check();
+  await expect(dialog.getByText('103 of 103 selected')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Import hosts' }).click();
+  await expect(dialog).toBeHidden();
+  const ids = await importedIds(page);
+  expect(ids).toHaveLength(103);
+  expect(ids.at(-1)).toBe('node-102');
+});
+
+test('changing the source or reading a fresh preview clears the previous selection', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Import hosts' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Import hosts' });
+  const read = dialog.getByRole('button', { name: 'Choose file…' });
+  const submit = dialog.getByRole('button', { name: 'Import hosts' });
+  await read.click();
+  const host = dialog.getByRole('checkbox', { name: /Build runner/ });
+  await host.check();
+  await read.click();
+  await expect(host).not.toBeChecked();
+  await host.check();
+  await dialog.getByRole('combobox').click();
+  await page.getByRole('option', { name: 'OpenSSH config file' }).click();
+  await expect(host).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => window.anytermFixture.defer('preview_host_import'));
+  await read.click();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('preview_host_import', 'HOST_IMPORT_INVALID'),
+  );
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'This source does not contain a valid host configuration.',
+  );
+  await expect(read).toBeFocused();
+  await read.click();
+  await expect(host).not.toBeChecked();
+  await expect(submit).toBeDisabled();
+});
+
+test('empty previews cannot be imported and closing clears the selected source', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { importHostCount: 0 });
+  await page.goto('/');
+  const openImport = async () => {
+    await page.locator('#home-add-item').click();
+    await page.getByRole('menuitem', { name: 'Import hosts' }).click();
+  };
+  await openImport();
+  const dialog = page.getByRole('dialog', { name: 'Import hosts' });
+  const source = dialog.getByRole('combobox');
+  await source.click();
+  await page.getByRole('option', { name: 'PuTTY · Windows Registry' }).click();
+  await dialog.getByRole('button', { name: 'Preview' }).click();
+  await expect(dialog.getByText('No saved SSH hosts were found in this source.')).toBeVisible();
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Import hosts' })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await openImport();
+  await expect(source).toHaveText('AnyTerm hosts (.json)');
+  await expect(dialog.getByText('No saved SSH hosts were found in this source.')).toHaveCount(0);
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('import_hosts');
 });
