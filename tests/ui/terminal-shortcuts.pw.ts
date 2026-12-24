@@ -57,26 +57,30 @@ test('switches through local, SSH, and Files tabs in order and closes the select
   await expect(page.locator('.session-tab[data-active="true"]')).toContainText('Default shell');
 
   await page.keyboard.press('Control+Tab');
-  await expect(files).toBeFocused();
-  await page.keyboard.press('Control+Tab');
   await expect(terminal(page)).toBeFocused();
   await expect(page.locator('.session-tab[data-active="true"]')).toContainText('Example host');
   await expect(page.locator('.terminal-pane[data-focused="true"] .xterm-rows')).toContainText(
     'retained scrollback',
   );
+  await page.keyboard.press('Control+Tab');
+  await expect(files).toBeFocused();
 
+  await page.keyboard.press('Control+Shift+Tab');
+  await expect(terminal(page)).toBeFocused();
   await terminal(page).dispatchEvent('keydown', {
     key: 'Unidentified',
     code: 'Tab',
     ctrlKey: true,
-    shiftKey: true,
+    shiftKey: false,
   });
   await expect(files).toBeFocused();
   await page.keyboard.press(platformTab('W'));
   await expect(files).toHaveCount(0);
   await expect(terminal(page)).toBeFocused();
-  await expect(page.locator('.session-tab[data-active="true"]')).toContainText('Example host');
+  await expect(page.locator('.session-tab[data-active="true"]')).toContainText('Default shell');
 
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('.session-tab[data-active="true"]')).toContainText('Example host');
   await page.getByRole('button', { name: 'Split terminal', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Split right' }).click();
   await expect(page.getByRole('button', { name: 'Pane 2', exact: true })).toBeVisible();
@@ -143,7 +147,7 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
       );
   });
   await page.goto('/');
-  await page.locator('#app-navigation').getByRole('link', { name: 'Terminal' }).click();
+  await page.locator('#app-navigation').getByRole('link', { name: 'Sessions' }).click();
   const help = page.getByRole('button', { name: 'Keyboard shortcuts' });
   await help.focus();
   await page.keyboard.press('Space');
@@ -191,7 +195,7 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
   await page.getByRole('link', { name: 'General', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language' }).click();
   await page.getByRole('option', { name: '简体中文' }).click();
-  await page.locator('#app-navigation').getByRole('link', { name: '终端' }).click();
+  await page.locator('#app-navigation').getByRole('link', { name: '会话' }).click();
   await page.getByRole('button', { name: '键盘快捷键' }).click();
   await expect(page.getByRole('dialog', { name: '键盘快捷键' })).toContainText('粘贴到终端');
 });
@@ -326,7 +330,7 @@ test('uses Windows and Linux combinations with a non-US key layout', async ({ pa
       shiftKey: true,
     });
   await expect(change.locator('../..')).toContainText('Ctrl+Shift+Z');
-  await page.locator('#app-navigation').getByRole('link', { name: 'Terminal' }).click();
+  await page.locator('#app-navigation').getByRole('link', { name: 'Sessions' }).click();
   await terminal(page).focus();
   await terminal(page).dispatchEvent('keydown', {
     key: 'Z',

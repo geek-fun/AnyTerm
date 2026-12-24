@@ -1,7 +1,16 @@
 <template>
   <aside id="terminal-monitor" class="terminal-monitor" aria-labelledby="terminal-monitor-heading">
     <header class="flex items-center justify-between gap-2">
-      <h2 id="terminal-monitor-heading">{{ $t('monitoring.monitorHost') }}</h2>
+      <div class="min-w-0">
+        <h2 id="terminal-monitor-heading">{{ $t('monitoring.monitorHost') }}</h2>
+        <p
+          v-if="endpointLabel"
+          class="truncate text-xs text-muted-foreground"
+          :title="endpointLabel"
+        >
+          {{ endpointLabel }}
+        </p>
+      </div>
       <Button
         size="icon-sm"
         variant="ghost"
@@ -33,7 +42,7 @@ import { statusTone, useMetricLabels } from './metrics';
 import MonitorInterval from './monitor-interval.vue';
 import MonitorMetrics from './monitor-metrics.vue';
 
-const props = defineProps<{ connectionId: string; connected: boolean }>();
+const props = defineProps<{ connectionId: string; connected: boolean; endpointLabel?: string }>();
 const emit = defineEmits<{ close: [] }>();
 const monitoring = useMonitoringStore();
 const reading = computed(() => monitoring.readings[props.connectionId]);

@@ -2,41 +2,118 @@
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
-import { Monitor, Trash2, ShieldCheck, ChevronDown, FolderOpen, X } from 'lucide-vue-next';
+import {
+  Monitor,
+  ShieldCheck,
+  ChevronDown,
+  FolderOpen,
+  X,
+  Eye,
+  AlertTriangle,
+} from 'lucide-vue-next';
 import { useLang } from '@/lang';
-import { SecretType, useSessionStore, useSecretStore } from '@/store';
+import { SecretType, useConnectionStore, useSessionStore, useSecretStore } from '@/store';
 import { accountStatus, accountErrorKey, refreshAccount } from '@/common/account';
 import { vaultErrorKey } from '@/common/vault';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import Certificates from './certificates.vue';
-import { blank, type Profile, type Target } from './profiles';
+import { blank, type DesktopTerminationInfo, type Profile, type Target } from './profiles';
 
 const props = defineProps<{
   active: boolean;
   initialSession: string;
+  initialProfile?: Profile;
+  initialViewOnly?: boolean;
+  lockedTarget?: boolean;
+  termination?: DesktopTerminationInfo;
   pending: boolean;
   error: string;
 }>();
-const emit = defineEmits<{ connect: [target: Target, label: string]; cancel: []; clear: [] }>();
+const emit = defineEmits<{
+  connect: [target: Target, label: string];
+  cancel: [];
+  clear: [];
+  'update:view-only': [enabled: boolean];
+}>();
 const { t, te } = useLang();
 const sessions = useSessionStore();
 const secrets = useSecretStore();
+const hostStore = useConnectionStore();
 const form = useTemplateRef('form');
 const available = computed(() => sessions.sshSessions.filter(item => item.status === 'connected'));
 const passwords = computed(() => secrets.secrets.filter(key => key.type === SecretType.PASSWORD));
+
+const makeInitialDraft = (): Profile => {
+  if (props.initialProfile) {
+    const quickWithSsh = !props.lockedTarget && Boolean(props.initialSession);
+    return {
+      ...props.initialProfile,
+      tls: quickWithSsh ? false : props.initialProfile.tls,
+      preferences: {
+        ...blank().preferences,
+        ...props.initialProfile.preferences,
+        viewOnly: props.initialViewOnly ?? props.initialProfile.preferences.viewOnly,
+      },
+    };
+  }
+  return {
+    ...blank(),
+    tls: !props.initialSession,
+    preferences: {
+      ...blank().preferences,
+      viewOnly: Boolean(props.initialViewOnly),
+    },
+  };
+};
+
 const route = ref(props.initialSession);
 const ssh = computed(() => available.value.find(item => item.id === route.value));
-const profiles = ref<Profile[]>([]);
-const draft = ref<Profile>({ ...blank(), tls: !route.value });
-const expanded = ref(false);
+const draft = ref<Profile>(makeInitialDraft());
+const expanded = ref(Boolean(draft.value.preferences.sound || draft.value.preferences.span));
 const microphone = ref(false);
 const folder = ref<{ name: string; token: string } | null>(null);
 const picking = ref(false);
 let disposed = false;
+
+watch(
+  () => props.initialProfile,
+  profile => {
+    if (!profile) return;
+    draft.value = {
+      ...profile,
+      preferences: {
+        ...blank().preferences,
+        ...profile.preferences,
+        viewOnly: props.initialViewOnly ?? profile.preferences.viewOnly,
+      },
+    };
+    expanded.value = Boolean(draft.value.preferences.sound || draft.value.preferences.span);
+    if (profile.sshHostId) {
+      route.value =
+        available.value.find(item => item.connection.id === profile.sshHostId)?.id ??
+        props.initialSession ??
+        'offline';
+    }
+  },
+);
+
+watch(
+  () => props.initialSession,
+  next => {
+    if (next && (!route.value || route.value === 'offline')) route.value = next;
+  },
+);
+
+watch(
+  () => props.initialViewOnly,
+  next => {
+    if (next !== undefined) draft.value.preferences.viewOnly = next;
+  },
+);
+
 const releaseFolder = (token?: string) => {
   if (token) void invoke('desktop_release_folder', { token }).catch(() => {});
 };
@@ -68,9 +145,7 @@ const pick = async () => {
 };
 const sharedDrive = String.raw`\\tsclient\Shared`;
 const password = ref('');
-const busy = ref(false);
 const saving = ref(false);
-const confirmDelete = ref(false);
 const saved = ref(false);
 const problem = ref('');
 const rdp = computed(() => draft.value.protocol === 'rdp');
@@ -86,6 +161,20 @@ const disabled = computed(() => props.pending || saving.value || picking.value);
 const endpoint = computed(
   () => (ssh.value?.connection.name ?? draft.value.host) + ':' + draft.value.port,
 );
+const terminationText = computed(() => {
+  if (!props.termination) return '';
+  const key = `desktop.termination.${props.termination.reason}`;
+  return te(key) ? t(key) : t('desktop.termination.unknown');
+});
+const needsDeliberateReconnect = computed(() =>
+  Boolean(
+    props.termination &&
+    ['localTakeover', 'serverEnded', 'permissionRevoked', 'tunnelLost'].includes(
+      props.termination.reason,
+    ),
+  ),
+);
+
 const normalize = (): Profile => ({
   ...draft.value,
   host: route.value ? '127.0.0.1' : draft.value.host.trim(),
@@ -93,8 +182,9 @@ const normalize = (): Profile => ({
   preferences: { ...draft.value.preferences },
   username: rdp.value || rsa.value ? draft.value.username.trim() : '',
   tls: rdp.value || (!rsa.value && draft.value.tls),
-  sshHostId: ssh.value?.connection.id ?? null,
+  sshHostId: ssh.value?.connection.id ?? draft.value.sshHostId ?? null,
 });
+
 const feedback = computed(() => {
   if (problem.value) return t(problem.value);
   if (!props.error || trust.value) return '';
@@ -103,6 +193,7 @@ const feedback = computed(() => {
   const key = 'desktop.errors.' + props.error;
   return t(vaultErrorKey(props.error, te(key) ? key : 'desktop.errors.VNC_CLOSED'));
 });
+
 const clear = () => {
   problem.value = '';
   saved.value = false;
@@ -129,30 +220,20 @@ const focus = async () => {
       ?.scrollIntoView({ block: 'nearest' });
 };
 defineExpose({ focus, clearPassword, clearAccess });
-const load = async () => {
-  if (busy.value) return;
-  busy.value = true;
-  try {
-    const [list] = await Promise.all([
-      invoke<Profile[]>('desktop_profiles'),
-      secrets.loadSecrets(),
-    ]);
-    profiles.value = list;
-  } catch (err) {
-    problem.value = vaultErrorKey(err, 'desktop.errors.STORAGE_UNAVAILABLE');
-  } finally {
-    busy.value = false;
-  }
-};
+
 watch(
   () => props.active,
   active => {
-    if (active) void load();
+    if (active) void secrets.loadSecrets().catch(() => {});
   },
   { immediate: true },
 );
 watch([draft, route], clear, { deep: true, flush: 'sync' });
 watch(() => draft.value.keychainId, clearPassword);
+watch(
+  () => draft.value.preferences.viewOnly,
+  enabled => emit('update:view-only', Boolean(enabled)),
+);
 watch(
   () => accountStatus.value?.ultimate,
   enabled => {
@@ -169,28 +250,16 @@ watch(
     if (code === 'RDP_FOLDER') folder.value = null;
   },
 );
-const select = (id: string) => {
-  const profile = profiles.value.find(item => item.id === id);
-  clearPassword();
-  clearAccess();
-  draft.value = profile
-    ? { ...profile, preferences: { ...blank().preferences, ...profile.preferences } }
-    : blank();
-  expanded.value = draft.value.preferences.sound || draft.value.preferences.span;
-  route.value = profile?.sshHostId
-    ? (available.value.find(item => item.connection.id === profile.sshHostId)?.id ?? 'offline')
-    : '';
-  void focus();
-};
+
 const setProtocol = (value: string) => {
-  if (disabled.value || draft.value.protocol === value) return;
+  if (disabled.value || props.lockedTarget || draft.value.protocol === value) return;
   clearPassword();
   draft.value = {
     ...draft.value,
     protocol: value === 'rdp' ? 'rdp' : 'vnc',
     port: value === 'rdp' ? 3389 : 5900,
     tls: value === 'rdp' || !route.value,
-    preferences: blank().preferences,
+    preferences: { ...blank().preferences, viewOnly: draft.value.preferences.viewOnly },
     keychainId: null,
     username: '',
   };
@@ -202,7 +271,8 @@ const setRoute = (value: string) => {
   draft.value.tls = rdp.value || !route.value;
   draft.value.sshHostId = ssh.value?.connection.id ?? null;
 };
-const save = async () => {
+
+const saveToHosts = async () => {
   if (disabled.value || missingSession.value || missingKey.value || !form.value?.reportValidity())
     return;
   clear();
@@ -213,8 +283,8 @@ const save = async () => {
   try {
     await invoke('save_desktop_profile', { profile });
     draft.value = { ...profile, preferences: { ...profile.preferences } };
-    profiles.value = [...profiles.value.filter(item => item.id !== profile.id), profile];
     saved.value = true;
+    await hostStore.fetchConnections().catch(() => {});
   } catch (err) {
     const code = String(err);
     problem.value = vaultErrorKey(
@@ -227,19 +297,7 @@ const save = async () => {
     saving.value = false;
   }
 };
-const remove = async () => {
-  if (disabled.value) return;
-  saving.value = true;
-  try {
-    await invoke('remove_desktop_profile', { id: draft.value.id });
-    profiles.value = profiles.value.filter(item => item.id !== draft.value.id);
-    select('');
-  } catch (err) {
-    problem.value = vaultErrorKey(err, 'desktop.errors.STORAGE_UNAVAILABLE');
-  } finally {
-    saving.value = confirmDelete.value = false;
-  }
-};
+
 const connect = () => {
   if (disabled.value || missingSession.value || missingKey.value || !accountStatus.value?.ultimate)
     return;
@@ -253,15 +311,17 @@ const connect = () => {
     form.value?.querySelector<HTMLInputElement>('input[type=password]')?.focus();
     return;
   }
+  const normalized = normalize();
   emit(
     'connect',
     {
-      ...normalize(),
+      ...normalized,
       sshSession: route.value || null,
       password: draft.value.keychainId ? '' : password.value,
       trust: trust.value || null,
-      microphone: rdp.value && microphone.value,
-      folder: rdp.value ? (folder.value?.token ?? null) : null,
+      microphone: rdp.value && !normalized.preferences.viewOnly && microphone.value,
+      folder: rdp.value && !normalized.preferences.viewOnly ? (folder.value?.token ?? null) : null,
+      viewOnly: Boolean(normalized.preferences.viewOnly),
     },
     endpoint.value,
   );
@@ -273,9 +333,19 @@ const connect = () => {
       <div class="fields">
         <div class="flex items-center justify-between gap-2">
           <h2 class="flex items-center gap-2 text-base font-semibold">
-            <Monitor :size="18" aria-hidden="true" />{{ t('desktop.open') }}
+            <Monitor :size="18" aria-hidden="true" />{{
+              lockedTarget ? draft.name || t('desktop.open') : t('desktop.open')
+            }}
           </h2>
           <Certificates />
+        </div>
+        <div
+          v-if="terminationText"
+          class="termination-banner"
+          :role="termination?.reason === 'localTakeover' ? 'status' : 'alert'"
+        >
+          <AlertTriangle :size="15" aria-hidden="true" class="shrink-0 mt-0.5" />
+          <span>{{ terminationText }}</span>
         </div>
         <div
           v-if="!accountStatus?.ultimate"
@@ -295,30 +365,12 @@ const connect = () => {
             >{{ t('account.refresh') }}</Button
           >
         </div>
-        <div class="flex items-center gap-2">
-          <select
-            class="ui-field flex-1"
-            :aria-label="t('desktop.profiles')"
-            :value="draft.id"
-            :disabled="disabled || busy"
-            @change="select(($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">{{ t('desktop.new') }}</option>
-            <option v-for="item in profiles" :key="item.id" :value="item.id">
-              {{ item.protocol.toUpperCase() }} · {{ item.name }}
-            </option>
-          </select>
-          <Button
-            v-if="draft.id"
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            :aria-label="t('desktop.remove')"
-            :disabled="disabled"
-            @click="confirmDelete = true"
-            ><Trash2 :size="15" aria-hidden="true"
-          /></Button>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p v-if="!lockedTarget" class="text-xs text-muted-foreground">
+            {{ t('sessions.quickConnectNote') }}
+          </p>
           <SegmentedControl
+            v-if="!lockedTarget"
             :inert="disabled"
             :model-value="draft.protocol"
             :aria-label="t('desktop.protocol')"
@@ -333,13 +385,18 @@ const connect = () => {
           <div class="pair">
             <label
               >{{ t('desktop.name')
-              }}<Input v-model="draft.name" maxlength="80" :placeholder="t('desktop.nameHint')"
+              }}<Input
+                v-model="draft.name"
+                maxlength="80"
+                :disabled="lockedTarget"
+                :placeholder="t('desktop.nameHint')"
             /></label>
             <label
               >{{ t('desktop.route') }}
               <select
                 class="ui-field"
                 :value="route"
+                :disabled="lockedTarget"
                 @change="setRoute(($event.target as HTMLSelectElement).value)"
               >
                 <option value="">{{ t('desktop.direct') }}</option>
@@ -362,11 +419,19 @@ const connect = () => {
                 required
                 maxlength="255"
                 pattern="[^\s]+"
+                :disabled="lockedTarget"
                 placeholder="desktop.example.com" /><Input v-else model-value="127.0.0.1" disabled
             /></label>
             <label
               >{{ t('desktop.port')
-              }}<Input v-model="draft.port" name="port" type="number" min="1" max="65535" required
+              }}<Input
+                v-model="draft.port"
+                name="port"
+                type="number"
+                min="1"
+                max="65535"
+                :disabled="lockedTarget"
+                required
             /></label>
           </div>
           <div v-if="rdp" class="pair">
@@ -446,6 +511,17 @@ const connect = () => {
                 @input="problem = ''"
             /></label>
           </div>
+          <label class="tls">
+            <span class="inline-flex items-center gap-1.5">
+              <Eye :size="14" aria-hidden="true" />
+              {{ t('desktop.viewOnly') }}
+            </span>
+            <Switch
+              v-model:checked="draft.preferences.viewOnly"
+              :aria-label="t('desktop.viewOnly')"
+              :disabled="disabled"
+            />
+          </label>
           <p v-if="rsa" class="text-xs text-muted-foreground">
             {{ t(draft.preferences.rsa === 'loginOnly' ? 'desktop.loginHint' : 'desktop.rsaHint') }}
           </p>
@@ -494,7 +570,7 @@ const connect = () => {
                 >{{ t('desktop.mic')
                 }}<Switch
                   v-model:checked="microphone"
-                  :disabled="disabled || !accountStatus?.ultimate"
+                  :disabled="disabled || !accountStatus?.ultimate || draft.preferences.viewOnly"
                   :aria-label="t('desktop.mic')"
               /></label>
               <div class="flex min-w-0 items-center gap-2">
@@ -504,7 +580,7 @@ const connect = () => {
                   variant="outline"
                   :pending="picking"
                   :pending-label="t('desktop.choosing')"
-                  :disabled="disabled || !accountStatus?.ultimate"
+                  :disabled="disabled || !accountStatus?.ultimate || draft.preferences.viewOnly"
                   @click="pick"
                   ><span class="inline-flex items-center gap-1.5"
                     ><FolderOpen aria-hidden="true" :size="14" />{{
@@ -554,13 +630,14 @@ const connect = () => {
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <Button
+          v-if="!lockedTarget"
           type="button"
           variant="outline"
           :disabled="disabled || missingSession || missingKey"
           :pending="saving"
           :pending-label="t('desktop.saving')"
-          @click="save"
-          >{{ t('desktop.save') }}</Button
+          @click="saveToHosts"
+          >{{ t('sessions.saveToHosts') }}</Button
         >
         <span v-if="saved" role="status" class="text-xs text-muted-foreground">{{
           t('desktop.saved')
@@ -574,18 +651,17 @@ const connect = () => {
           :disabled="disabled || missingSession || missingKey || !accountStatus?.ultimate"
           :pending="pending"
           :pending-label="t('desktop.connecting')"
-          >{{ t(trust ? 'desktop.trust' : 'desktop.connect') }}</Button
+          >{{
+            t(
+              trust
+                ? 'desktop.trust'
+                : needsDeliberateReconnect
+                  ? 'desktop.deliberateReconnect'
+                  : 'desktop.connect',
+            )
+          }}</Button
         >
       </div>
-      <DestructiveConfirmDialog
-        :open="confirmDelete"
-        :title="t('desktop.remove')"
-        :message="draft.name"
-        :loading="saving"
-        :confirm-label="t('desktop.remove')"
-        @cancel="confirmDelete = false"
-        @confirm="remove"
-      />
     </form>
   </div>
 </template>
@@ -631,5 +707,15 @@ select {
 }
 .warning {
   color: hsl(var(--status-warning));
+}
+.termination-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--status-warning) / 0.45);
+  background: hsl(var(--status-warning) / 0.1);
+  font-size: 12px;
 }
 </style>

@@ -1,0 +1,256 @@
+import {
+  buildTargetSummary,
+  defaultDesktopPreferences,
+  effectiveHostAddress,
+  evaluateShellTargetContext,
+  type ConnectionRecord,
+  type HostRecord,
+} from '@/common/hosts';
+import {
+  eligibleBroadcastIds,
+  parseStoredLayout,
+  replacePane,
+  serializeSafeLayout,
+  splitSeparators,
+  swapInTree,
+  terminalPanes,
+  updateRatioAtPath,
+} from '@/common/workspaceTree';
+import type { PaneTree, WorkspaceSession } from '@/store/sessionStore';
+
+const makeHost = (): HostRecord => ({
+  id: 'host-ws03',
+  name: 'Design workstation',
+  address: 'ws-03.example',
+  environment: 'production',
+  group: 'Studio',
+  tags: ['workstation'],
+  color: 'blue',
+  icon: 'monitor',
+  favorite: false,
+  managedDeviceId: null,
+  revision: 1,
+  updatedAt: 1,
+  connections: [
+    {
+      id: 'conn-ssh-ops',
+      hostId: 'host-ws03',
+      label: 'Ops',
+      protocol: 'ssh',
+      hostOverride: null,
+      effectiveHost: 'ws-03.example',
+      port: 22,
+      username: 'ops',
+      secretId: null,
+      authMethod: 'agent',
+      routeHops: [],
+      useSystemProxy: false,
+      sshOptions: [],
+      desktopTls: false,
+      desktopResolution: '1920x1080',
+      desktopSshConnectionId: null,
+      desktopPreferences: defaultDesktopPreferences(),
+      revision: 1,
+      updatedAt: 1,
+    },
+    {
+      id: 'conn-rdp-designer',
+      hostId: 'host-ws03',
+      label: 'Designer',
+      protocol: 'rdp',
+      hostOverride: '127.0.0.1',
+      effectiveHost: '127.0.0.1',
+      port: 3389,
+      username: 'designer',
+      secretId: 'key-pw-1',
+      authMethod: 'password',
+      routeHops: [],
+      useSystemProxy: false,
+      sshOptions: [],
+      desktopTls: true,
+      desktopResolution: '1920x1080',
+      desktopSshConnectionId: 'conn-ssh-ops',
+      desktopPreferences: { rsa: 'off', sound: true, span: false, viewOnly: true },
+      revision: 1,
+      updatedAt: 1,
+    },
+  ],
+});
+
+describe('unified hosts and mixed workspace pure transforms', () => {
+  test('computes effective addresses, route summaries, and shell target mismatch hints', () => {
+    const host = makeHost();
+    const ssh = host.connections[0] as ConnectionRecord;
+    const rdp = host.connections[1] as ConnectionRecord;
+
+    expect(effectiveHostAddress(host.address, ssh)).toBe('ws-03.example');
+    expect(effectiveHostAddress(host.address, rdp)).toBe('127.0.0.1');
+
+    const rdpSummary = buildTargetSummary(host, rdp, [host]);
+    expect(rdpSummary.effectiveEndpoint).toBe('designer@127.0.0.1:3389');
+    expect(rdpSummary.routeSummary).toContain('ops@Design workstation');
+    expect(rdpSummary.environment).toBe('production');
+
+    expect(evaluateShellTargetContext('ws-03.example', 'ops', null, null).state).toBe('unknown');
+    expect(evaluateShellTargetContext('ws-03.example', 'ops', 'ws-03', 'ops').state).toBe(
+      'matched',
+    );
+    expect(
+      evaluateShellTargetContext('ws-03.example', 'ops', 'inner-db.internal', 'root').state,
+    ).toBe('mismatch');
+  });
+
+  test('computes weighted split bounds, separators, swaps, removals, and terminal-only broadcast eligibility', () => {
+    let tree: PaneTree = {
+      direction: 'side',
+      ratio: 0.5,
+      first: 'rdp-1',
+      second: {
+        direction: 'below',
+        ratio: 0.5,
+        first: 'ssh-1',
+        second: 'files-1',
+      },
+    };
+
+    // Only SSH/local panes are eligible for broadcast (never RDP/VNC/Files).
+    expect(
+      eligibleBroadcastIds(tree, [
+        { id: 'rdp-1', kind: 'rdp' },
+        { id: 'ssh-1', kind: 'ssh' },
+        { id: 'files-1', kind: 'files' },
+      ]),
+    ).toEqual(['ssh-1']);
+
+    tree = updateRatioAtPath(tree, [], 0.35);
+    const bounds = terminalPanes(tree);
+    expect(bounds.find(b => b.id === 'rdp-1')?.bounds.width).toBeCloseTo(35, 1);
+    expect(bounds.find(b => b.id === 'ssh-1')?.bounds.width).toBeCloseTo(65, 1);
+    expect(splitSeparators(tree)).toHaveLength(2);
+
+    const swapped = swapInTree(tree, 'rdp-1', 'ssh-1');
+    expect(terminalPanes(swapped)[0].id).toBe('ssh-1');
+
+    const pruned = replacePane(swapped, 'files-1');
+    expect(pruned && terminalPanes(pruned).map(p => p.id)).toEqual(['ssh-1', 'rdp-1']);
+  });
+
+  test('serializes safe v2 layout without secrets or unsaved quick-connects and parses legacy v1', () => {
+    const host = makeHost();
+    const sessions: WorkspaceSession[] = [
+      {
+        id: 'ssh-1',
+        tabId: 'tab-1',
+        status: 'connected',
+        kind: 'ssh',
+        hostId: host.id,
+        hostName: host.name,
+        connection: {
+          id: 'conn-ssh-ops',
+          name: host.name,
+          host: 'ws-03.example',
+          port: 22,
+          username: 'ops',
+          secretId: 'secret-id-must-not-leak',
+          authMethod: 'password',
+        },
+        tmux: { id: 1, server: 100, created: 200, name: 'dev', attached: 1 },
+      },
+      {
+        id: 'rdp-1',
+        tabId: 'tab-1',
+        status: 'disconnected',
+        kind: 'rdp',
+        hostId: host.id,
+        hostName: host.name,
+        connectionId: 'conn-rdp-designer',
+        account: 'designer',
+        effectiveEndpoint: 'designer@127.0.0.1:3389',
+        routeSummary: 'SSH',
+        profile: {
+          id: 'conn-rdp-designer',
+          name: host.name,
+          protocol: 'rdp',
+          host: '127.0.0.1',
+          port: 3389,
+          username: 'designer',
+          resolution: '1920x1080',
+          sshHostId: 'conn-ssh-ops',
+          keychainId: 'key-pw-1',
+          tls: true,
+          preferences: { rsa: 'off', sound: false, span: false, viewOnly: true },
+        },
+        parentSshSessionId: 'ssh-1',
+        viewOnly: true,
+        windowMode: 'embedded',
+        displayWindows: [],
+        termination: {
+          reason: 'localTakeover',
+          retryable: false,
+          detail: 'Replaced by local session',
+        },
+      },
+      {
+        id: 'vnc-ephemeral',
+        tabId: 'tab-2',
+        status: 'connected',
+        kind: 'vnc',
+        hostName: 'Quick Box',
+        account: '',
+        effectiveEndpoint: 'internal-secret.local:5900',
+        routeSummary: 'Direct',
+        profile: {
+          id: '',
+          name: 'Quick Box',
+          protocol: 'vnc',
+          host: 'internal-secret.local',
+          port: 5900,
+          username: '',
+          resolution: '1280x720',
+          sshHostId: null,
+          keychainId: null,
+          tls: false,
+          preferences: { rsa: 'off', sound: false, span: false, viewOnly: false },
+        },
+        viewOnly: false,
+        windowMode: 'embedded',
+        displayWindows: [],
+        quickConnect: true,
+      },
+    ];
+
+    const layout = serializeSafeLayout(
+      [
+        {
+          tree: { direction: 'side', ratio: 0.4, first: 'ssh-1', second: 'rdp-1' },
+          focusedId: 'rdp-1',
+        },
+        { tree: 'vnc-ephemeral', focusedId: 'vnc-ephemeral' },
+      ],
+      sessions,
+      'rdp-1',
+    )!;
+
+    const json = JSON.stringify(layout);
+    expect(json).not.toContain('internal-secret.local');
+    expect(json).not.toContain('secret-id-must-not-leak');
+    expect(json).not.toContain('key-pw-1');
+    expect(layout.tabs).toHaveLength(1);
+    expect(layout.panes).toHaveLength(2);
+    expect(layout.panes.find(p => p.kind === 'rdp')?.viewOnly).toBe(true);
+    expect(layout.panes.find(p => p.kind === 'rdp')?.lastTermination).toBe('localTakeover');
+
+    // Legacy v1 layout compatibility.
+    const v1 = parseStoredLayout(
+      null,
+      JSON.stringify({
+        tabs: [{ tree: 'p1', focusedId: 'p1' }],
+        panes: [{ id: 'p1', host: 'conn-ssh-ops' }],
+        activeId: 'p1',
+      }),
+    )!;
+    expect(v1.version).toBe(2);
+    expect(v1.panes[0].kind).toBe('ssh');
+    expect(v1.panes[0].connectionId).toBe('conn-ssh-ops');
+  });
+});

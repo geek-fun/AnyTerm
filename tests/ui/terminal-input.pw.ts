@@ -227,10 +227,7 @@ test('compact Chinese touch layout keeps the draft in view and respects reduced 
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
-  await page
-    .getByRole('button', { name: /Example host/ })
-    .first()
-    .click();
+  await page.getByRole('button', { name: /连接 Example host/ }).click();
   const editor = page.getByRole('textbox', { name: '命令草稿' });
   await expect(editor).toBeEnabled();
   await editor.fill('中文');
@@ -298,9 +295,9 @@ test('queued drafts never follow a tab change or an intervening change in paste 
   await output(page, '\x1b[6n');
   await expect.poll(() => writes(page)).toHaveLength(2);
   await button(page, 'Insert').click();
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.evaluate(() => window.anytermFixture.settle('ssh_write'));
-  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
   await expect(draft(page)).toHaveValue('pwd');
   expect(await writes(page)).toHaveLength(2);
 });

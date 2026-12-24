@@ -1,0 +1,362 @@
+import type { Connection, SshAuthMethod } from '@/store/connectionStore';
+import type { Secret } from '@/store/secretStore';
+import type { Profile, RsaMode } from '@/views/ssh/components/desktop/profiles';
+
+export type ConnectionProtocol = 'ssh' | 'rdp' | 'vnc';
+
+export type DesktopPreferences = {
+  rsa: RsaMode;
+  sound: boolean;
+  span: boolean;
+  viewOnly: boolean;
+};
+
+export type ConnectionRecord = {
+  id: string;
+  hostId: string;
+  label: string;
+  protocol: ConnectionProtocol;
+  hostOverride?: string | null;
+  effectiveHost: string;
+  port: number;
+  username: string;
+  secretId: string | null;
+  authMethod: SshAuthMethod;
+  identityFile?: string | null;
+  agentSocket?: string | null;
+  agentIdentity?: string | null;
+  routeHops: string[];
+  useSystemProxy: boolean;
+  keepaliveSeconds?: number | null;
+  sshOptions: string[];
+  aiPrompt?: string | null;
+  aiPermissions?: string | null;
+  desktopTls: boolean;
+  desktopResolution: string;
+  desktopSshConnectionId?: string | null;
+  desktopPreferences: DesktopPreferences;
+  repairIssue?: string | null;
+  revision: number;
+  updatedAt: number;
+};
+
+export type HostRecord = {
+  id: string;
+  name: string;
+  address: string;
+  environment?: string | null;
+  group?: string | null;
+  tags: string[];
+  color?: string | null;
+  icon?: string | null;
+  favorite: boolean;
+  managedDeviceId?: string | null;
+  revision: number;
+  updatedAt: number;
+  connections: ConnectionRecord[];
+};
+
+export type MigrationIdMapping = {
+  sourceType: string;
+  sourceId: string;
+  hostId: string;
+  connectionId: string;
+};
+
+export type AffectedConnection = {
+  connectionId: string;
+  label: string;
+  protocol: ConnectionProtocol;
+  account: string;
+  inheritsHostAddress: boolean;
+  previousHost: string;
+  nextHost: string;
+  port: number;
+};
+
+export type DependencyRef = {
+  connectionId: string;
+  hostId: string;
+  hostName: string;
+  label: string;
+  protocol: ConnectionProtocol;
+};
+
+export type ConnectionDependencies = {
+  connectionId: string;
+  label: string;
+  protocol: ConnectionProtocol;
+  dependentJumps: DependencyRef[];
+  dependentDesktops: DependencyRef[];
+  forwardingRuleCount: number;
+  blocked: boolean;
+};
+
+export type HostImpactPreview = {
+  addressChanged: boolean;
+  affectedConnections: AffectedConnection[];
+  removedConnections: ConnectionDependencies[];
+};
+
+export type MoveConnectionPreview = {
+  connectionId: string;
+  fromHostId: string;
+  fromHostName: string;
+  toHostId: string;
+  toHostName: string;
+  preservesId: boolean;
+  inheritsHostAddress: boolean;
+  effectiveHostBefore: string;
+  effectiveHostAfterInherit: string;
+  trustScopeChanges: boolean;
+  dependentJumps: DependencyRef[];
+  dependentDesktops: DependencyRef[];
+  forwardingRuleCount: number;
+};
+
+export const defaultDesktopPreferences = (): DesktopPreferences => ({
+  rsa: 'off',
+  sound: false,
+  span: false,
+  viewOnly: false,
+});
+
+export const defaultPortForProtocol = (protocol: ConnectionProtocol) => {
+  if (protocol === 'rdp') return 3389;
+  if (protocol === 'vnc') return 5900;
+  return 22;
+};
+
+export const effectiveHostAddress = (
+  hostAddress: string,
+  conn: Pick<ConnectionRecord, 'hostOverride' | 'effectiveHost'>,
+) => {
+  const override = conn.hostOverride?.trim();
+  if (override) return override;
+  const fallback = hostAddress.trim();
+  return fallback || conn.effectiveHost?.trim() || '';
+};
+
+export const formatEndpoint = (host: string, port: number) =>
+  host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`;
+
+export const connectionAccount = (
+  conn: Pick<ConnectionRecord, 'username' | 'secretId' | 'authMethod' | 'protocol'>,
+  secrets: readonly Secret[] = [],
+) => {
+  const linked = conn.secretId ? secrets.find(s => s.id === conn.secretId) : undefined;
+  if (
+    linked?.username?.trim() &&
+    ((conn.protocol === 'ssh' && conn.authMethod === 'password') || !conn.username.trim())
+  ) {
+    return linked.username.trim();
+  }
+  return conn.username.trim();
+};
+
+export const connectionToSshConnection = (host: HostRecord, conn: ConnectionRecord): Connection => {
+  const effective = effectiveHostAddress(host.address, conn);
+  return {
+    id: conn.id,
+    hostId: host.id,
+    hostName: host.name,
+    label: conn.label || undefined,
+    environment: host.environment ?? null,
+    repairIssue: conn.repairIssue ?? null,
+    name: conn.label.trim() ? `${host.name} (${conn.label.trim()})` : host.name,
+    host: effective,
+    port: conn.port,
+    username: conn.username,
+    secretId: conn.secretId,
+    authMethod: conn.authMethod,
+    identityFile: conn.identityFile ?? null,
+    agentSocket: conn.agentSocket ?? null,
+    agentIdentity: conn.agentIdentity ?? null,
+    routeHops: [...(conn.routeHops ?? [])],
+    useSystemProxy: Boolean(conn.useSystemProxy),
+    keepaliveSeconds: conn.keepaliveSeconds ?? null,
+    group: host.group ?? null,
+    tags: [...(host.tags ?? [])],
+    color: host.color ?? null,
+    icon: host.icon ?? null,
+    sshOptions: [...(conn.sshOptions ?? [])],
+    aiPrompt: conn.aiPrompt ?? null,
+    aiPermissions: conn.aiPermissions ?? null,
+  };
+};
+
+export const legacyConnectionToHostRecord = (conn: Connection): HostRecord => {
+  const id = conn.id ?? '';
+  const hostId = conn.hostId ?? id;
+  return {
+    id: hostId,
+    name: conn.hostName ?? conn.name,
+    address: conn.host,
+    environment: conn.environment ?? null,
+    group: conn.group ?? null,
+    tags: [...(conn.tags ?? [])],
+    color: conn.color ?? null,
+    icon: conn.icon ?? null,
+    favorite: false,
+    managedDeviceId: null,
+    revision: 1,
+    updatedAt: 0,
+    connections: [
+      {
+        id,
+        hostId,
+        label: conn.label ?? '',
+        protocol: 'ssh',
+        hostOverride: null,
+        effectiveHost: conn.host,
+        port: conn.port,
+        username: conn.username,
+        secretId: conn.secretId,
+        authMethod: conn.authMethod ?? 'password',
+        identityFile: conn.identityFile ?? null,
+        agentSocket: conn.agentSocket ?? null,
+        agentIdentity: conn.agentIdentity ?? null,
+        routeHops: [...(conn.routeHops ?? [])],
+        useSystemProxy: Boolean(conn.useSystemProxy),
+        keepaliveSeconds: conn.keepaliveSeconds ?? null,
+        sshOptions: [...(conn.sshOptions ?? [])],
+        aiPrompt: conn.aiPrompt ?? null,
+        aiPermissions: conn.aiPermissions ?? null,
+        desktopTls: false,
+        desktopResolution: '1920x1080',
+        desktopSshConnectionId: null,
+        desktopPreferences: defaultDesktopPreferences(),
+        repairIssue: conn.repairIssue ?? null,
+        revision: 1,
+        updatedAt: 0,
+      },
+    ],
+  };
+};
+
+export const connectionToDesktopProfile = (host: HostRecord, conn: ConnectionRecord): Profile => ({
+  id: conn.id,
+  name: conn.label.trim() ? `${host.name} · ${conn.label.trim()}` : host.name,
+  protocol: conn.protocol === 'rdp' ? 'rdp' : 'vnc',
+  host: conn.desktopSshConnectionId ? '127.0.0.1' : effectiveHostAddress(host.address, conn),
+  port: conn.port,
+  username: conn.username,
+  resolution: conn.desktopResolution || '1920x1080',
+  sshHostId: conn.desktopSshConnectionId ?? null,
+  keychainId: conn.secretId ?? null,
+  tls: conn.protocol === 'rdp' ? true : Boolean(conn.desktopTls),
+  preferences: {
+    rsa: conn.desktopPreferences?.rsa ?? 'off',
+    sound: Boolean(conn.desktopPreferences?.sound),
+    span: Boolean(conn.desktopPreferences?.span),
+    viewOnly: Boolean(conn.desktopPreferences?.viewOnly),
+  },
+});
+
+export const describeRoute = (
+  conn: ConnectionRecord,
+  allHosts: readonly HostRecord[],
+  secrets: readonly Secret[] = [],
+): string => {
+  const findConn = (id: string) => {
+    for (const host of allHosts) {
+      const match = host.connections.find(c => c.id === id);
+      if (match) return { host, conn: match };
+    }
+    return undefined;
+  };
+  if (conn.protocol !== 'ssh') {
+    if (conn.desktopSshConnectionId) {
+      const via = findConn(conn.desktopSshConnectionId);
+      if (via) {
+        const account = connectionAccount(via.conn, secrets);
+        const label = account ? `${account}@${via.host.name}` : via.host.name;
+        return `SSH · ${label} → 127.0.0.1:${conn.port}`;
+      }
+      return `SSH · ${conn.desktopSshConnectionId}`;
+    }
+    return 'Direct';
+  }
+  const parts: string[] = [];
+  if (conn.useSystemProxy) parts.push('Proxy');
+  for (const hopId of conn.routeHops ?? []) {
+    const hop = findConn(hopId);
+    parts.push(
+      hop ? (hop.conn.label ? `${hop.host.name} (${hop.conn.label})` : hop.host.name) : hopId,
+    );
+  }
+  return parts.length ? parts.join(' → ') : 'Direct';
+};
+
+export const buildTargetSummary = (
+  host: Pick<HostRecord, 'name' | 'address' | 'environment'>,
+  conn: ConnectionRecord,
+  allHosts: readonly HostRecord[],
+  secrets: readonly Secret[] = [],
+) => {
+  const account = connectionAccount(conn, secrets);
+  const effective = conn.desktopSshConnectionId
+    ? `127.0.0.1:${conn.port}`
+    : formatEndpoint(effectiveHostAddress(host.address, conn), conn.port);
+  const route = describeRoute(conn, allHosts, secrets);
+  return {
+    hostName: host.name,
+    environment: host.environment ?? null,
+    protocol: conn.protocol,
+    label: conn.label.trim(),
+    account,
+    effectiveEndpoint: account ? `${account}@${effective}` : effective,
+    rawEndpoint: effective,
+    routeSummary: route,
+  };
+};
+
+/**
+ * Compares shell-reported host/user hints (from OSC 7 or prompts) against the verified
+ * SSH transport target. Hints are never trusted to retarget SFTP or grant tool access;
+ * they only warn the operator when a terminal may have hopped into another host/container.
+ */
+export type TargetContextMatch = {
+  state: 'matched' | 'mismatch' | 'unknown';
+  hintHost?: string;
+  hintUser?: string;
+};
+
+const normalizeHostToken = (value?: string | null) =>
+  (value ?? '').trim().toLowerCase().replace(/\.$/, '').split('.')[0] ?? '';
+
+export const evaluateShellTargetContext = (
+  expectedHost: string,
+  expectedUser: string | undefined,
+  hintHost?: string | null,
+  hintUser?: string | null,
+): TargetContextMatch => {
+  const cleanHintHost = hintHost?.trim() ?? '';
+  const cleanHintUser = hintUser?.trim() ?? '';
+  if (!cleanHintHost && !cleanHintUser) {
+    return { state: 'unknown' };
+  }
+  const expHostShort = normalizeHostToken(expectedHost);
+  const hintHostShort = normalizeHostToken(cleanHintHost);
+  const hostDiffers =
+    Boolean(cleanHintHost) &&
+    Boolean(expHostShort) &&
+    hintHostShort !== expHostShort &&
+    cleanHintHost.toLowerCase() !== expectedHost.trim().toLowerCase();
+  const userDiffers =
+    Boolean(cleanHintUser) &&
+    Boolean(expectedUser?.trim()) &&
+    cleanHintUser !== expectedUser?.trim();
+  if (hostDiffers || userDiffers) {
+    return {
+      state: 'mismatch',
+      hintHost: cleanHintHost || undefined,
+      hintUser: cleanHintUser || undefined,
+    };
+  }
+  return {
+    state: 'matched',
+    hintHost: cleanHintHost || undefined,
+    hintUser: cleanHintUser || undefined,
+  };
+};

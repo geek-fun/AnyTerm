@@ -1,6 +1,22 @@
 <template>
   <div class="terminal-pane-root" @focusout="clearModifier">
     <div
+      v-if="showReturnToCwd"
+      class="return-cwd-bar"
+      role="region"
+      :aria-label="$t('sessions.returnToCwd', { cwd: restoredCwd })"
+    >
+      <span class="truncate">{{ $t('sessions.returnToCwd', { cwd: restoredCwd }) }}</span>
+      <div class="flex items-center gap-1 shrink-0">
+        <Button type="button" size="sm" variant="outline" @click="returnToSavedCwd">
+          {{ $t('sessions.returnToCwd', { cwd: restoredCwd }) }}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" @click="dismissReturnCwd">
+          {{ $t('common.close') }}
+        </Button>
+      </div>
+    </div>
+    <div
       ref="container"
       class="terminal-container"
       data-terminal-input
@@ -149,7 +165,14 @@ import {
 } from '@/store';
 import { Button } from '@/components/ui/button';
 import { completionShortcut } from '@/common/terminalShortcuts';
-import { integrateShell, historyCompletion, sameSshTarget } from './shell-integration';
+import {
+  commandHopHint,
+  integrateShell,
+  historyCompletion,
+  sameSshTarget,
+} from './shell-integration';
+import { evaluateShellTargetContext } from '@/common/hosts';
+import { completeLaunchRequest } from '@/common/sessionLauncher';
 import { notifyCompletion } from '@/common/terminalJobs';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
 import {
@@ -286,6 +309,27 @@ const search = (query: string, previous: boolean, incremental: boolean) => {
 };
 
 const hostId = props.session.kind === 'ssh' ? (props.session.connection.id ?? '') : '';
+const restoredCwd = ref(
+  props.session.kind === 'ssh' && props.session.restoreKind === 'fresh'
+    ? (props.session.lastVerifiedCwd ?? '')
+    : '',
+);
+const showReturnToCwd = computed(
+  () =>
+    props.session.kind === 'ssh' &&
+    props.session.status === 'connected' &&
+    Boolean(restoredCwd.value),
+);
+const dismissReturnCwd = () => {
+  restoredCwd.value = '';
+};
+const returnToSavedCwd = () => {
+  const dir = restoredCwd.value;
+  if (!dir || !canPaste()) return;
+  const escaped = `'${dir.replace(/'/g, "'\\''")}'`;
+  pasteIntoPane(`cd -- ${escaped}`);
+  restoredCwd.value = '';
+};
 const settings = computed(() => app.shellSettings[hostId] ?? defaultShellSettings);
 const enabled = () => !!hostId && settings.value.mode !== 'off' && !disposed && !disconnected;
 const hosts = useConnectionStore();
@@ -409,6 +453,15 @@ terminal.attachCustomKeyEventHandler(event => {
 let historyError = false;
 const capture = captureCommands(terminal, command => {
   shell.submitted(command);
+  if (props.session.kind === 'ssh') {
+    const hop = commandHopHint(command);
+    if (hop.host || hop.user || hop.unverified) {
+      store.updateShellHint(sessionId, {
+        host: hop.host ?? (hop.unverified ? 'unverified' : undefined),
+        user: hop.user,
+      });
+    }
+  }
   if (!app.terminalHistoryEnabled || props.session.kind !== 'ssh') return;
   const connectionId = props.session.connection.id;
   if (!connectionId) return;
@@ -420,6 +473,21 @@ const capture = captureCommands(terminal, command => {
       toast.error(t('terminalExperience.historyFailed'));
     });
 });
+watch(
+  [shell.cwd, shell.hostHint, shell.userHint],
+  ([cwd, hostHint, userHint]) => {
+    if (props.session.kind !== 'ssh') return;
+    const expectedHost = props.session.connection.host;
+    const expectedUser = props.session.username || props.session.connection.username;
+    const match = evaluateShellTargetContext(expectedHost, expectedUser, hostHint, userHint);
+    store.updateShellHint(sessionId, {
+      host: hostHint || undefined,
+      user: userHint || undefined,
+      cwd: match.state !== 'mismatch' && cwd ? cwd : undefined,
+    });
+  },
+  { flush: 'post' },
+);
 watch([() => app.terminalHistoryEnabled, () => settings.value.mode], () => {
   capture.clear();
   completion.value = '';
@@ -813,6 +881,8 @@ const insertCommand = (command: string) => {
 defineExpose({
   sessionId,
   cwd: shell.cwd,
+  hostHint: shell.hostHint,
+  userHint: shell.userHint,
   blocks: shell.blocks,
   tmux,
   discover,
@@ -937,8 +1007,22 @@ onMounted(async () => {
         onEvent: channel,
       });
     } else {
-      const connectionId = props.session.connection.id;
-      if (!connectionId) throw new Error('SSH_HOST_NOT_FOUND');
+      const connectionId = props.session.connection.id ?? '';
+      const quickTarget = !connectionId
+        ? {
+            host: props.session.connection.host,
+            port: props.session.connection.port,
+            username: props.session.connection.username,
+            secretId: props.session.connection.secretId ?? null,
+            authMethod: props.session.connection.authMethod ?? 'password',
+            identityFile: props.session.connection.identityFile ?? null,
+            agentSocket: props.session.connection.agentSocket ?? null,
+            agentIdentity: props.session.connection.agentIdentity ?? null,
+            routeHops: [],
+            useSystemProxy: false,
+            keepaliveSeconds: null,
+          }
+        : undefined;
       authentication = createSshAuthentication();
       const onRoute = new Channel<boolean>();
       onRoute.onmessage = skipped => {
@@ -948,6 +1032,7 @@ onMounted(async () => {
         args: {
           ...dimensions,
           connectionId,
+          ...(quickTarget ? { quickTarget } : {}),
           ...(props.session.tmux
             ? { tmux: props.session.tmux }
             : ['bash', 'zsh', 'fish'].includes(settings.value.mode)
@@ -963,6 +1048,10 @@ onMounted(async () => {
     connectRequest = connect;
     const username = await connect;
     if (disposed) return;
+    if (!local && (await completeLaunchRequest(props.session.requestId, sessionId, 'ssh'))) {
+      disconnected = true;
+      return;
+    }
     if (disconnected) {
       await disconnect();
       return;
@@ -992,6 +1081,9 @@ onMounted(async () => {
           ? t('continuity.gone')
           : sshErrorText(error, (key, values) => t(key, values ?? {}));
     store.update(sessionId, 'error', { error: detail });
+    if (!local) {
+      void completeLaunchRequest(props.session.requestId, sessionId, 'ssh', detail);
+    }
     terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
   } finally {
     authentication?.finish();
@@ -1016,6 +1108,16 @@ onMounted(async () => {
   position: relative;
   width: 100%;
   height: 100%;
+}
+.return-cwd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  font-size: 12px;
 }
 
 .input-bar,

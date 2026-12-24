@@ -17,4 +17,12 @@ app.use(router);
 app.use(store);
 app.use(lang);
 
+if (
+  typeof window !== 'undefined' &&
+  (window.location.pathname.endsWith('/desktop-window') ||
+    window.location.hash.startsWith('#/desktop-window'))
+) {
+  void router.replace('/desktop-window' + window.location.search);
+}
+
 app.mount('#app');

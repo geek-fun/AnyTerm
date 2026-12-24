@@ -113,6 +113,7 @@ export type PendingToolConfirmation = {
   explanation?: string | null;
   direct?: boolean;
   turnId?: string;
+  confirmationToken?: string | null;
 };
 
 const props = defineProps<{

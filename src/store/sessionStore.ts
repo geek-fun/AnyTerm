@@ -4,52 +4,72 @@ import { defineStore } from 'pinia';
 import { ulid } from 'ulidx';
 import type { Connection } from './connectionStore';
 import type { LocalShell } from '@/common/localShells';
+import {
+  buildTargetSummary,
+  connectionToDesktopProfile,
+  connectionToSshConnection,
+  type HostRecord,
+} from '@/common/hosts';
+import type {
+  DesktopDiagnostics,
+  DesktopTerminationInfo,
+  DesktopTerminationReason,
+  Profile,
+} from '@/views/ssh/components/desktop/profiles';
+import {
+  clampRatio,
+  LAYOUT_V1_KEY,
+  LAYOUT_V2_KEY,
+  parseStoredLayout,
+  replacePane,
+  serializeSafeLayout,
+  splitSeparators,
+  swapInTree,
+  terminalPanes,
+  updateRatioAtPath,
+} from '@/common/workspaceTree';
+
+export { serializeSafeLayout, splitSeparators, terminalPanes };
+export type { DesktopDiagnostics, DesktopTerminationInfo, DesktopTerminationReason };
 
 export const MAX_TERMINAL_SESSIONS = 10;
+export const MAX_WORKSPACE_SESSIONS = 20;
 
-type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+export type SessionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
 export type SplitDirection = 'side' | 'below';
+export type SplitPathStep = 'first' | 'second';
 
-type PaneTree = string | { direction: SplitDirection; first: PaneTree; second: PaneTree };
+export type SplitNode = {
+  direction: SplitDirection;
+  ratio?: number;
+  first: PaneTree;
+  second: PaneTree;
+};
 
-type TerminalTab = {
+export type PaneTree = string | SplitNode;
+
+export type TerminalTab = {
   id: string;
   tree: PaneTree;
   focusedId: string;
   broadcast: boolean;
+  maximizedId?: string;
 };
 
-type PaneBounds = { left: number; top: number; width: number; height: number };
+export type PaneBounds = { left: number; top: number; width: number; height: number };
 
-const replacePane = (tree: PaneTree, id: string, replacement?: PaneTree): PaneTree | undefined => {
-  if (typeof tree === 'string') return tree === id ? replacement : tree;
-  const first = replacePane(tree.first, id, replacement);
-  const second = replacePane(tree.second, id, replacement);
-  return first && second ? { ...tree, first, second } : (first ?? second);
-};
-
-export const terminalPanes = (
-  tree: PaneTree,
-  bounds: PaneBounds = { left: 0, top: 0, width: 100, height: 100 },
-): { id: string; bounds: PaneBounds }[] => {
-  if (typeof tree === 'string') return [{ id: tree, bounds }];
-  const side = tree.direction === 'side';
-  const width = side ? bounds.width / 2 : bounds.width;
-  const height = side ? bounds.height : bounds.height / 2;
-  return [
-    ...terminalPanes(tree.first, { ...bounds, width, height }),
-    ...terminalPanes(tree.second, {
-      left: bounds.left + (side ? width : 0),
-      top: bounds.top + (side ? 0 : height),
-      width,
-      height,
-    }),
-  ];
+export type SplitSeparator = {
+  key: string;
+  path: SplitPathStep[];
+  direction: SplitDirection;
+  ratio: number;
+  bounds: PaneBounds;
 };
 
 export const sessionStatusTone = (status?: SessionStatus) => {
   if (status === 'connected') return 'success';
   if (status === 'error') return 'error';
+  if (status === 'disconnected') return 'warning';
   return undefined;
 };
 
@@ -60,88 +80,190 @@ export type Multiplexer = {
   name: string;
   attached: number;
 };
-type SshTarget = { kind: 'ssh'; connection: Connection; tmux?: Multiplexer; retried?: boolean };
-const layoutKey = 'anyterm.terminalLayout.v1';
-type Layout = {
-  tabs: Pick<TerminalTab, 'tree' | 'focusedId'>[];
-  panes: {
-    id: string;
-    host?: string;
-    shell?: string;
-    tmux?: Pick<Multiplexer, 'id' | 'server' | 'created'>;
-  }[];
-  activeId: string;
-};
 
-const readLayout = (): Layout | undefined => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(layoutKey) ?? 'null');
-    if (
-      Array.isArray(parsed?.tabs) &&
-      parsed.tabs.length <= MAX_TERMINAL_SESSIONS &&
-      Array.isArray(parsed.panes) &&
-      parsed.panes.length <= MAX_TERMINAL_SESSIONS &&
-      parsed.panes.length > 0
-    )
-      return parsed;
-  } catch {
-    /* An invalid snapshot must never block startup. */
-  }
-};
-type LocalTarget = { kind: 'local'; shell: LocalShell };
+export type DesktopWindowMode = 'embedded' | 'window' | 'mini';
 
-type SessionInfo = {
+type SessionBase = {
   id: string;
   tabId: string;
   status: SessionStatus;
   username?: string;
   error?: string;
   routeSkipped?: boolean;
+  requestId?: string;
+  termination?: DesktopTerminationInfo;
+  restoreKind?: 'fresh' | 'tmux' | 'takeover_paused';
 };
 
-export type SshSession = SessionInfo & SshTarget;
-export type TerminalSession = SshSession | (SessionInfo & LocalTarget);
+export type SshTarget = {
+  kind: 'ssh';
+  connection: Connection;
+  hostId?: string;
+  hostName?: string;
+  environment?: string | null;
+  connectionLabel?: string;
+  effectiveEndpoint?: string;
+  routeSummary?: string;
+  tmux?: Multiplexer;
+  retried?: boolean;
+  lastVerifiedCwd?: string;
+  shellHintHost?: string;
+  shellHintUser?: string;
+};
+
+export type LocalTarget = {
+  kind: 'local';
+  shell: LocalShell;
+};
+
+export type DesktopTarget = {
+  kind: 'rdp' | 'vnc';
+  hostId?: string;
+  hostName: string;
+  environment?: string | null;
+  connectionId?: string;
+  connectionLabel?: string;
+  account: string;
+  effectiveEndpoint: string;
+  routeSummary: string;
+  profile: Profile;
+  parentSshSessionId?: string;
+  viewOnly: boolean;
+  windowMode: DesktopWindowMode;
+  detachedWindowLabel?: string | null;
+  displayWindows: { displayId: number; windowLabel: string }[];
+  diagnostics?: DesktopDiagnostics;
+  autoConnect?: boolean;
+  quickConnect?: boolean;
+};
+
+export type FilesTarget = {
+  kind: 'files';
+  hostId?: string;
+  hostName: string;
+  environment?: string | null;
+  connectionId: string;
+  connectionLabel?: string;
+  account: string;
+  effectiveEndpoint: string;
+  routeSummary: string;
+  parentSshSessionId: string;
+  requestedFile?: { path: string };
+};
+
+export type SshSession = SessionBase & SshTarget;
+export type LocalSession = SessionBase & LocalTarget;
+export type DesktopSession = SessionBase & DesktopTarget;
+export type FilesSession = SessionBase & FilesTarget;
+export type TerminalSession = SshSession | LocalSession;
+export type WorkspaceSession = SshSession | LocalSession | DesktopSession | FilesSession;
+export type WorkspaceTarget = SshTarget | LocalTarget | DesktopTarget | FilesTarget;
+
+export const isTerminalSession = (session?: WorkspaceSession): session is TerminalSession =>
+  Boolean(session && (session.kind === 'ssh' || session.kind === 'local'));
+
+export const isDesktopSession = (session?: WorkspaceSession): session is DesktopSession =>
+  Boolean(session && (session.kind === 'rdp' || session.kind === 'vnc'));
+
+export const isFilesSession = (session?: WorkspaceSession): session is FilesSession =>
+  Boolean(session && session.kind === 'files');
+
+export type SavedLayoutPane = {
+  id: string;
+  kind: 'ssh' | 'local' | 'rdp' | 'vnc' | 'files';
+  hostId?: string;
+  host?: string; // legacy v1 SSH connection ID alias
+  connectionId?: string;
+  shell?: string;
+  parentPaneId?: string;
+  tmux?: Pick<Multiplexer, 'id' | 'server' | 'created'>;
+  viewOnly?: boolean;
+  lastVerifiedCwd?: string;
+  windowMode?: DesktopWindowMode;
+  lastTermination?: DesktopTerminationReason;
+};
+
+export type WorkspaceLayout = {
+  version: 2;
+  tabs: Pick<TerminalTab, 'tree' | 'focusedId'>[];
+  panes: SavedLayoutPane[];
+  activeId: string;
+};
+
+export type SkippedRestoreItem = {
+  paneId: string;
+  kind: SavedLayoutPane['kind'];
+  connectionId?: string;
+  reason: 'missing' | 'repair_required' | 'entitlement_required' | 'parent_missing' | 'unsupported';
+};
+
+export type RestoreReport = {
+  restored: number;
+  skipped: number;
+  skippedItems: SkippedRestoreItem[];
+};
+
+const readLayout = (): WorkspaceLayout | undefined => {
+  try {
+    return parseStoredLayout(
+      localStorage.getItem(LAYOUT_V2_KEY),
+      localStorage.getItem(LAYOUT_V1_KEY),
+      MAX_WORKSPACE_SESSIONS,
+      MAX_TERMINAL_SESSIONS,
+    );
+  } catch {
+    return undefined;
+  }
+};
 
 export const useSessionStore = defineStore('terminalSessions', {
   state: () => ({
-    sessions: [] as TerminalSession[],
+    sessions: [] as WorkspaceSession[],
     tabs: [] as TerminalTab[],
     activeId: '',
+    // Kept as compatibility mirror (empty string when active pane is in unified tabs).
     activeWorkspaceId: '',
     previousLayout: readLayout(),
+    lastRestoreReport: null as RestoreReport | null,
   }),
   getters: {
-    sshSessions: state => state.sessions.filter(session => session.kind === 'ssh'),
+    terminalSessions: state => state.sessions.filter(isTerminalSession),
+    sshSessions: state => state.sessions.filter((s): s is SshSession => s.kind === 'ssh'),
+    desktopSessions: state => state.sessions.filter(isDesktopSession),
+    filesSessions: state => state.sessions.filter(isFilesSession),
     activeSession: state => state.sessions.find(session => session.id === state.activeId),
+    activeTerminalSession(): TerminalSession | undefined {
+      const s = this.activeSession;
+      return isTerminalSession(s) ? s : undefined;
+    },
     activeTab(): TerminalTab | undefined {
       return this.tabs.find(tab => tab.id === this.activeSession?.tabId);
     },
   },
   actions: {
+    eligibleBroadcastPanes(tabId: string): TerminalSession[] {
+      const tab = this.tabs.find(t => t.id === tabId);
+      if (!tab) return [];
+      const ids = new Set(terminalPanes(tab.tree).map(p => p.id));
+      return this.sessions.filter(
+        (s): s is TerminalSession => ids.has(s.id) && isTerminalSession(s),
+      );
+    },
     saveLayout(remember: boolean) {
       if (!remember) {
         this.discardLayout();
         return;
       }
       if (!this.sessions.length && this.previousLayout) return;
-      const layout: Layout = {
-        tabs: this.tabs.map(({ tree, focusedId }) => ({ tree, focusedId })),
-        panes: this.sessions.map(s =>
-          s.kind === 'local'
-            ? { id: s.id, shell: s.shell.id }
-            : {
-                id: s.id,
-                host: s.connection.id,
-                tmux: s.tmux
-                  ? { id: s.tmux.id, server: s.tmux.server, created: s.tmux.created }
-                  : undefined,
-              },
-        ),
-        activeId: this.activeId,
-      };
+      const layout = serializeSafeLayout(this.tabs, this.sessions, this.activeId);
       try {
-        if (layout.panes.length) localStorage.setItem(layoutKey, JSON.stringify(layout));
-        else localStorage.removeItem(layoutKey);
+        if (layout) {
+          localStorage.setItem(LAYOUT_V2_KEY, JSON.stringify(layout));
+          localStorage.removeItem(LAYOUT_V1_KEY);
+        } else {
+          localStorage.removeItem(LAYOUT_V2_KEY);
+          localStorage.removeItem(LAYOUT_V1_KEY);
+        }
         this.previousLayout = undefined;
       } catch {
         /* Storage can be disabled by the webview. */
@@ -150,58 +272,289 @@ export const useSessionStore = defineStore('terminalSessions', {
     discardLayout() {
       this.previousLayout = undefined;
       try {
-        localStorage.removeItem(layoutKey);
+        localStorage.removeItem(LAYOUT_V2_KEY);
+        localStorage.removeItem(LAYOUT_V1_KEY);
       } catch {
         /* Storage can be disabled by the webview. */
       }
     },
-    restoreLayout(hosts: Connection[], shells: readonly LocalShell[]) {
+    restoreLayout(
+      hostsOrRecords: (Connection | HostRecord)[],
+      shells: readonly LocalShell[],
+      options?: { desktopEntitled?: boolean },
+    ) {
       const snapshot = this.previousLayout;
       if (!snapshot || this.sessions.length) return 0;
+
+      // Support both unified HostRecord[] and legacy Connection[] callers.
+      const hostRecords: HostRecord[] = [];
+      const legacyConnections: Connection[] = [];
+      for (const item of hostsOrRecords) {
+        if ('connections' in item && Array.isArray(item.connections)) hostRecords.push(item);
+        else legacyConnections.push(item as Connection);
+      }
+      const findConnRecord = (id?: string) => {
+        if (!id) return undefined;
+        for (const host of hostRecords) {
+          const conn = host.connections.find(c => c.id === id);
+          if (conn) return { host, conn };
+        }
+        return undefined;
+      };
+
       const ids = new Map<string, string>();
-      let remaining = MAX_TERMINAL_SESSIONS * 2;
+      const skippedItems: SkippedRestoreItem[] = [];
+      const desktopAllowed = options?.desktopEntitled ?? true;
+      let remaining = MAX_WORKSPACE_SESSIONS * 2;
+
+      // First pass: restore SSH & local panes so parentSshSessionId links resolve cleanly.
+      const paneEntries = new Map<string, WorkspaceSession>();
+      for (const pane of snapshot.panes) {
+        const connId = pane.connectionId ?? pane.host;
+        if (pane.kind === 'local') {
+          const shell = !touchTerminal && shells.find(s => s.id === pane.shell);
+          if (!shell) {
+            skippedItems.push({ paneId: pane.id, kind: 'local', reason: 'unsupported' });
+            continue;
+          }
+          const id = ulid();
+          ids.set(pane.id, id);
+          paneEntries.set(pane.id, {
+            id,
+            tabId: '',
+            kind: 'local',
+            shell: { ...shell },
+            status: 'connecting',
+            restoreKind: 'fresh',
+          });
+        } else if (pane.kind === 'ssh') {
+          const tmux = pane.tmux;
+          if (
+            tmux &&
+            ![tmux.id, tmux.server, tmux.created].every(n => Number.isSafeInteger(n) && n >= 0)
+          ) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: 'ssh',
+              connectionId: connId,
+              reason: 'missing',
+            });
+            continue;
+          }
+          const found = findConnRecord(connId);
+          if (found) {
+            if (found.conn.repairIssue) {
+              skippedItems.push({
+                paneId: pane.id,
+                kind: 'ssh',
+                connectionId: connId,
+                reason: 'repair_required',
+              });
+              continue;
+            }
+            const id = ulid();
+            ids.set(pane.id, id);
+            const summary = buildTargetSummary(found.host, found.conn, hostRecords);
+            paneEntries.set(pane.id, {
+              id,
+              tabId: '',
+              kind: 'ssh',
+              connection: connectionToSshConnection(found.host, found.conn),
+              hostId: found.host.id,
+              hostName: found.host.name,
+              environment: found.host.environment ?? null,
+              connectionLabel: found.conn.label,
+              effectiveEndpoint: summary.effectiveEndpoint,
+              routeSummary: summary.routeSummary,
+              lastVerifiedCwd: pane.lastVerifiedCwd,
+              status: 'connecting',
+              restoreKind: tmux ? 'tmux' : 'fresh',
+              tmux: tmux
+                ? {
+                    id: tmux.id,
+                    server: tmux.server,
+                    created: tmux.created,
+                    attached: 0,
+                    name: '$' + tmux.id,
+                  }
+                : undefined,
+            });
+          } else {
+            const legacy = legacyConnections.find(c => c.id && c.id === connId);
+            if (!legacy) {
+              skippedItems.push({
+                paneId: pane.id,
+                kind: 'ssh',
+                connectionId: connId,
+                reason: 'missing',
+              });
+              continue;
+            }
+            const id = ulid();
+            ids.set(pane.id, id);
+            paneEntries.set(pane.id, {
+              id,
+              tabId: '',
+              kind: 'ssh',
+              connection: { ...legacy },
+              lastVerifiedCwd: pane.lastVerifiedCwd,
+              status: 'connecting',
+              restoreKind: tmux ? 'tmux' : 'fresh',
+              tmux: tmux
+                ? {
+                    id: tmux.id,
+                    server: tmux.server,
+                    created: tmux.created,
+                    attached: 0,
+                    name: '$' + tmux.id,
+                  }
+                : undefined,
+            });
+          }
+        }
+      }
+
+      // Second pass: restore RDP/VNC & Files panes after SSH panes have IDs.
+      for (const pane of snapshot.panes) {
+        const connId = pane.connectionId ?? pane.host;
+        if (pane.kind === 'rdp' || pane.kind === 'vnc') {
+          if (touchTerminal) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: pane.kind,
+              connectionId: connId,
+              reason: 'unsupported',
+            });
+            continue;
+          }
+          const found = findConnRecord(connId);
+          if (!found || found.conn.protocol !== pane.kind) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: pane.kind,
+              connectionId: connId,
+              reason: 'missing',
+            });
+            continue;
+          }
+          if (found.conn.repairIssue) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: pane.kind,
+              connectionId: connId,
+              reason: 'repair_required',
+            });
+            continue;
+          }
+          if (!desktopAllowed) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: pane.kind,
+              connectionId: connId,
+              reason: 'entitlement_required',
+            });
+            continue;
+          }
+          const parentSsh = pane.parentPaneId ? ids.get(pane.parentPaneId) : undefined;
+          if (found.conn.desktopSshConnectionId && !parentSsh) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: pane.kind,
+              connectionId: connId,
+              reason: 'parent_missing',
+            });
+            continue;
+          }
+          const id = ulid();
+          ids.set(pane.id, id);
+          const summary = buildTargetSummary(found.host, found.conn, hostRecords);
+          const blockedAutoReconnect =
+            pane.lastTermination === 'localTakeover' ||
+            pane.lastTermination === 'serverEnded' ||
+            pane.lastTermination === 'permissionRevoked';
+          paneEntries.set(pane.id, {
+            id,
+            tabId: '',
+            kind: pane.kind,
+            hostId: found.host.id,
+            hostName: found.host.name,
+            environment: found.host.environment ?? null,
+            connectionId: found.conn.id,
+            connectionLabel: found.conn.label,
+            account: summary.account,
+            effectiveEndpoint: summary.effectiveEndpoint,
+            routeSummary: summary.routeSummary,
+            profile: connectionToDesktopProfile(found.host, found.conn),
+            parentSshSessionId: parentSsh,
+            viewOnly: Boolean(pane.viewOnly || found.conn.desktopPreferences?.viewOnly),
+            windowMode: 'embedded',
+            detachedWindowLabel: null,
+            displayWindows: [],
+            status: blockedAutoReconnect ? 'disconnected' : 'connecting',
+            autoConnect: !blockedAutoReconnect && Boolean(found.conn.secretId),
+            restoreKind: blockedAutoReconnect ? 'takeover_paused' : 'fresh',
+            termination: blockedAutoReconnect
+              ? {
+                  reason: pane.lastTermination!,
+                  retryable: false,
+                  detail: pane.lastTermination!,
+                }
+              : undefined,
+          });
+        } else if (pane.kind === 'files') {
+          const parentSsh = pane.parentPaneId ? ids.get(pane.parentPaneId) : undefined;
+          const found = findConnRecord(connId);
+          if (!parentSsh || !found) {
+            skippedItems.push({
+              paneId: pane.id,
+              kind: 'files',
+              connectionId: connId,
+              reason: 'parent_missing',
+            });
+            continue;
+          }
+          const id = ulid();
+          ids.set(pane.id, id);
+          const summary = buildTargetSummary(found.host, found.conn, hostRecords);
+          paneEntries.set(pane.id, {
+            id,
+            tabId: '',
+            kind: 'files',
+            hostId: found.host.id,
+            hostName: found.host.name,
+            environment: found.host.environment ?? null,
+            connectionId: found.conn.id,
+            connectionLabel: found.conn.label,
+            account: summary.account,
+            effectiveEndpoint: summary.effectiveEndpoint,
+            routeSummary: summary.routeSummary,
+            parentSshSessionId: parentSsh,
+            status: 'connecting',
+            restoreKind: 'fresh',
+          });
+        }
+      }
+
+      const usedOldIds = new Set<string>();
       for (const tab of snapshot.tabs) {
         const tabId = ulid();
         const restore = (node: PaneTree): PaneTree | undefined => {
           if (--remaining < 0 || !node) return;
           if (typeof node === 'string') {
-            if (ids.has(node)) return;
-            const pane = snapshot.panes.find(p => p?.id === node);
-            if (!pane) return;
-            const id = ulid();
-            const info = { id, tabId, status: 'connecting' as const };
-            const shell = !touchTerminal && shells.find(s => s.id === pane.shell);
-            const connection = hosts.find(c => c.id && c.id === pane.host);
-            if (shell) this.sessions.push({ ...info, kind: 'local', shell: { ...shell } });
-            else if (connection) {
-              const tmux = pane.tmux;
-              if (
-                tmux &&
-                ![tmux.id, tmux.server, tmux.created].every(n => Number.isSafeInteger(n) && n >= 0)
-              )
-                return;
-              this.sessions.push({
-                ...info,
-                kind: 'ssh',
-                connection: { ...connection },
-                tmux: tmux
-                  ? {
-                      id: tmux.id,
-                      server: tmux.server,
-                      created: tmux.created,
-                      attached: 0,
-                      name: '$' + tmux.id,
-                    }
-                  : undefined,
-              });
-            } else return;
-            ids.set(node, id);
-            return id;
+            if (usedOldIds.has(node)) return;
+            const entry = paneEntries.get(node);
+            if (!entry) return;
+            usedOldIds.add(node);
+            entry.tabId = tabId;
+            this.sessions.push(entry);
+            return entry.id;
           }
           if (node.direction !== 'side' && node.direction !== 'below') return;
           const first = restore(node.first);
           const second = restore(node.second);
-          return first && second ? { direction: node.direction, first, second } : (first ?? second);
+          return first && second
+            ? { direction: node.direction, ratio: clampRatio(node.ratio), first, second }
+            : (first ?? second);
         };
         const tree = restore(tab?.tree);
         if (!tree) continue;
@@ -209,8 +562,15 @@ export const useSessionStore = defineStore('terminalSessions', {
         const focusedId = panes.find(p => p.id === ids.get(tab.focusedId))?.id ?? panes[0].id;
         this.tabs.push({ id: tabId, tree, focusedId, broadcast: false });
       }
-      const skipped = snapshot.panes.length - ids.size;
+
+      const skipped = snapshot.panes.length - usedOldIds.size;
       this.activeId = ids.get(snapshot.activeId) ?? this.tabs[0]?.focusedId ?? '';
+      this.activeWorkspaceId = '';
+      this.lastRestoreReport = {
+        restored: usedOldIds.size,
+        skipped,
+        skippedItems,
+      };
       this.discardLayout();
       return skipped;
     },
@@ -238,28 +598,158 @@ export const useSessionStore = defineStore('terminalSessions', {
       return this.openTab({ kind: 'local', shell: { ...shell } });
     },
     openTab(target: SshTarget | LocalTarget, id = ulid()) {
-      if (this.sessions.length >= MAX_TERMINAL_SESSIONS) return false;
-      this.sessions.push({ ...target, id, tabId: id, status: 'connecting' });
+      return Boolean(this.openTabWithMeta(target, id));
+    },
+    openTabWithMeta(target: WorkspaceTarget, id = ulid()): string | null {
+      const terminalCount = this.terminalSessions.length;
+      if (
+        (target.kind === 'ssh' || target.kind === 'local') &&
+        terminalCount >= MAX_TERMINAL_SESSIONS
+      ) {
+        return null;
+      }
+      if (this.sessions.length >= MAX_WORKSPACE_SESSIONS) return null;
+      const initialStatus: SessionStatus =
+        target.kind === 'rdp' || target.kind === 'vnc'
+          ? target.autoConnect
+            ? 'connecting'
+            : 'disconnected'
+          : 'connecting';
+      this.sessions.push({ ...target, id, tabId: id, status: initialStatus } as WorkspaceSession);
       this.tabs.push({ id, tree: id, focusedId: id, broadcast: false });
       this.activeWorkspaceId = '';
       this.activeId = id;
-      return true;
+      return id;
     },
     split(direction: SplitDirection) {
       const session = this.activeSession;
-      const tab = this.activeTab;
-      if (!session || !tab || this.sessions.length >= MAX_TERMINAL_SESSIONS) return;
-      const id = ulid();
-      const tree = replacePane(tab.tree, session.id, { direction, first: session.id, second: id });
-      if (!tree) return;
-      tab.tree = tree;
-      tab.broadcast = false;
+      if (!session || !isTerminalSession(session)) return;
       const target: SshTarget | LocalTarget =
         session.kind === 'ssh'
-          ? { kind: 'ssh', connection: { ...session.connection } }
+          ? {
+              kind: 'ssh',
+              connection: { ...session.connection },
+              hostId: session.hostId,
+              hostName: session.hostName,
+              environment: session.environment,
+              connectionLabel: session.connectionLabel,
+              effectiveEndpoint: session.effectiveEndpoint,
+              routeSummary: session.routeSummary,
+            }
           : { kind: 'local', shell: session.shell };
-      this.sessions.push({ ...target, id, tabId: tab.id, status: 'connecting' });
+      this.splitWithTarget(session.id, direction, target);
+    },
+    splitWithTarget(
+      anchorPaneId: string,
+      direction: SplitDirection,
+      target: WorkspaceTarget,
+      id = ulid(),
+    ): string | null {
+      const anchor = this.sessions.find(s => s.id === anchorPaneId);
+      const tab = this.tabs.find(t => t.id === anchor?.tabId);
+      if (!anchor || !tab) return null;
+      if (
+        (target.kind === 'ssh' || target.kind === 'local') &&
+        this.terminalSessions.length >= MAX_TERMINAL_SESSIONS
+      ) {
+        return null;
+      }
+      if (this.sessions.length >= MAX_WORKSPACE_SESSIONS) return null;
+      const tree = replacePane(tab.tree, anchor.id, {
+        direction,
+        ratio: 0.5,
+        first: anchor.id,
+        second: id,
+      });
+      if (!tree) return null;
+      tab.tree = tree;
+      tab.broadcast = false;
+      tab.maximizedId = undefined;
+      const initialStatus: SessionStatus =
+        target.kind === 'rdp' || target.kind === 'vnc'
+          ? target.autoConnect
+            ? 'connecting'
+            : 'disconnected'
+          : 'connecting';
+      this.sessions.push({
+        ...target,
+        id,
+        tabId: tab.id,
+        status: initialStatus,
+      } as WorkspaceSession);
       this.activate(id);
+      return id;
+    },
+    resizeSplit(tabId: string, path: readonly SplitPathStep[], ratio: number) {
+      const tab = this.tabs.find(t => t.id === tabId);
+      if (!tab) return;
+      tab.tree = updateRatioAtPath(tab.tree, path, ratio);
+    },
+    swapPanes(tabId: string, paneIdA: string, paneIdB: string) {
+      if (paneIdA === paneIdB) return;
+      const tab = this.tabs.find(t => t.id === tabId);
+      if (!tab) return;
+      tab.tree = swapInTree(tab.tree, paneIdA, paneIdB);
+    },
+    movePaneToTab(paneId: string, targetTabId: string, direction: SplitDirection = 'side') {
+      const session = this.sessions.find(s => s.id === paneId);
+      const sourceTab = this.tabs.find(t => t.id === session?.tabId);
+      const targetTab = this.tabs.find(t => t.id === targetTabId);
+      if (!session || !sourceTab || !targetTab || sourceTab.id === targetTab.id) return false;
+
+      // Insert into target tab beside its focused pane without unmounting the session!
+      const nextTargetTree = replacePane(targetTab.tree, targetTab.focusedId, {
+        direction,
+        ratio: 0.5,
+        first: targetTab.focusedId,
+        second: paneId,
+      });
+      if (!nextTargetTree) return false;
+
+      const nextSourceTree = replacePane(sourceTab.tree, paneId);
+      if (!nextSourceTree) {
+        const idx = this.tabs.findIndex(t => t.id === sourceTab.id);
+        if (idx >= 0) this.tabs.splice(idx, 1);
+      } else {
+        sourceTab.tree = nextSourceTree;
+        sourceTab.broadcast = false;
+        if (sourceTab.maximizedId === paneId) sourceTab.maximizedId = undefined;
+        if (sourceTab.focusedId === paneId) {
+          sourceTab.focusedId = terminalPanes(nextSourceTree)[0].id;
+        }
+      }
+
+      session.tabId = targetTab.id;
+      targetTab.tree = nextTargetTree;
+      targetTab.broadcast = false;
+      targetTab.maximizedId = undefined;
+      this.activate(paneId);
+      return true;
+    },
+    detachPaneToTab(paneId: string) {
+      const session = this.sessions.find(s => s.id === paneId);
+      const sourceTab = this.tabs.find(t => t.id === session?.tabId);
+      if (!session || !sourceTab || typeof sourceTab.tree === 'string') return false;
+      const nextSourceTree = replacePane(sourceTab.tree, paneId);
+      if (!nextSourceTree) return false;
+      sourceTab.tree = nextSourceTree;
+      sourceTab.broadcast = false;
+      if (sourceTab.maximizedId === paneId) sourceTab.maximizedId = undefined;
+      if (sourceTab.focusedId === paneId) {
+        sourceTab.focusedId = terminalPanes(nextSourceTree)[0].id;
+      }
+      const newTabId = ulid();
+      session.tabId = newTabId;
+      this.tabs.push({ id: newTabId, tree: paneId, focusedId: paneId, broadcast: false });
+      this.activate(paneId);
+      return true;
+    },
+    toggleMaximizePane(tabId: string, paneId: string) {
+      const tab = this.tabs.find(t => t.id === tabId);
+      if (!tab || typeof tab.tree === 'string') return;
+      tab.maximizedId = tab.maximizedId === paneId ? undefined : paneId;
+      tab.focusedId = paneId;
+      this.activeId = paneId;
     },
     closeTab(id: string) {
       const index = this.tabs.findIndex(tab => tab.id === id);
@@ -281,6 +771,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       }
       tab.tree = tree;
       tab.broadcast = false;
+      if (tab.maximizedId === id) tab.maximizedId = undefined;
       this.sessions = this.sessions.filter(entry => entry.id !== id);
       if (tab.focusedId === id) tab.focusedId = terminalPanes(tree)[0].id;
       if (this.activeId === id) this.activate(tab.focusedId);
@@ -288,7 +779,7 @@ export const useSessionStore = defineStore('terminalSessions', {
     reconnect(id: string, connection?: Connection, mode: 'manual' | 'retry' | 'plain' = 'manual') {
       const index = this.sessions.findIndex(session => session.id === id);
       const session = this.sessions[index];
-      if (!session) return;
+      if (!session || !isTerminalSession(session)) return;
       const tab = this.tabs.find(entry => entry.id === session.tabId);
       if (!tab) return;
       const replacement = ulid();
@@ -299,19 +790,32 @@ export const useSessionStore = defineStore('terminalSessions', {
           ? {
               kind: 'ssh',
               connection: { ...(connection ?? session.connection) },
+              hostId: session.hostId,
+              hostName: session.hostName,
+              environment: session.environment,
+              connectionLabel: session.connectionLabel,
+              effectiveEndpoint: session.effectiveEndpoint,
+              routeSummary: session.routeSummary,
               tmux: mode === 'plain' ? undefined : session.tmux,
               retried: mode === 'retry',
+              lastVerifiedCwd: session.lastVerifiedCwd,
             }
           : { kind: 'local', shell: session.shell };
       this.sessions[index] = { ...target, id: replacement, tabId: tab.id, status: 'connecting' };
       tab.tree = tree;
       tab.broadcast = false;
+      if (tab.maximizedId === id) tab.maximizedId = replacement;
       if (tab.focusedId === id) tab.focusedId = replacement;
       if (this.activeId === id) this.activate(replacement);
     },
     toggleBroadcast() {
       const tab = this.activeTab;
       if (!tab || typeof tab.tree === 'string') return;
+      // Broadcast is strictly limited to tabs with 2+ eligible terminal panes (never desktops/files).
+      if (this.eligibleBroadcastPanes(tab.id).length < 2) {
+        tab.broadcast = false;
+        return;
+      }
       tab.broadcast = !tab.broadcast;
     },
     refreshMultiplexer(id: string, found: Multiplexer[]) {
@@ -330,7 +834,50 @@ export const useSessionStore = defineStore('terminalSessions', {
       const session = this.sessions.find(entry => entry.id === id);
       if (session) session.routeSkipped = skipped;
     },
-    update(id: string, status: SessionStatus, details?: { username?: string; error?: string }) {
+    setDesktopViewOnly(id: string, viewOnly: boolean) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (isDesktopSession(session)) session.viewOnly = viewOnly;
+    },
+    setDesktopWindowMode(id: string, mode: DesktopWindowMode, detachedWindowLabel?: string | null) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (!isDesktopSession(session)) return;
+      session.windowMode = mode;
+      session.detachedWindowLabel = detachedWindowLabel ?? null;
+    },
+    addDesktopDisplayWindow(id: string, displayId: number, windowLabel: string) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (!isDesktopSession(session)) return;
+      if (!session.displayWindows.some(item => item.displayId === displayId)) {
+        session.displayWindows.push({ displayId, windowLabel });
+      }
+    },
+    removeDesktopDisplayWindow(id: string, windowLabel: string) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (!isDesktopSession(session)) return;
+      session.displayWindows = session.displayWindows.filter(
+        item => item.windowLabel !== windowLabel,
+      );
+      if (session.detachedWindowLabel === windowLabel) {
+        session.detachedWindowLabel = null;
+        session.windowMode = 'embedded';
+      }
+    },
+    setDesktopDiagnostics(id: string, diagnostics: DesktopDiagnostics) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (isDesktopSession(session)) session.diagnostics = diagnostics;
+    },
+    updateShellHint(id: string, hint: { host?: string; user?: string; cwd?: string }) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (session?.kind !== 'ssh') return;
+      if (hint.host !== undefined) session.shellHintHost = hint.host;
+      if (hint.user !== undefined) session.shellHintUser = hint.user;
+      if (hint.cwd !== undefined) session.lastVerifiedCwd = hint.cwd;
+    },
+    update(
+      id: string,
+      status: SessionStatus,
+      details?: { username?: string; error?: string; termination?: DesktopTerminationInfo },
+    ) {
       const session = this.sessions.find(entry => entry.id === id);
       if (!session) return;
       if (
@@ -345,6 +892,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       session.status = status;
       if (details?.username) session.username = details.username;
       session.error = details?.error;
+      if (details?.termination !== undefined) session.termination = details.termination;
       if (status === 'disconnected' || status === 'error') {
         const tab = this.tabs.find(entry => entry.id === session.tabId);
         if (tab) tab.broadcast = false;

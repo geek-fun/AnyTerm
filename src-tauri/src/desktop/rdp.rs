@@ -5,7 +5,7 @@ pub(crate) mod files;
 mod microphone;
 use devices::Devices;
 
-use super::{approve, security, Input, Stream, Target, CLOSED};
+use super::{approve, security, Input, Stream, Target};
 use ironrdp::{
     cliprdr::CliprdrClient,
     connector::{
@@ -28,10 +28,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tauri::{
-    ipc::{Channel, Response},
-    AppHandle,
-};
+use tauri::AppHandle;
 use tokio::{
     sync::{mpsc, Notify},
     time::timeout,
@@ -257,12 +254,63 @@ fn operations(event: Input, buttons: &mut u8, ops: &mut Vec<Operation>) {
     }
 }
 
+pub(super) fn classify_termination(
+    reason: &ironrdp::session::GracefulDisconnectReason,
+    error_info: Option<u32>,
+) -> super::TerminationInfo {
+    use super::TerminationReason;
+    use ironrdp::session::GracefulDisconnectReason;
+    let detail = reason.description();
+    let mapped = match error_info {
+        // MS-RDPBCGR ERRINFO_DISCONNECTED_BY_OTHERCONNECTION
+        Some(0x0000_0005) => TerminationReason::LocalTakeover,
+        // MS-RDPBCGR RPC/admin/user logoff or idle/active timeouts
+        Some(0x0000_0001 | 0x0000_0002 | 0x0000_0003 | 0x0000_0004 | 0x0000_000B | 0x0000_000C) => {
+            TerminationReason::ServerEnded
+        }
+        // MS-RDPBCGR server denied / insufficient privileges / fresh credentials required
+        Some(0x0000_0007 | 0x0000_0009 | 0x0000_000A) => TerminationReason::PermissionRevoked,
+        _ => match reason {
+            GracefulDisconnectReason::UserInitiated => TerminationReason::UserDisconnect,
+            GracefulDisconnectReason::ServerInitiated => TerminationReason::ServerEnded,
+            GracefulDisconnectReason::Other(desc) => {
+                let lower = desc.to_ascii_lowercase();
+                if lower.contains("another connection")
+                    || lower.contains("other connection")
+                    || lower.contains("replaced")
+                {
+                    TerminationReason::LocalTakeover
+                } else if lower.contains("privilege")
+                    || lower.contains("denied")
+                    || lower.contains("revoked")
+                {
+                    TerminationReason::PermissionRevoked
+                } else if lower.contains("logoff")
+                    || lower.contains("admin")
+                    || lower.contains("timeout")
+                    || lower.contains("server")
+                {
+                    TerminationReason::ServerEnded
+                } else {
+                    TerminationReason::Unknown
+                }
+            }
+        },
+    };
+    super::TerminationInfo {
+        reason: mapped,
+        retryable: mapped.retryable(),
+        detail,
+    }
+}
+
 pub(super) async fn run(
     app: AppHandle,
     stream: Stream,
     endpoint: String,
     target: Target,
-    output: Channel<Response>,
+    views: std::sync::Arc<std::sync::Mutex<super::ViewHub>>,
+    view_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ack: Arc<Notify>,
     input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
@@ -275,7 +323,7 @@ pub(super) async fn run(
     )
     .await
     .map_err(|_| Error::other("VNC_TIMEOUT"))??;
-    drive(framed, session, pin, devices, output, ack, input).await
+    drive(framed, session, pin, devices, views, view_only, ack, input).await
 }
 
 async fn drive(
@@ -283,10 +331,12 @@ async fn drive(
     session: connector::ConnectionResult,
     pin: String,
     mut devices: Devices,
-    output: Channel<Response>,
+    views: std::sync::Arc<std::sync::Mutex<super::ViewHub>>,
+    view_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ack: Arc<Notify>,
     mut input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
+    use std::sync::atomic::Ordering;
     let mut pixels = image(session.desktop_size)?;
     let mut stage = ActiveStageBuilder {
         static_channels: session.static_channels,
@@ -299,16 +349,18 @@ async fn drive(
         pointer_software_rendering: session.pointer_software_rendering,
     }
     .build();
-    let send = |bytes: Vec<u8>| {
-        output
-            .send(Response::new(bytes))
-            .map_err(|_| Error::other(CLOSED))
-    };
+    let send = |bytes: Vec<u8>| super::broadcast(&views, bytes);
     let mut init = vec![1];
     init.extend(pixels.width().to_be_bytes());
     init.extend(pixels.height().to_be_bytes());
     init.extend(pin.as_bytes());
     send(init)?;
+    send(super::packet(
+        10,
+        &super::ViewOnlyState {
+            view_only: view_only.load(Ordering::Acquire),
+        },
+    )?)?;
     let layout = session
         .monitor_layout
         .as_ref()
@@ -330,16 +382,24 @@ async fn drive(
     let mut state = Database::new();
     let mut buttons = 0;
     let mut mic_status = 0;
-    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut diag = super::DiagnosticsTracker::new();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         let results = tokio::select! {
             pdu = framed.read_pdu() => {
                 let (action, data) = pdu?;
+                diag.record_bytes(data.len());
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
-            _ = tick.tick() => Ok(Vec::new()),
+            _ = tick.tick() => {
+                if let Some(stats) = diag.poll() {
+                    send(super::packet(9, &stats)?)?;
+                    super::await_consumer(&ack).await?;
+                }
+                Ok(Vec::new())
+            }
             Some(messages) = devices.mic.recv() => {
-                if devices.sending() {
+                if !view_only.load(Ordering::Acquire) && devices.sending() {
                     let data = stage.encode_dvc_messages(messages).map_err(|_| protocol_error())?;
                     framed.write_all(&data).await?;
                 }
@@ -348,13 +408,39 @@ async fn drive(
             Some(events) = input.recv() => {
                 let mut ops = Vec::new();
                 for event in events {
+                    let locked = view_only.load(Ordering::Acquire);
                     match event {
-                        Input::Microphone { enabled } => devices.set_mic(enabled),
+                        Input::ViewOnly { enabled } => {
+                            view_only.store(enabled, Ordering::Release);
+                            if enabled {
+                                devices.set_mic(false);
+                                clipboard::update(&mut stage, Input::Sharing { enabled: false });
+                                clipboard::update(&mut stage, Input::CancelTransfer);
+                                // Release any held mouse buttons on entering view-only.
+                                operations(Input::Pointer { mask: 0, x: 0, y: 0 }, &mut buttons, &mut ops);
+                            }
+                            let _ = send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?);
+                        }
+                        Input::RefreshFrame => {
+                            let w = pixels.width();
+                            let h = pixels.height();
+                            let mut full = vec![0, 0];
+                            for value in [0u16, 0u16, w, h] {
+                                full.extend(value.to_be_bytes());
+                            }
+                            for row in 0..h {
+                                let start = usize::from(row) * pixels.stride();
+                                full.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
+                            }
+                            let _ = send(full);
+                        }
+                        other if locked && other.blocked_in_view_only() => continue,
+                        Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
                         Input::Active { .. } | Input::Offer(_) | Input::ReceiveFiles
                         | Input::CancelTransfer | Input::Clipboard { .. } | Input::Sharing { .. } => {
                             clipboard::update(&mut stage, event);
                         }
-                        _ => operations(event, &mut buttons, &mut ops),
+                        other => operations(other, &mut buttons, &mut ops),
                     }
                 }
                 stage.process_fastpath_input(&mut pixels, &state.apply(ops))
@@ -382,6 +468,7 @@ async fn drive(
                         let start = usize::from(row) * pixels.stride() + usize::from(rect.left) * 4;
                         bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
                     }
+                    diag.record_frame(bytes.len());
                     send(bytes)?;
                     super::await_consumer(&ack).await?;
                 }
@@ -431,7 +518,15 @@ async fn drive(
                         }
                     }
                 }
-                ActiveStageOutput::Terminate(_) => return Err(Error::other(CLOSED)),
+                ActiveStageOutput::Terminate(reason) => {
+                    let code = stage.take_server_error_info().map(|info| info.as_u32());
+                    let info = classify_termination(&reason, code);
+                    super::emit_termination(&views, &info);
+                    return Err(Error::other(format!(
+                        "DESKTOP_TERMINATED:{}",
+                        info.reason.as_str()
+                    )));
+                }
                 _ => {}
             }
         }
@@ -464,8 +559,8 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::{Profile, Protocol};
-    use tauri::ipc::InvokeResponseBody;
+    use crate::desktop::{Profile, Protocol, ViewHub};
+    use tauri::ipc::{Channel, InvokeResponseBody};
 
     fn fixture() -> Target {
         Target {
@@ -486,6 +581,7 @@ mod tests {
             microphone: false,
             folder: None,
             trust: None,
+            view_only: false,
             password: String::from("sample37").into(),
         }
     }
@@ -555,7 +651,18 @@ mod tests {
         ])
         .await
         .unwrap();
-        let drive = drive(framed, session, pin, devices, output, ack.clone(), input);
+        let views = ViewHub::new(output, false);
+        let view_only = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drive = drive(
+            framed,
+            session,
+            pin,
+            devices,
+            views,
+            view_only,
+            ack.clone(),
+            input,
+        );
         let verify = async {
             assert_eq!(rx.recv().await.unwrap()[0], 1);
             let mut graphics = false;

@@ -1,44 +1,102 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue';
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ulid } from 'ulidx';
-import { refreshAccount } from '@/common/account';
+import { AppWindow, RotateCcw } from 'lucide-vue-next';
+import { accountStatus, refreshAccount } from '@/common/account';
+import { completeLaunchRequest } from '@/common/sessionLauncher';
+import { useSessionStore, type DesktopSession, type DesktopWindowMode } from '@/store';
+import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
 import DesktopSetup from './setup.vue';
 import { latin1, type InputEvent } from './protocol';
-import type { Target } from './profiles';
+import type { DesktopDiagnostics, DesktopTerminationInfo, Target } from './profiles';
 
-const props = defineProps<{ initialSession: string; active: boolean }>();
-const emit = defineEmits<{ title: [name: string] }>();
+const props = defineProps<{
+  initialSession: string;
+  active: boolean;
+  sessionRecord?: DesktopSession;
+  hasSshOnHost?: boolean;
+}>();
+const emit = defineEmits<{
+  title: [name: string];
+  'open-same-host': [kind: 'ssh' | 'add-ssh' | 'files' | 'monitoring'];
+}>();
+const sessionStore = useSessionStore();
 const setup = useTemplateRef('setup');
 const screen = useTemplateRef('screen');
 const pending = ref(false);
 const connected = ref(false);
-const endpoint = ref('');
+const endpoint = ref(props.sessionRecord?.effectiveEndpoint ?? '');
 const security = ref('');
-const rdp = ref(false);
+const rdp = ref(props.sessionRecord?.kind === 'rdp');
 const resources = ref({ sound: false, span: false, microphone: false, folder: false });
 const error = ref('');
 const pin = ref('');
+const viewOnly = ref(Boolean(props.sessionRecord?.viewOnly));
+const diagnostics = ref<DesktopDiagnostics | undefined>(props.sessionRecord?.diagnostics);
+const termination = ref<DesktopTerminationInfo | undefined>(props.sessionRecord?.termination);
+const windowMode = ref<DesktopWindowMode>(props.sessionRecord?.windowMode ?? 'embedded');
+const detachedLabel = ref<string | null>(props.sessionRecord?.detachedWindowLabel ?? null);
+
 let current = '';
 let queue: InputEvent[] = [];
 let sending = false;
-const stop = (reason = '') => {
+let unlistenClosed: UnlistenFn | undefined;
+let unlistenReturned: UnlistenFn | undefined;
+
+watch(
+  () => props.sessionRecord?.viewOnly,
+  next => {
+    if (next !== undefined && next !== viewOnly.value) viewOnly.value = next;
+  },
+);
+watch(
+  () => props.sessionRecord?.termination,
+  next => {
+    if (next) termination.value = next;
+  },
+);
+
+const syncStoreStatus = (
+  status: 'connecting' | 'connected' | 'disconnected' | 'error',
+  details?: { error?: string; termination?: DesktopTerminationInfo },
+) => {
+  if (props.sessionRecord) {
+    sessionStore.update(props.sessionRecord.id, status, details);
+  }
+};
+
+const stop = (reason = '', termInfo?: DesktopTerminationInfo) => {
   const id = current;
   current = '';
   queue = [];
   sending = pending.value = connected.value = false;
-  error.value = reason;
+  error.value = termInfo ? '' : reason;
+  if (termInfo) termination.value = termInfo;
+  windowMode.value = 'embedded';
+  detachedLabel.value = null;
+  if (props.sessionRecord) {
+    sessionStore.setDesktopWindowMode(props.sessionRecord.id, 'embedded', null);
+  }
+  syncStoreStatus(reason && !termInfo ? 'error' : 'disconnected', {
+    error: termInfo ? undefined : reason || undefined,
+    termination: termInfo,
+  });
   if (!reason || reason === 'RDP_AUTH') setup.value?.clearAccess();
   if (id) void invoke('desktop_close', { id }).catch(() => {});
   void setup.value?.focus();
 };
+
 onBeforeUnmount(() => {
+  unlistenClosed?.();
+  unlistenReturned?.();
   if (current) stop();
 });
 
 const input = async (events: InputEvent[]) => {
-  if (!connected.value) return;
+  if (!connected.value || !current) return;
   const id = current;
   const last = queue[queue.length - 1];
   const first = events[0];
@@ -63,6 +121,67 @@ const input = async (events: InputEvent[]) => {
   }
 };
 
+const toggleViewOnly = async () => {
+  const next = !viewOnly.value;
+  viewOnly.value = next;
+  if (props.sessionRecord) sessionStore.setDesktopViewOnly(props.sessionRecord.id, next);
+  if (connected.value && current) {
+    try {
+      await invoke('desktop_set_view_only', { id: current, enabled: next });
+    } catch {
+      // Fall back to keeping local view-only guard enforced.
+    }
+  }
+};
+
+const openNativeWindow = async (mode: 'mini' | 'window', displayId?: number) => {
+  if (!connected.value || !current) return;
+  const title =
+    (props.sessionRecord?.hostName || endpoint.value || 'Desktop') +
+    (displayId != null ? ` · Display ${displayId + 1}` : '');
+  try {
+    const label = await invoke<string>('desktop_open_window', {
+      sessionId: current,
+      mode,
+      title,
+      displayId: displayId ?? null,
+    });
+    if (displayId != null) {
+      if (props.sessionRecord) {
+        sessionStore.addDesktopDisplayWindow(props.sessionRecord.id, displayId, label);
+      }
+    } else {
+      windowMode.value = mode;
+      detachedLabel.value = label;
+      if (props.sessionRecord) {
+        sessionStore.setDesktopWindowMode(props.sessionRecord.id, mode, label);
+      }
+    }
+  } catch {
+    // Keep embedded view intact if native window creation fails.
+  }
+};
+
+const returnToWorkspace = async () => {
+  const windowLabel = detachedLabel.value;
+  windowMode.value = 'embedded';
+  detachedLabel.value = null;
+  if (props.sessionRecord) {
+    sessionStore.setDesktopWindowMode(props.sessionRecord.id, 'embedded', null);
+  }
+  if (windowLabel && current) {
+    await invoke('desktop_return_to_workspace', { windowLabel, sessionId: current }).catch(
+      () => {},
+    );
+  }
+  await nextTick();
+  if (props.active && connected.value) screen.value?.focus();
+};
+
+const recoverWindows = async () => {
+  await invoke('desktop_recover_windows').catch(() => {});
+};
+
 const receive = async (id: string, data: ArrayBuffer) => {
   if (id !== current || !screen.value) return;
   try {
@@ -73,10 +192,25 @@ const receive = async (id: string, data: ArrayBuffer) => {
         pin.value = latin1(new Uint8Array(data, 5));
         pending.value = false;
         connected.value = true;
+        termination.value = undefined;
         setup.value?.clearPassword();
         setup.value?.clearAccess();
+        if (
+          props.sessionRecord?.requestId &&
+          (await completeLaunchRequest(
+            props.sessionRecord.requestId,
+            id,
+            rdp.value ? 'rdp' : 'vnc',
+          ))
+        ) {
+          stop();
+          return;
+        }
+        syncStoreStatus('connected');
         await nextTick();
-        if (id === current && props.active) screen.value?.focus();
+        if (id === current && props.active && windowMode.value === 'embedded') {
+          screen.value?.focus();
+        }
         return;
       case 0:
         screen.value.paint(data);
@@ -99,6 +233,32 @@ const receive = async (id: string, data: ArrayBuffer) => {
       case 3:
         await screen.value.clipboard(new TextDecoder().decode(new Uint8Array(data, 1)));
         break;
+      case 8: {
+        const info = JSON.parse(
+          new TextDecoder().decode(new Uint8Array(data, 1)),
+        ) as DesktopTerminationInfo;
+        termination.value = info;
+        if (id === current) stop('', info);
+        return;
+      }
+      case 9: {
+        const stats = JSON.parse(
+          new TextDecoder().decode(new Uint8Array(data, 1)),
+        ) as DesktopDiagnostics;
+        diagnostics.value = stats;
+        if (props.sessionRecord) sessionStore.setDesktopDiagnostics(props.sessionRecord.id, stats);
+        return;
+      }
+      case 10: {
+        const state = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))) as {
+          viewOnly: boolean;
+        };
+        viewOnly.value = Boolean(state.viewOnly);
+        if (props.sessionRecord) {
+          sessionStore.setDesktopViewOnly(props.sessionRecord.id, viewOnly.value);
+        }
+        return;
+      }
     }
     if (id === current) await invoke('desktop_input', { id, events: [{ kind: 'ack' }] });
   } catch (err) {
@@ -110,11 +270,16 @@ const connect = (target: Target, label: string) => {
   if (current || pending.value || connected.value) return;
   endpoint.value = label;
   rdp.value = target.protocol === 'rdp';
+  const nextViewOnly = Boolean(target.viewOnly ?? target.preferences.viewOnly ?? viewOnly.value);
+  viewOnly.value = nextViewOnly;
+  if (props.sessionRecord) {
+    sessionStore.setDesktopViewOnly(props.sessionRecord.id, nextViewOnly);
+  }
   resources.value = {
     sound: target.preferences.sound,
     span: target.preferences.span,
-    folder: !!target.folder,
-    microphone: target.microphone,
+    folder: !nextViewOnly && !!target.folder,
+    microphone: !nextViewOnly && target.microphone,
   };
   security.value =
     target.preferences.rsa === 'encrypted'
@@ -132,21 +297,116 @@ const connect = (target: Target, label: string) => {
   const id = ulid();
   current = id;
   pending.value = true;
+  termination.value = undefined;
+  syncStoreStatus('connecting');
   if (!target.trust) error.value = '';
   const output = new Channel<ArrayBuffer>();
   output.onmessage = data => void receive(id, data);
-  void invoke('desktop_open', { id, target, output })
+  const effectiveTarget: Target = {
+    ...target,
+    preferences: { ...target.preferences, viewOnly: nextViewOnly },
+    viewOnly: nextViewOnly,
+  };
+  void invoke('desktop_open', { id, target: effectiveTarget, output })
     .then(() => {
-      if (current === id) stop('VNC_CLOSED');
+      if (current === id) {
+        stop(termination.value ? '' : 'VNC_CLOSED', termination.value);
+      }
     })
     .catch(err => {
       if (current !== id) return;
       const code = err instanceof Error ? err.message : String(err);
       current = '';
       if (code.startsWith('ACCOUNT_')) void refreshAccount().catch(() => {});
+      if (props.sessionRecord?.requestId) {
+        void completeLaunchRequest(
+          props.sessionRecord.requestId,
+          id,
+          rdp.value ? 'rdp' : 'vnc',
+          code,
+        );
+      }
       stop(code);
     });
 };
+
+const isDetachedToNativeWindow = computed(() => connected.value && windowMode.value !== 'embedded');
+
+onMounted(async () => {
+  if (isTauri()) {
+    unlistenClosed = await listen<{
+      windowLabel: string;
+      sessionId: string;
+      displayId?: number | null;
+    }>('desktop-window-closed', ({ payload }) => {
+      if (payload.sessionId !== current) return;
+      if (props.sessionRecord) {
+        sessionStore.removeDesktopDisplayWindow(props.sessionRecord.id, payload.windowLabel);
+      }
+      if (detachedLabel.value === payload.windowLabel) {
+        detachedLabel.value = null;
+        windowMode.value = 'embedded';
+      }
+    }).catch(() => undefined);
+    unlistenReturned = await listen<{
+      windowLabel: string;
+      sessionId: string;
+      displayId?: number | null;
+    }>('desktop-window-returned', ({ payload }) => {
+      if (payload.sessionId !== current) return;
+      if (detachedLabel.value === payload.windowLabel) {
+        detachedLabel.value = null;
+        windowMode.value = 'embedded';
+        if (props.sessionRecord) {
+          sessionStore.setDesktopWindowMode(props.sessionRecord.id, 'embedded', null);
+        }
+      }
+    }).catch(() => undefined);
+  }
+
+  // Auto-connect saved desktop connections launched from Hosts or restored layout
+  // unless paused by a server-side local takeover/termination.
+  const rec = props.sessionRecord;
+  if (
+    rec &&
+    rec.autoConnect &&
+    rec.restoreKind !== 'takeover_paused' &&
+    accountStatus.value?.ultimate
+  ) {
+    const profile = rec.profile;
+    const canAutoConnect =
+      Boolean(profile.keychainId) ||
+      (profile.protocol === 'vnc' && profile.preferences.rsa === 'off');
+    if (canAutoConnect) {
+      connect(
+        {
+          ...profile,
+          sshSession: rec.parentSshSessionId ?? null,
+          password: '',
+          trust: null,
+          microphone: false,
+          folder: null,
+          viewOnly: rec.viewOnly,
+        },
+        rec.effectiveEndpoint,
+      );
+    }
+  }
+});
+
+defineExpose({
+  connected,
+  pending,
+  viewOnly,
+  stop: () => stop(),
+  toggleViewOnly,
+  openNativeWindow,
+  returnToWorkspace,
+  focus: () => {
+    if (connected.value && windowMode.value === 'embedded') screen.value?.focus();
+    else void setup.value?.focus();
+  },
+});
 </script>
 <template>
   <div class="flex flex-1 min-h-0 min-w-0 flex-col">
@@ -154,16 +414,44 @@ const connect = (target: Target, label: string) => {
       v-show="!connected"
       ref="setup"
       :active="active && !connected"
-      :initial-session="initialSession"
+      :initial-session="sessionRecord?.parentSshSessionId || initialSession"
+      :initial-profile="sessionRecord?.profile"
+      :initial-view-only="viewOnly"
+      :locked-target="Boolean(sessionRecord && !sessionRecord.quickConnect)"
+      :termination="termination"
       :pending="pending"
       :error="error"
       @clear="error = ''"
       @cancel="stop()"
       @connect="connect"
+      @update:view-only="
+        val => {
+          viewOnly = val;
+          if (sessionRecord) sessionStore.setDesktopViewOnly(sessionRecord.id, val);
+        }
+      "
     />
+    <div v-if="isDetachedToNativeWindow" class="detached-placeholder">
+      <AppWindow :size="24" aria-hidden="true" class="text-muted-foreground" />
+      <p class="font-medium">{{ sessionRecord?.hostName || endpoint }}</p>
+      <p class="text-xs text-muted-foreground">
+        {{ $t(windowMode === 'mini' ? 'desktop.miniWindow' : 'desktop.moveToWindow') }}
+        <template v-if="viewOnly"> · {{ $t('desktop.viewOnly') }}</template>
+      </p>
+      <div class="flex flex-wrap justify-center gap-2">
+        <Button type="button" size="sm" @click="returnToWorkspace">
+          {{ $t('desktop.returnToWorkspace') }}
+        </Button>
+        <Button type="button" size="sm" variant="outline" @click="recoverWindows">
+          <RotateCcw :size="14" aria-hidden="true" />
+          {{ $t('desktop.recoverWindows') }}
+        </Button>
+      </div>
+    </div>
     <DesktopScreen
+      v-show="connected && !isDetachedToNativeWindow"
       ref="screen"
-      :active="active"
+      :active="active && !isDetachedToNativeWindow"
       :connected="connected"
       :rdp="rdp"
       :session="current"
@@ -171,8 +459,35 @@ const connect = (target: Target, label: string) => {
       :endpoint="endpoint"
       :security="security"
       :pin="pin"
+      :view-only="viewOnly"
+      :diagnostics="diagnostics"
+      :window-mode="windowMode"
+      :host-id="sessionRecord?.hostId"
+      :has-ssh-on-host="hasSshOnHost"
+      :environment="sessionRecord?.environment"
+      :route-summary="sessionRecord?.routeSummary"
       @input="input"
       @disconnect="stop()"
+      @toggle-view-only="toggleViewOnly"
+      @open-window="openNativeWindow"
+      @return-to-workspace="returnToWorkspace"
+      @recover-windows="recoverWindows"
+      @open-same-host="emit('open-same-host', $event)"
     />
   </div>
 </template>
+
+<style scoped>
+.detached-placeholder {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  background: hsl(var(--surface));
+}
+</style>

@@ -99,7 +99,15 @@ import {
   useWindowControls,
 } from '@/composables';
 import AppSidebar from './components/the-aside.vue';
-import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
+import {
+  isDesktopSession,
+  useAppStore,
+  useConnectionStore,
+  useSecretStore,
+  useSessionStore,
+} from '@/store';
+import { buildTargetSummary, type ConnectionRecord, type HostRecord } from '@/common/hosts';
+import { launchSavedConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
@@ -134,10 +142,22 @@ const route = useRoute();
 const router = useRouter();
 const { t } = useLang();
 const hostStore = useConnectionStore();
+const secretStore = useSecretStore();
 const sessions = useSessionStore();
 useJobEvents();
 watch(
-  () => [sessions.tabs.map(t => [t.tree, t.focusedId]), sessions.activeId, app.rememberLayout],
+  () => [
+    sessions.tabs.map(t => [t.tree, t.focusedId]),
+    sessions.sessions.map(s => [
+      s.id,
+      s.kind,
+      isDesktopSession(s) ? s.viewOnly : undefined,
+      s.termination?.reason,
+      s.kind === 'ssh' ? s.lastVerifiedCwd : undefined,
+    ]),
+    sessions.activeId,
+    app.rememberLayout,
+  ],
   () => sessions.saveLayout(app.rememberLayout),
   { deep: true, immediate: true },
 );
@@ -291,10 +311,50 @@ const openHost = (host: (typeof hostStore.connections)[number]) => {
   if (sessions.open(host)) void router.push({ name: 'Terminal' });
   else toast.error(t('sessions.limit'));
 };
+const openSavedConnection = (host: HostRecord, conn: ConnectionRecord) => {
+  const result = launchSavedConnection(host, conn, {
+    allHosts: hostStore.hostRecords,
+    secrets: secretStore.secrets,
+  });
+  if (result.kind === 'opened' || result.kind === 'focused') {
+    void router.push({ name: 'Terminal' });
+  } else if (result.kind === 'limit_reached') {
+    toast.error(t('sessions.limit'));
+  } else if (result.kind === 'repair_required') {
+    toast.error(t('home.repairHelp', { issue: result.issue }));
+  } else if (result.kind === 'ssh_tunnel_required') {
+    toast.error(t('desktop.errors.VNC_SSH'));
+  }
+};
 const openLocalShell = (shell: LocalShell) => {
   if (sessions.openLocal(shell)) void router.push({ name: 'Terminal' });
   else toast.error(t('sessions.limit'));
 };
+const hostPaletteActions = computed<PaletteAction[]>(() => {
+  if (hostStore.hostRecords.length) {
+    return hostStore.hostRecords.flatMap(host =>
+      host.connections.map(conn => {
+        const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
+        const labelSuffix = conn.label.trim() ? ` · ${conn.label.trim()}` : '';
+        const name = `${host.name}${labelSuffix} (${conn.protocol.toUpperCase()})`;
+        return {
+          id: `host-${conn.id}`,
+          label: t('terminalExperience.openHost', { name }),
+          detail: [host.environment, summary.effectiveEndpoint, summary.routeSummary]
+            .filter(Boolean)
+            .join(' · '),
+          run: () => openSavedConnection(host, conn),
+        };
+      }),
+    );
+  }
+  return hostStore.connections.map(host => ({
+    id: `host-${host.id}`,
+    label: t('terminalExperience.openHost', { name: host.name }),
+    detail: host.host,
+    run: () => openHost(host),
+  }));
+});
 const actions = computed<PaletteAction[]>(() => [
   {
     id: 'new-connection',
@@ -332,12 +392,7 @@ const actions = computed<PaletteAction[]>(() => [
           run: () => openLocalShell(shell),
         })),
       ]),
-  ...hostStore.connections.map(host => ({
-    id: `host-${host.id}`,
-    label: t('terminalExperience.openHost', { name: host.name }),
-    detail: host.host,
-    run: () => openHost(host),
-  })),
+  ...hostPaletteActions.value,
 ]);
 
 const onShortcut = (event: KeyboardEvent) => {

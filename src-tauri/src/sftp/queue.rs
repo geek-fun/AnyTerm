@@ -53,6 +53,8 @@ pub(crate) struct Job {
     bytes: u64,
     total: Option<u64>,
     error: Option<String>,
+    #[serde(default)]
+    uncertain: bool,
 }
 
 #[cfg(any(mobile, test))]
@@ -118,7 +120,7 @@ impl Queue {
     pub(super) fn check_remote(&self, host: &Host, path: &str) -> Result<(), String> {
         if self.jobs.iter().any(|job| {
             self.progress.contains_key(&job.id)
-                && job.host == host.label
+                && (job.host_id == host.id || job.host == host.label)
                 && paths_overlap(path, &job.remote)
         }) {
             return Err("SFTP_DESTINATION_BUSY".into());
@@ -259,15 +261,20 @@ impl Queue {
             match result {
                 Ok(()) => {
                     job.status = Status::Complete;
+                    job.uncertain = false;
                     #[cfg(mobile)]
                     {
                         job.document = None;
                     }
                     queue.leases.remove(&job.id);
                 }
-                Err(error) if error == "SFTP_PAUSED" => job.status = Status::Paused,
+                Err(error) if error == "SFTP_PAUSED" => {
+                    job.status = Status::Paused;
+                    job.uncertain = false;
+                }
                 Err(error) => {
                     job.status = Status::Failed;
+                    job.uncertain = error == "SFTP_RESULT_UNCERTAIN";
                     job.error = Some(error);
                     if host.transport.0.session().is_closed() {
                         queue.leases.remove(&job.id);
@@ -374,6 +381,7 @@ async fn start(
             bytes: 0,
             total: None,
             error: None,
+            uncertain: false,
         };
         copy::remote_stage(&job.remote, job.id)?;
         queue.check_conflicts(&job, &host)?;
@@ -652,6 +660,7 @@ mod tests {
             bytes: 0,
             total: None,
             error: None,
+            uncertain: false,
         };
         let mut latest = Job {
             bytes: 80,

@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { ulid } from 'ulidx';
+import { useLang } from '@/lang';
+import { Button } from '@/components/ui/button';
+import DesktopScreen from '@/views/ssh/components/desktop/screen.vue';
+import { latin1, type InputEvent } from '@/views/ssh/components/desktop/protocol';
+import type {
+  DesktopDiagnostics,
+  DesktopTerminationInfo,
+} from '@/views/ssh/components/desktop/profiles';
+import type { DesktopWindowMode } from '@/store/sessionStore';
+
+const { t, te } = useLang();
+const route = useRoute();
+const screen = useTemplateRef('screen');
+
+const sessionId = computed(() => String(route.query.session ?? ''));
+const mode = ref<DesktopWindowMode>(route.query.mode === 'mini' ? 'mini' : 'window');
+const displayId = computed(() => {
+  const raw = route.query.display;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+});
+
+const viewId = ref('');
+const connected = ref(false);
+const viewOnly = ref(false);
+const rdp = ref(false);
+const endpoint = ref('');
+const security = ref('tls');
+const pin = ref('');
+const diagnostics = ref<DesktopDiagnostics>();
+const termination = ref<DesktopTerminationInfo>();
+const resources = ref({ sound: false, span: false, microphone: false, folder: false });
+
+let queue: InputEvent[] = [];
+let sending = false;
+
+const receive = async (data: ArrayBuffer) => {
+  if (!screen.value) return;
+  try {
+    const packet = new DataView(data);
+    switch (packet.getUint8(0)) {
+      case 1:
+        screen.value.init(packet.getUint16(1), packet.getUint16(3));
+        pin.value = latin1(new Uint8Array(data, 5));
+        connected.value = true;
+        return;
+      case 0:
+        screen.value.paint(data);
+        break;
+      case 2:
+        await screen.value.clipboard(latin1(new Uint8Array(data, 1)));
+        break;
+      case 3:
+        await screen.value.clipboard(new TextDecoder().decode(new Uint8Array(data, 1)));
+        break;
+      case 4:
+        screen.value.setClipboardAvailable(packet.getUint8(1) === 1);
+        break;
+      case 5:
+        screen.value.setDisplays(JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))));
+        break;
+      case 6:
+        screen.value.setTransfer(JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))));
+        break;
+      case 7:
+        screen.value.setMicStatus(packet.getUint8(1));
+        break;
+      case 8:
+        termination.value = JSON.parse(
+          new TextDecoder().decode(new Uint8Array(data, 1)),
+        ) as DesktopTerminationInfo;
+        connected.value = false;
+        return;
+      case 9:
+        diagnostics.value = JSON.parse(
+          new TextDecoder().decode(new Uint8Array(data, 1)),
+        ) as DesktopDiagnostics;
+        return;
+      case 10: {
+        const state = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))) as {
+          viewOnly: boolean;
+        };
+        viewOnly.value = Boolean(state.viewOnly);
+        return;
+      }
+    }
+    if (sessionId.value) {
+      await invoke('desktop_input', { id: sessionId.value, events: [{ kind: 'ack' }] }).catch(
+        () => {},
+      );
+    }
+  } catch {
+    connected.value = false;
+  }
+};
+
+const sendInput = async (events: InputEvent[]) => {
+  if (!connected.value || !sessionId.value) return;
+  queue.push(...events);
+  if (sending) return;
+  sending = true;
+  try {
+    while (queue.length) {
+      await invoke('desktop_input', { id: sessionId.value, events: queue.splice(0, 128) });
+    }
+  } catch {
+    connected.value = false;
+  } finally {
+    sending = false;
+  }
+};
+
+const toggleViewOnly = async () => {
+  const next = !viewOnly.value;
+  viewOnly.value = next;
+  if (sessionId.value) {
+    await invoke('desktop_set_view_only', { id: sessionId.value, enabled: next }).catch(() => {});
+  }
+};
+
+const switchMode = async (next: 'mini' | 'window') => {
+  mode.value = next;
+  if (!isTauri()) return;
+  const windowLabel = getCurrentWindow().label;
+  await invoke('desktop_update_window_mode', { windowLabel, mode: next }).catch(() => {});
+};
+
+const returnToWorkspace = async () => {
+  if (!isTauri()) return;
+  const windowLabel = getCurrentWindow().label;
+  await invoke('desktop_return_to_workspace', {
+    windowLabel,
+    sessionId: sessionId.value,
+  }).catch(() => {});
+};
+
+const disconnectSession = async () => {
+  if (sessionId.value) {
+    await invoke('desktop_close', { id: sessionId.value }).catch(() => {});
+  }
+  await returnToWorkspace();
+};
+
+const terminationText = computed(() => {
+  if (!termination.value) return '';
+  const key = `desktop.termination.${termination.value.reason}`;
+  return te(key) ? t(key) : t('desktop.termination.unknown');
+});
+
+onMounted(async () => {
+  if (!sessionId.value || !isTauri()) return;
+  const assignedViewId = ulid();
+  viewId.value = assignedViewId;
+  const output = new Channel<ArrayBuffer>();
+  output.onmessage = data => void receive(data);
+  try {
+    endpoint.value =
+      (await getCurrentWindow()
+        .title()
+        .catch(() => '')) || sessionId.value;
+    rdp.value = route.query.protocol === 'rdp';
+    await invoke('desktop_attach_view', {
+      id: sessionId.value,
+      viewId: assignedViewId,
+      output,
+    });
+    connected.value = true;
+  } catch {
+    connected.value = false;
+  }
+});
+
+onBeforeUnmount(() => {
+  if (sessionId.value && viewId.value && isTauri()) {
+    void invoke('desktop_detach_view', {
+      id: sessionId.value,
+      viewId: viewId.value,
+    }).catch(() => {});
+  }
+});
+</script>
+
+<template>
+  <main class="desktop-window-shell">
+    <DesktopScreen
+      v-if="connected"
+      ref="screen"
+      :active="true"
+      :connected="connected"
+      :rdp="rdp"
+      :session="sessionId"
+      :resources="resources"
+      :endpoint="endpoint"
+      :security="security"
+      :pin="pin"
+      :view-only="viewOnly"
+      :diagnostics="diagnostics"
+      :window-mode="mode"
+      :is-detached-window="true"
+      :initial-display-id="displayId"
+      @input="sendInput"
+      @disconnect="disconnectSession"
+      @toggle-view-only="toggleViewOnly"
+      @open-window="switchMode"
+      @return-to-workspace="returnToWorkspace"
+    />
+    <section v-else class="desktop-window-ended">
+      <p>{{ terminationText || t('desktop.termination.unknown') }}</p>
+      <Button type="button" size="sm" @click="returnToWorkspace">
+        {{ t('desktop.returnToWorkspace') }}
+      </Button>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.desktop-window-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: hsl(var(--background));
+}
+.desktop-window-ended {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+</style>

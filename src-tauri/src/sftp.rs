@@ -236,6 +236,18 @@ impl FileWrite {
     }
 }
 
+pub(crate) async fn check_session_remote_conflict(
+    runtime: &Runtime,
+    sessions: &SshSessions,
+    connection_id: &str,
+    identity: &crate::hosts::HostIdentity,
+    session_id: &str,
+    path: &str,
+) -> Result<(), String> {
+    let host = live_host_verified(sessions, connection_id, identity, session_id).await?;
+    runtime.queue.lock().await.check_remote(&host, path)
+}
+
 pub(crate) async fn write_text_for_session(
     sessions: &SshSessions,
     connection_id: &str,

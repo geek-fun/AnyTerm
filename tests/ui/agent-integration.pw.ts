@@ -200,7 +200,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   ).toBe(false);
 
   // Locking the vault keeps context usage readable, preserves drafts, and recovers after unlock.
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   const panel = page.getByRole('region', { name: 'Assistant' });
   await expect(panel.getByText('Context 30 / 4000 tokens')).toBeVisible();
@@ -214,7 +214,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await panelAlert.getByRole('link', { name: 'Unlock vault' }).click();
   await page.locator('form').getByLabel('Master password').fill('test fixture passphrase');
   await page.locator('form').getByLabel('Master password').press('Enter');
-  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
   await expect(panel.getByRole('alert')).toBeHidden();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
@@ -310,7 +310,7 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
   expect(lastConfig.autoCompact).toBe(false);
 
   // Host Edit Dialog -> AI tab: per-host permission override + Host AI Prompt (L3).
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Actions for host Example host' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const hostDialog = page.getByRole('dialog');
@@ -330,9 +330,11 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
   await hostDialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(hostDialog).toBeHidden();
   const saveHostCall = await page.evaluate(() =>
-    window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host'),
+    window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host_record'),
   );
-  const savedHostPayload = (saveHostCall?.[1] as { host: Record<string, unknown> }).host;
+  const savedHostPayload = (
+    saveHostCall?.[1] as { host: { connections: Record<string, unknown>[] } }
+  ).host.connections[0];
   expect(savedHostPayload.aiPrompt).toBe('Production Ubuntu 24.04 with systemd.');
   expect(JSON.parse(String(savedHostPayload.aiPermissions)).accessLevel).toBe('full_access');
 });

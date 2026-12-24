@@ -160,7 +160,10 @@ struct ConnectArgs {
     tmux: Option<shell_integration::Multiplexer>,
     integration: Option<shell_integration::Shell>,
     session_id: String,
+    #[serde(default)]
     connection_id: String,
+    #[serde(default)]
+    quick_target: Option<hosts::HostTarget>,
     cols: u32,
     rows: u32,
 }
@@ -396,11 +399,16 @@ async fn ssh_connect(
         integration,
         session_id,
         connection_id,
+        quick_target,
         cols,
         rows,
     } = args;
     let allowed = entitlement::gate(&app).await;
-    let hops = hosts::saved_session(&app, connection_id.clone(), allowed.ssh_jumps).await?;
+    let hops = if let Some(target) = quick_target {
+        hosts::authentication(&app, None, target.normalized(), allowed.ssh_jumps).await?
+    } else {
+        hosts::saved_session(&app, connection_id.clone(), allowed.ssh_jumps).await?
+    };
     if let Some((identity, _)) = hops.last() {
         let target = identity.target();
         let route_skipped = (!allowed.ssh_jumps && !target.route_hops.is_empty())
@@ -508,6 +516,14 @@ async fn ssh_connect(
             }
         }
         recorder.close(&app, &session_id).await;
+        app.state::<agent::Runtime>().cancel(&session_id);
+        mcp_bridge::remove_session(&app, &session_id);
+        app.state::<terminal_files::Runtime>()
+            .clear(&session_id)
+            .await;
+        #[cfg(desktop)]
+        app.state::<desktop::Sessions>()
+            .disconnect_by_ssh_session(&session_id);
         port_forwarding::detach(&app, &session_id, Some(&handle)).await;
         close.notify();
     });
@@ -578,6 +594,40 @@ async fn ssh_resize(
         .map_err(|e| format!("SSH_RESIZE_FAILED: {e}"))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionDependents {
+    tunneled_desktops: Vec<String>,
+    running_forwards: usize,
+    shared_mcp: bool,
+}
+
+#[tauri::command]
+async fn ssh_session_dependents(
+    app: AppHandle,
+    session_id: String,
+) -> Result<SessionDependents, String> {
+    #[cfg(desktop)]
+    let tunneled_desktops = app
+        .state::<desktop::Sessions>()
+        .dependents_of_ssh(&session_id);
+    #[cfg(not(desktop))]
+    let tunneled_desktops = Vec::new();
+    let running_forwards = {
+        let state = app.state::<port_forwarding::RuleChanges>();
+        let map = state.0.lock().await;
+        map.values()
+            .map(|host| host.running_count_for_session(&session_id))
+            .sum()
+    };
+    let shared_mcp = mcp_bridge::is_session_shared(&app, &session_id);
+    Ok(SessionDependents {
+        tunneled_desktops,
+        running_forwards,
+        shared_mcp,
+    })
+}
+
 #[tauri::command]
 async fn ssh_disconnect(
     app: AppHandle,
@@ -587,6 +637,9 @@ async fn ssh_disconnect(
     runtime.cancel(&session_id);
     app.state::<jobs::Jobs>().disconnect_session(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
+    #[cfg(desktop)]
+    app.state::<desktop::Sessions>()
+        .disconnect_by_ssh_session(&session_id);
     if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
         recorder.close(&app, &session_id).await;
     }
@@ -800,6 +853,15 @@ pub fn run() {
             storage::vault_change_mode,
             storage::vault_retry_keychain_cleanup,
             storage::list_hosts,
+            storage::unified::list_host_records,
+            storage::unified::save_host_record,
+            storage::unified::remove_host_record,
+            storage::unified::preview_host_impact,
+            storage::unified::preview_remove_host,
+            storage::unified::preview_move_connection,
+            storage::unified::move_connection_to_host,
+            storage::unified::set_host_favorite,
+            storage::unified::list_migration_map,
             #[cfg(desktop)]
             desktop::desktop_profiles,
             #[cfg(desktop)]
@@ -823,12 +885,27 @@ pub fn run() {
             #[cfg(desktop)]
             desktop::desktop_input,
             #[cfg(desktop)]
+            desktop::desktop_set_view_only,
+            #[cfg(desktop)]
+            desktop::desktop_attach_view,
+            #[cfg(desktop)]
+            desktop::desktop_detach_view,
+            #[cfg(desktop)]
+            desktop::desktop_open_window,
+            #[cfg(desktop)]
+            desktop::desktop_update_window_mode,
+            #[cfg(desktop)]
+            desktop::desktop_return_to_workspace,
+            #[cfg(desktop)]
+            desktop::desktop_recover_windows,
+            #[cfg(desktop)]
             desktop::desktop_close,
             ssh_host_fingerprint,
             unpin_ssh_host,
             host_transfer::host_import_sources,
             host_transfer::preview_host_import,
             host_transfer::import_hosts,
+            host_transfer::import_host_records,
             host_transfer::export_hosts,
             entitlement::ssh_route_allowed,
             storage::save_host,
@@ -863,6 +940,7 @@ pub fn run() {
             ssh_write,
             ssh_resize,
             ssh_transfer_mode,
+            ssh_session_dependents,
             ssh_disconnect,
             terminal_files::terminal_pick_sources,
             terminal_files::terminal_pick_destination,

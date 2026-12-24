@@ -4,6 +4,12 @@ export default createRouter({
   history: createMemoryHistory(),
   routes: [
     {
+      path: '/desktop-window',
+      name: 'DesktopWindow',
+      meta: { titleKey: 'desktop.open' },
+      component: () => import('../views/desktop-window/index.vue'),
+    },
+    {
       path: '/',
       component: () => import('../layout/index.vue'),
       children: [

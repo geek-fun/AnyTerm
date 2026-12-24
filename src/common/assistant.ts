@@ -518,6 +518,7 @@ export type DirectRunResult = {
   reason?: string | null;
   policySource?: string | null;
   targetLabel: string;
+  confirmationToken?: string | null;
 };
 
 export type AuditLogEntry = {
@@ -931,23 +932,40 @@ export const createAssistantSession = (params: {
 export const getAssistantSessionMessages = (scopeId: string, threadId: string) =>
   invoke<HydratedMessage[]>('get_assistant_session_messages', { scopeId, threadId });
 
-export const renameAssistantSession = (threadId: string, title: string) =>
-  invoke<AssistantSessionSummary | null>('rename_assistant_session', { threadId, title });
+export const renameAssistantSession = (threadId: string, title: string, scopeId?: string) =>
+  invoke<AssistantSessionSummary | null>('rename_assistant_session', {
+    threadId,
+    title,
+    scopeId: scopeId ?? null,
+  });
 
-export const setAssistantSessionMode = (threadId: string, permissionsMode: ApprovalMode) =>
+export const setAssistantSessionMode = (
+  threadId: string,
+  permissionsMode: ApprovalMode,
+  scopeId?: string,
+) =>
   invoke<AssistantSessionSummary | null>('set_assistant_session_mode', {
     threadId,
     permissionsMode,
+    scopeId: scopeId ?? null,
   });
 
-export const pinAssistantSession = (threadId: string, pinned: boolean) =>
-  invoke<AssistantSessionSummary | null>('pin_assistant_session', { threadId, pinned });
+export const pinAssistantSession = (threadId: string, pinned: boolean, scopeId?: string) =>
+  invoke<AssistantSessionSummary | null>('pin_assistant_session', {
+    threadId,
+    pinned,
+    scopeId: scopeId ?? null,
+  });
 
-export const archiveAssistantSession = (threadId: string, archived: boolean) =>
-  invoke<AssistantSessionSummary | null>('archive_assistant_session', { threadId, archived });
+export const archiveAssistantSession = (threadId: string, archived: boolean, scopeId?: string) =>
+  invoke<AssistantSessionSummary | null>('archive_assistant_session', {
+    threadId,
+    archived,
+    scopeId: scopeId ?? null,
+  });
 
-export const deleteAssistantSession = (threadId: string) =>
-  invoke<void>('delete_assistant_session', { threadId });
+export const deleteAssistantSession = (threadId: string, scopeId?: string) =>
+  invoke<void>('delete_assistant_session', { threadId, scopeId: scopeId ?? null });
 
 export const rewindAssistantSession = (scopeId: string, threadId: string, messageId: string) =>
   invoke<number>('rewind_assistant_session', { scopeId, threadId, messageId });
@@ -970,14 +988,26 @@ export const runAssistantCommandDirect = (args: {
   command: string;
   approvalMode?: ApprovalMode;
   confirmed?: boolean;
+  confirmationToken?: string | null;
   declined?: 'deny' | 'insert_instead' | 'cancel';
 }) => invoke<DirectRunResult>('run_assistant_command_direct', { args });
 
-export const listAssistantConfirmationRules = (threadId: string) =>
-  invoke<ConfirmationRule[]>('list_assistant_confirmation_rules', { threadId });
+export const listAssistantConfirmationRules = (threadId: string, scopeId?: string) =>
+  invoke<ConfirmationRule[]>('list_assistant_confirmation_rules', {
+    threadId,
+    scopeId: scopeId ?? null,
+  });
 
-export const deleteAssistantConfirmationRule = (threadId: string, toolName: string) =>
-  invoke<void>('delete_assistant_confirmation_rule', { threadId, toolName });
+export const deleteAssistantConfirmationRule = (
+  threadId: string,
+  toolName: string,
+  scopeId?: string,
+) =>
+  invoke<void>('delete_assistant_confirmation_rule', {
+    threadId,
+    toolName,
+    scopeId: scopeId ?? null,
+  });
 
 export const listAiAuditLog = (filters?: {
   actorKind?: string | null;
