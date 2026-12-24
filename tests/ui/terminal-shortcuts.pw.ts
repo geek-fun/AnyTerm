@@ -16,6 +16,7 @@ const argsFor = (page: Page, command: string) =>
   );
 const openHost = async (page: Page) => {
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Connected' })).toBeVisible();
   await expect(terminal(page)).toBeFocused();
 };
 const openLocal = async (page: Page) => {
@@ -272,11 +273,13 @@ test('copies retained text from a disconnected pane and reports clipboard write 
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
   await openHost(page);
+  const headerHeight = (await page.locator('.session-header').boundingBox())?.height;
   await page.evaluate(() => {
     window.anytermFixture.terminalOutput('\r\ncopymarker\r\n');
     window.anytermFixture.localExit(0);
   });
   await expect(page.getByRole('status').filter({ hasText: 'Disconnected' })).toBeVisible();
+  expect((await page.locator('.session-header').boundingBox())?.height).toBe(headerHeight);
   const output = page.locator('.xterm-rows > div').filter({ hasText: 'copymarker' });
   // xterm 6 delegates pointer events to the screen. Hit the word at its rendered position.
   await expect(output).toBeVisible();
