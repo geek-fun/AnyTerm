@@ -158,6 +158,19 @@ html[data-mobile] [data-session] .vault-notice + .app-main-body {
   visibility: hidden;
 }
 
+@media (min-width: 791px) {
+  html[data-mobile] .app-shell {
+    --sidebar-toggle-start: 6px;
+    --sidebar-toggle-size: 40px;
+  }
+  html[data-mobile] .sidebar-heading {
+    height: 48px;
+  }
+  html[data-mobile] .sidebar {
+    padding-top: 56px;
+  }
+}
+
 @media (max-width: 790px) {
   html[data-mobile] .app-shell[data-touch] {
     grid-template-rows: minmax(0, 1fr) auto;

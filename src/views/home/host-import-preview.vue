@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { touchTerminal } from '@/composables/usePlatform';
 import type { HostArchive } from '@/common/hostTransfer';
 
 const props = defineProps<{ hosts: HostArchive['hosts']; disabled: boolean }>();
@@ -69,7 +70,8 @@ watch(matches, () => {
     <div class="min-w-0 overflow-hidden rounded-md border border-border">
       <div class="flex flex-wrap items-center justify-between gap-x-2 bg-muted px-3 text-xs">
         <label
-          class="ui-pressable flex min-h-9 items-center gap-2.5 font-medium"
+          class="ui-pressable flex items-center gap-2.5 font-medium"
+          :class="touchTerminal ? 'min-h-[42px]' : 'min-h-9'"
           :data-disabled="disabled || !matches.length || undefined"
         >
           <input

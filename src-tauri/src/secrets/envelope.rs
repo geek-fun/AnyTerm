@@ -56,6 +56,13 @@ impl Kdf {
     }
 }
 
+pub(super) fn validate_password(password: &str) -> Result<()> {
+    if password.len() > 1024 || password.chars().count() < 12 || password.trim().is_empty() {
+        return Err("VAULT_PASSWORD_LENGTH");
+    }
+    Ok(())
+}
+
 pub(super) fn provider(raw: Zeroizing<Vec<u8>>) -> Result<KeyProvider> {
     if raw.len() != KEY_BYTES {
         return Err(UNAVAILABLE);
@@ -147,6 +154,8 @@ impl Portable {
     pub(super) fn recover(&self, file: &[u8]) -> Result<KeyProvider> {
         let text = std::str::from_utf8(file).map_err(|_| INVALID_RECOVERY)?;
         let encoded = text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(text)
             .trim()
             .strip_prefix(&format!("AnyTerm-Recovery-v1:{}:", self.vault_id))
             .ok_or(INVALID_RECOVERY)?;
@@ -227,9 +236,7 @@ impl Envelope {
     }
 
     pub(super) fn set_password(&mut self, password: &str, data: &KeyProvider) -> Result<()> {
-        if password.len() > 1024 || password.chars().count() < 12 || password.trim().is_empty() {
-            return Err("VAULT_PASSWORD_LENGTH");
-        }
+        validate_password(password)?;
         let kdf = Kdf::new()?;
         let wrapped = with_key(&kdf.derive(password)?, |raw| {
             self.portable.wrap("password", raw, data)

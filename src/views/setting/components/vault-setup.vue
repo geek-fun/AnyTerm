@@ -34,8 +34,14 @@ watch(
 
 const focusButton = async () => {
   await nextTick();
-  primary.value?.querySelector('button')?.focus();
+  primary.value?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
 };
+watch(
+  () => vault.status?.locked,
+  locked => {
+    if (locked && step.value === 'recovery') void focusButton();
+  },
+);
 const created = async () => {
   step.value = 'recovery';
   await focusButton();
@@ -119,10 +125,23 @@ const back = async () => {
             }}
           </dd>
         </dl>
-        <p v-if="vault.status?.locked && step === 'recovery'" role="status" class="text-sm">
+        <p
+          v-if="vault.status?.locked && step === 'recovery'"
+          :role="error === 'vault.lockedHelp' ? 'alert' : 'status'"
+          class="text-sm"
+          :class="{ 'text-destructive-text': error === 'vault.lockedHelp' }"
+        >
           {{ $t('vault.lockedHelp') }}
         </p>
-        <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ $t(error) }}</p>
+        <p
+          v-if="
+            error && !(vault.status?.locked && step === 'recovery' && error === 'vault.lockedHelp')
+          "
+          role="alert"
+          class="text-sm text-destructive-text"
+        >
+          {{ $t(error) }}
+        </p>
         <div ref="primary" class="flex flex-wrap items-center gap-2">
           <template v-if="step === 'recovery'">
             <Button

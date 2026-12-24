@@ -1,4 +1,5 @@
 use super::*;
+use envelope::INVALID_RECOVERY;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
@@ -468,4 +469,132 @@ fn recovery_key_alone_cannot_initialize_an_empty_vault() {
     assert!(empty.recover(&file, NEW_PASSWORD).is_err());
     assert!(empty.status().needs_setup);
     assert!(!empty.snapshot_exists().unwrap());
+}
+
+struct FailingRemoveKeychain(MemoryKeychain);
+
+impl Keychain for FailingRemoveKeychain {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.0.get()
+    }
+
+    fn save(&self, key: &[u8]) -> Result<()> {
+        self.0.save(key)
+    }
+
+    fn remove(&self) -> Result<()> {
+        Err(KEYCHAIN)
+    }
+}
+
+#[test]
+fn upgrade_preserves_keychain_cleanup_and_hardened_password_change_ignores_keychain_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = MemoryKeychain::default();
+    chain.save(&random_key().unwrap()).unwrap();
+    let mut broker = SecretBroker::with_keychain(
+        dir.path().to_owned(),
+        Box::new(FailingRemoveKeychain(chain.clone())),
+        false,
+    )
+    .unwrap();
+    let source = UnlockSource::Hardened(Kdf::new().unwrap());
+    let key = source.derive_key(PASSPHRASE).unwrap();
+    broker.metadata.source = source;
+    broker.metadata.keychain_cleanup_pending = true;
+    broker.open = Some(OpenVault::open(&broker.snapshot(), key, false).unwrap());
+    broker.needs_setup = false;
+    let reference = broker.insert(sample()).unwrap();
+
+    // Upgrading v1 Hardened to v2 via save_recovery must preserve pending keychain cleanup.
+    let _file = recovery_file(&mut broker);
+    assert!(broker.status().keychain_cleanup_pending);
+
+    // Changing master password in Hardened mode must succeed even when keychain removal fails.
+    broker
+        .change_mode(Mode::Hardened, Some(NEW_PASSWORD.to_owned().into()))
+        .unwrap();
+    assert!(broker.status().keychain_cleanup_pending);
+    assert!(broker.lock());
+    broker.unlock(NEW_PASSWORD.to_owned().into()).unwrap();
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
+
+    // Switching back to Standard overwrites the keychain slot and clears cleanup_pending.
+    broker.change_mode(Mode::Standard, None).unwrap();
+    assert!(!broker.status().keychain_cleanup_pending);
+}
+
+#[test]
+fn v2_unlock_and_recover_distinguish_snapshot_errors_and_accept_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = MemoryKeychain::default();
+    let mut broker = chain.fresh(dir.path());
+    broker
+        .setup(Mode::Hardened, PASSPHRASE.to_owned().into())
+        .unwrap();
+    let reference = broker.insert(sample()).unwrap();
+    let file = recovery_file(&mut broker);
+    let mut bom_file = Vec::from(b"\xef\xbb\xbf".as_slice());
+    bom_file.extend_from_slice(&file);
+    broker.verify_recovery(&bom_file).unwrap();
+    assert!(broker.lock());
+
+    let offline = dir.path().join("offline.snap");
+    fs::rename(broker.snapshot(), &offline).unwrap();
+    assert_eq!(
+        broker.unlock("wrong password".to_owned().into()),
+        Err(INVALID_PASSPHRASE)
+    );
+    assert_eq!(
+        broker.unlock(PASSPHRASE.to_owned().into()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(broker.recover(&bom_file, NEW_PASSWORD), Err(UNAVAILABLE));
+
+    fs::rename(offline, broker.snapshot()).unwrap();
+    broker.recover(&bom_file, NEW_PASSWORD).unwrap();
+    assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
+}
+
+#[test]
+fn invalid_mode_change_keeps_v1_and_aborted_initial_standard_schedules_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = MemoryKeychain::default();
+    let mut broker = legacy_standard(&chain, dir.path());
+    assert_eq!(
+        broker.change_mode(Mode::Hardened, Some("short".to_owned().into())),
+        Err("VAULT_PASSWORD_LENGTH")
+    );
+    assert_eq!(broker.metadata.version, 1);
+    drop(broker);
+
+    // Simulate a crash during initial Standard setup after saving the device key and metadata
+    // journal, before renaming vault.snap into place.
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let fresh_chain = MemoryKeychain::default();
+    fresh_chain.save(&random_key().unwrap()).unwrap();
+    let mut slots = Envelope::new();
+    let data = provider(random_key().unwrap()).unwrap();
+    slots.set_password(PASSPHRASE, &data).unwrap();
+    slots.set_device(&random_key().unwrap(), &data).unwrap();
+    let meta = Metadata {
+        version: 1,
+        source: UnlockSource::Standard,
+        pending: Some(Transition {
+            source: UnlockSource::Wrapped(Box::new(slots)),
+            snapshot_digest: [0; 32],
+            initial: true,
+        }),
+        keychain_cleanup_pending: false,
+    };
+    fs::write(
+        fresh_dir.path().join("vault.meta.json"),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+    let mut recovered = fresh_chain.fresh(fresh_dir.path());
+    assert!(recovered.status().needs_setup);
+    assert!(recovered.status().keychain_cleanup_pending);
+    recovered.retry_keychain_cleanup().unwrap();
+    assert!(fresh_chain.get().unwrap().is_none());
 }

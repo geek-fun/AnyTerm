@@ -1,7 +1,7 @@
 //! Rust-only credential storage. The app supplies a directory and a keychain service.
 mod envelope;
 use argon2::{Algorithm, Argon2, ParamsBuilder, Version};
-use envelope::{provider, random_key, Envelope, Kdf, INVALID_RECOVERY};
+use envelope::{provider, random_key, validate_password, Envelope, Kdf};
 use iota_stronghold::{
     procedures::Runner, Client, KeyProvider, Location, SnapshotPath, Stronghold,
 };
@@ -445,9 +445,9 @@ impl SecretBroker {
                 self.finish_transition(pending.source, pending.initial);
             }
             Ok(false) => {
-                // Switching back to Standard stages a keychain entry before touching the snapshot.
+                // Switching to or initializing Standard stages a keychain entry before touching the snapshot.
                 if pending.source.mode() == Mode::Standard
-                    && self.metadata.source.mode() != Mode::Standard
+                    && (pending.initial || self.metadata.source.mode() != Mode::Standard)
                 {
                     self.metadata.keychain_cleanup_pending = true;
                 }
@@ -497,7 +497,7 @@ impl SecretBroker {
     }
 
     fn finish_transition(&mut self, source: UnlockSource, initial: bool) {
-        self.metadata.keychain_cleanup_pending = self.metadata.source.mode() == Mode::Standard
+        self.metadata.keychain_cleanup_pending |= self.metadata.source.mode() == Mode::Standard
             && source.mode() == Mode::Hardened
             && !initial;
         if matches!(source, UnlockSource::Wrapped(_)) {
@@ -531,6 +531,18 @@ impl SecretBroker {
         Ok(())
     }
 
+    fn rollback_staged_device_key(&mut self) {
+        if self.keychain.remove().is_ok() {
+            if self.metadata.keychain_cleanup_pending {
+                self.metadata.keychain_cleanup_pending = false;
+                let _ = self.save_metadata();
+            }
+        } else {
+            self.metadata.keychain_cleanup_pending = true;
+            let _ = self.save_metadata();
+        }
+    }
+
     pub(crate) fn setup(&mut self, mode: Mode, password: Zeroizing<String>) -> Result<()> {
         if !self.needs_setup || self.snapshot_exists()? {
             return Err("VAULT_ALREADY_CONFIGURED");
@@ -539,14 +551,24 @@ impl SecretBroker {
         let mut slots = Envelope::new();
         slots.set_password(&password, &data)?;
         drop(password);
-        if mode == Mode::Standard {
+        let device_key = if mode == Mode::Standard {
             let raw = random_key()?;
             slots.set_device(&raw, &data)?;
-            self.keychain.save(&raw)?;
-        }
+            Some(raw)
+        } else {
+            None
+        };
         let vault = OpenVault::open(&self.snapshot(), data, false)?;
         let temp = vault.stage_snapshot(&self.dir, &vault.key)?;
-        self.publish_snapshot(slots, temp)?;
+        if let Some(raw) = &device_key {
+            self.keychain.save(raw)?;
+        }
+        if let Err(error) = self.publish_snapshot(slots, temp) {
+            if device_key.is_some() {
+                self.rollback_staged_device_key();
+            }
+            return Err(error);
+        }
         self.open = Some(vault);
         Ok(())
     }
@@ -573,8 +595,11 @@ impl SecretBroker {
             UnlockSource::Wrapped(Box::new(slots)),
         );
         let cleanup = self.metadata.keychain_cleanup_pending;
-        self.metadata.keychain_cleanup_pending |=
-            previous.mode() == Mode::Standard && self.metadata.source.mode() == Mode::Hardened;
+        if self.metadata.source.mode() == Mode::Standard {
+            self.metadata.keychain_cleanup_pending = false;
+        } else if previous.mode() == Mode::Standard {
+            self.metadata.keychain_cleanup_pending = true;
+        }
         if let Err(error) = self.save_metadata() {
             self.metadata.source = previous;
             self.metadata.keychain_cleanup_pending = cleanup;
@@ -623,8 +648,11 @@ impl SecretBroker {
     pub(crate) fn unlock(&mut self, passphrase: Zeroizing<String>) -> Result<()> {
         let key = self.metadata.source.derive_key(&passphrase)?;
         drop(passphrase);
-        self.open =
-            Some(OpenVault::open(&self.snapshot(), key, true).map_err(|_| INVALID_PASSPHRASE)?);
+        let open_error = match self.metadata.source {
+            UnlockSource::Wrapped(_) => UNAVAILABLE,
+            _ => INVALID_PASSPHRASE,
+        };
+        self.open = Some(OpenVault::open(&self.snapshot(), key, true).map_err(|_| open_error)?);
         self.manually_locked = false;
         self.auto_unlock_error = None;
         Ok(())
@@ -666,16 +694,29 @@ impl SecretBroker {
         mode: Mode,
         password: Option<Zeroizing<String>>,
     ) -> Result<()> {
+        self.require_unlocked()?;
+        let status = self.status();
+        let confirm_existing =
+            mode == Mode::Hardened && status.mode == Mode::Standard && status.has_passphrase;
+        if confirm_existing {
+            if password.is_none() {
+                return Err(INVALID_PASSPHRASE);
+            }
+        } else if let Some(password) = password.as_deref() {
+            validate_password(password)?;
+        } else if mode == Mode::Hardened && !status.has_passphrase {
+            return Err(INVALID_PASSPHRASE);
+        }
         self.upgrade()?;
-        self.retry_keychain_cleanup()?;
         let mut slots = self.envelope()?.clone();
         let data = &self.open.as_ref().ok_or(LOCKED)?.key;
-        if mode == Mode::Hardened && slots.mode() == Mode::Standard && slots.has_password() {
+        if confirm_existing {
             // Confirm the existing fallback before retiring the device key.
             slots.unlock_password(&password.ok_or(INVALID_PASSPHRASE)?)?;
         } else if let Some(password) = password {
             slots.set_password(&password, data)?;
         }
+        let mut wrote_device_key = false;
         match mode {
             Mode::Hardened => {
                 if !slots.has_password() {
@@ -687,10 +728,16 @@ impl SecretBroker {
                 let raw = random_key()?;
                 slots.set_device(&raw, data)?;
                 self.keychain.save(&raw)?;
+                wrote_device_key = true;
             }
             _ => {}
         }
-        self.save_slots(slots)?;
+        if let Err(error) = self.save_slots(slots) {
+            if wrote_device_key {
+                self.rollback_staged_device_key();
+            }
+            return Err(error);
+        }
         let _ = self.retry_keychain_cleanup();
         Ok(())
     }
@@ -723,7 +770,7 @@ impl SecretBroker {
     pub(crate) fn recover(&mut self, file: &[u8], password: &str) -> Result<()> {
         let mut slots = self.envelope()?.clone();
         let key = slots.portable.recover(file)?;
-        let vault = OpenVault::open(&self.snapshot(), key, true).map_err(|_| INVALID_RECOVERY)?;
+        let vault = OpenVault::open(&self.snapshot(), key, true).map_err(|_| UNAVAILABLE)?;
         slots.set_password(password, &vault.key)?;
         slots.harden();
         self.save_slots(slots)?;
