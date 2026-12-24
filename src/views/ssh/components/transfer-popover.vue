@@ -13,10 +13,11 @@ const { transfers, transferError, load } = useTransfers();
 const opened = ref(false);
 const pending = reactive(new Set<string>());
 const errors = reactive(new Map<string, string>());
+const confirmedUncertain = reactive(new Set<string>());
 const loading = ref(true);
 const activeCount = computed(() => transfers.value.filter(transferActive).length);
 const attentionCount = computed(
-  () => transfers.value.filter(job => job.status === 'failed').length,
+  () => transfers.value.filter(job => job.status === 'failed' || job.uncertain).length,
 );
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -50,8 +51,24 @@ watch(opened, value => {
 
 const name = (job: Transfer) => job.remote.slice(job.remote.lastIndexOf('/') + 1);
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
+const isUncertain = (job: Transfer) =>
+  Boolean(
+    job.uncertain ||
+    job.error === 'SFTP_RESULT_UNCERTAIN' ||
+    job.error === 'SFTP_DESTINATION_CHANGED',
+  );
+const routeLabel = (job: Transfer) => {
+  const remote = `${job.host}:${job.remote}`;
+  return job.direction === 'upload'
+    ? t('files.sourceToDestination', { source: job.local, destination: remote })
+    : t('files.sourceToDestination', { source: remote, destination: job.local });
+};
 const action = async (job: Transfer, command: string) => {
   if (pending.has(job.id)) return;
+  if (command === 'transfer_retry' && isUncertain(job) && !confirmedUncertain.has(job.id)) {
+    confirmedUncertain.add(job.id);
+    return;
+  }
   pending.add(job.id);
   errors.delete(job.id);
   try {
@@ -59,6 +76,7 @@ const action = async (job: Transfer, command: string) => {
       session => session.connection.id === job.hostId && session.status === 'connected',
     )?.id;
     await invoke(command, { id: job.id, sessionId });
+    confirmedUncertain.delete(job.id);
     await update();
   } catch (error) {
     errors.set(job.id, describe(error));
@@ -115,6 +133,10 @@ const action = async (job: Transfer, command: string) => {
               </span>
             </div>
             <p class="transfer-detail">{{ t(`files.${job.direction}`) }} · {{ job.host }}</p>
+            <p class="transfer-detail" :title="routeLabel(job)">{{ routeLabel(job) }}</p>
+            <p v-if="isUncertain(job)" class="transfer-uncertain" role="alert">
+              {{ t('files.uncertainTransfer', { destination: `${job.host}:${job.remote}` }) }}
+            </p>
             <template v-if="transferActive(job) || job.total !== null">
               <progress
                 :value="
@@ -150,7 +172,13 @@ const action = async (job: Transfer, command: string) => {
                   size="sm"
                   :disabled="pending.has(job.id)"
                   @click="action(job, 'transfer_retry')"
-                  >{{ job.status === 'paused' ? t('files.resume') : t('common.retry') }}</Button
+                  >{{
+                    isUncertain(job) && confirmedUncertain.has(job.id)
+                      ? t('files.confirmDestination', { actual: `${job.host}:${job.remote}` })
+                      : job.status === 'paused'
+                        ? t('files.resume')
+                        : t('common.retry')
+                  }}</Button
                 >
                 <Button
                   variant="ghost"
@@ -245,6 +273,15 @@ const action = async (job: Transfer, command: string) => {
 }
 .transfer-error {
   color: hsl(var(--destructive-text));
+  overflow-wrap: anywhere;
+}
+.transfer-uncertain {
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid hsl(var(--status-warning) / 0.45);
+  background: hsl(var(--status-warning) / 0.12);
+  color: hsl(var(--foreground));
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 </style>

@@ -5,7 +5,8 @@ use tokio::io::duplex;
 fn pins_require_explicit_trust_and_survive_reopen() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let db = Connection::open(file.path()).unwrap();
-    db.execute_batch(crate::storage::DESKTOP_SCHEMA).unwrap();
+    db.execute_batch(crate::storage::unified::SCHEMA_V13)
+        .unwrap();
     let host = "direct/localhost/5900";
     assert_eq!(check_pin(&db, host, Some("A"), None), Err("VNC_TRUST"));
     assert_eq!(check_pin(&db, host, Some("B"), Some("A")), Err("VNC_TRUST"));
@@ -259,11 +260,14 @@ async fn real_desktop_interaction() {
     });
     let ack = Arc::new(Notify::new());
     let (tx, input) = mpsc::channel(4);
+    let views = ViewHub::new(output, false);
+    let view_only = Arc::new(AtomicBool::new(false));
     let drive = run(
         connection.io,
         desktop,
         None,
-        output,
+        views,
+        view_only,
         ack.clone(),
         tx.clone(),
         input,
@@ -318,4 +322,153 @@ async fn real_desktop_interaction() {
         result = drive => panic!("session closed early {result:?}"),
         result = timeout(std::time::Duration::from_secs(15),verify) => result.unwrap()
     }
+}
+
+#[test]
+fn view_only_blocks_remote_input_clipboard_files_and_mic_while_allowing_control_events() {
+    assert!(Input::Key {
+        down: true,
+        keysym: 97,
+        scan: Some(30),
+    }
+    .blocked_in_view_only());
+    assert!(Input::Pointer {
+        mask: 1,
+        x: 10,
+        y: 10,
+    }
+    .blocked_in_view_only());
+    assert!(Input::Clipboard {
+        text: "secret".into(),
+    }
+    .blocked_in_view_only());
+    assert!(Input::ReceiveFiles.blocked_in_view_only());
+    assert!(Input::Microphone { enabled: true }.blocked_in_view_only());
+    assert!(Input::Sharing { enabled: true }.blocked_in_view_only());
+
+    // Control & teardown events remain permitted in view-only mode.
+    assert!(!Input::Ack.blocked_in_view_only());
+    assert!(!Input::Active { enabled: false }.blocked_in_view_only());
+    assert!(!Input::CancelTransfer.blocked_in_view_only());
+    assert!(!Input::Microphone { enabled: false }.blocked_in_view_only());
+    assert!(!Input::Sharing { enabled: false }.blocked_in_view_only());
+    assert!(!Input::ViewOnly { enabled: false }.blocked_in_view_only());
+}
+
+#[test]
+fn rdp_termination_distinguishes_local_takeover_server_ended_and_revoked_permission() {
+    use ironrdp::session::GracefulDisconnectReason;
+
+    let takeover = rdp::classify_termination(
+        &GracefulDisconnectReason::Other("replaced".into()),
+        Some(0x0000_0005),
+    );
+    assert_eq!(takeover.reason, TerminationReason::LocalTakeover);
+    assert!(!takeover.retryable);
+
+    let server = rdp::classify_termination(
+        &GracefulDisconnectReason::ServerInitiated,
+        Some(0x0000_000C),
+    );
+    assert_eq!(server.reason, TerminationReason::ServerEnded);
+    assert!(!server.retryable);
+
+    let revoked = rdp::classify_termination(
+        &GracefulDisconnectReason::Other("denied".into()),
+        Some(0x0000_0009),
+    );
+    assert_eq!(revoked.reason, TerminationReason::PermissionRevoked);
+    assert!(!revoked.retryable);
+
+    let user = rdp::classify_termination(&GracefulDisconnectReason::UserInitiated, None);
+    assert_eq!(user.reason, TerminationReason::UserDisconnect);
+    assert!(!user.retryable);
+}
+
+#[test]
+fn window_bounds_recover_onto_primary_monitor_when_external_display_disappears() {
+    let primary_only = vec![(0, 0, 1920, 1080)];
+    let visible = WindowBounds {
+        x: 100,
+        y: 100,
+        width: 800,
+        height: 600,
+    };
+    let (kept, moved) = windows::clamp_bounds_to_monitors(visible, &primary_only, 320, 220);
+    assert!(!moved);
+    assert_eq!(kept.x, 100);
+
+    // Window was on a secondary monitor at x=2560 that was unplugged.
+    let offscreen = WindowBounds {
+        x: 2600,
+        y: 120,
+        width: 900,
+        height: 600,
+    };
+    let (recovered, moved) = windows::clamp_bounds_to_monitors(offscreen, &primary_only, 320, 220);
+    assert!(moved);
+    assert!(recovered.x >= 0 && recovered.x + recovered.width as i32 <= 1920);
+    assert!(recovered.y >= 0 && recovered.y + recovered.height as i32 <= 1080);
+}
+
+#[test]
+fn diagnostics_tracker_marks_unavailable_latency_explicitly() {
+    let mut tracker = DiagnosticsTracker::new();
+    tracker.window_start = std::time::Instant::now() - Duration::from_secs(2);
+    tracker.record_bytes(2048);
+    let stats = tracker.poll().unwrap();
+    assert_eq!(stats.latency_ms, None);
+    assert!(stats.bytes_per_sec.is_some());
+    assert!(stats.fps.is_some());
+
+    tracker.mark_request();
+    tracker.record_frame(1024);
+    tracker.window_start = std::time::Instant::now() - Duration::from_secs(2);
+    let measured = tracker.poll().unwrap();
+    assert!(measured.latency_ms.is_some());
+}
+
+#[test]
+fn ssh_disconnect_terminates_only_dependent_tunneled_desktops() {
+    let sessions = Sessions::default();
+    let (tx1, _rx1) = mpsc::channel(4);
+    let (tx2, _rx2) = mpsc::channel(4);
+    let (c1, mut r1) = oneshot::channel();
+    let (c2, mut r2) = oneshot::channel();
+    let noop_channel = || Channel::new(|_| Ok(()));
+    {
+        let mut map = sessions.0.lock().unwrap();
+        map.insert(
+            "desk-tunneled".into(),
+            Session {
+                protocol: Protocol::Rdp,
+                connection_id: "conn-rdp".into(),
+                ssh_session: Some("ssh-1".into()),
+                view_only: Arc::new(AtomicBool::new(false)),
+                views: ViewHub::new(noop_channel(), false),
+                tx: tx1,
+                ack: Arc::new(Notify::new()),
+                cancel: Some(c1),
+            },
+        );
+        map.insert(
+            "desk-direct".into(),
+            Session {
+                protocol: Protocol::Vnc,
+                connection_id: "conn-vnc".into(),
+                ssh_session: None,
+                view_only: Arc::new(AtomicBool::new(true)),
+                views: ViewHub::new(noop_channel(), true),
+                tx: tx2,
+                ack: Arc::new(Notify::new()),
+                cancel: Some(c2),
+            },
+        );
+    }
+    let deps = sessions.dependents_of_ssh("ssh-1");
+    assert_eq!(deps.len(), 1);
+    let closed = sessions.disconnect_by_ssh_session("ssh-1");
+    assert_eq!(closed, vec!["desk-tunneled"]);
+    assert_eq!(r1.try_recv().unwrap(), TerminationReason::TunnelLost);
+    assert!(r2.try_recv().is_err());
 }

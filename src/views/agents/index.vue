@@ -193,6 +193,21 @@
         <fieldset v-for="host in hosts" :key="host.id" class="host-grants">
           <legend class="host-grant-legend">
             <span>{{ host.name }}</span>
+            <small
+              v-if="host.environment || host.host"
+              class="ms-1.5 text-muted-foreground font-normal"
+            >
+              {{
+                [
+                  host.environment,
+                  host.username
+                    ? `${host.username}@${host.host}:${host.port}`
+                    : `${host.host}:${host.port}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              }}
+            </small>
             <Badge variant="outline" class="ms-2 text-[11px]">
               {{ $t(hostPolicyLabelKey(host)) }}
             </Badge>
@@ -216,9 +231,12 @@
             :disabled="busy"
             @change="share(tab, $event)"
           />
-          <span
-            >{{ tab.connection.name }} <small>{{ tab.id }}</small></span
-          >
+          <span>
+            {{ tab.connection.name }}
+            <small v-if="tab.effectiveEndpoint"> · {{ tab.effectiveEndpoint }}</small>
+            <small v-if="tab.routeSummary"> · {{ tab.routeSummary }}</small>
+            <small> · {{ tab.id }}</small>
+          </span>
         </label>
       </template>
     </section>

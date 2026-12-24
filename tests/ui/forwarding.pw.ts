@@ -182,9 +182,15 @@ test('an ordered route can be reordered by keyboard and a saved fingerprint can 
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   expect(
     await page.evaluate(
-      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host')?.[1],
+      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host_record')?.[1],
     ),
-  ).toMatchObject({ host: { routeHops: ['jump-2', 'jump-1'], useSystemProxy: true } });
+  ).toMatchObject({
+    host: {
+      connections: [
+        expect.objectContaining({ routeHops: ['jump-2', 'jump-1'], useSystemProxy: true }),
+      ],
+    },
+  });
 });
 
 test('a second terminal shows the same listener and takes ownership when the first closes', async ({
@@ -205,8 +211,8 @@ test('a second terminal shows the same listener and takes ownership when the fir
 
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'New terminal session' }).click();
-  await page.getByRole('menuitem', { name: 'Example host' }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('menuitem', { name: /Example host/ }).click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   const forwarding = page.getByRole('button', { name: 'Port forwarding' });
   await forwarding.click();
@@ -219,6 +225,7 @@ test('a second terminal shows the same listener and takes ownership when the fir
     page.locator('.terminal-pane[data-focused="true"] .xterm-helper-textarea'),
   ).toBeFocused();
   await page.getByRole('button', { name: 'Close Example host' }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
   await forwarding.click();
   await expect(dialog.getByText('Running in this tab')).toBeVisible();
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click();

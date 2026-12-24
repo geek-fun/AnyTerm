@@ -21,6 +21,7 @@ export type Transfer = {
   bytes: number;
   total: number | null;
   error: string | null;
+  uncertain?: boolean;
 };
 
 export const transferActive = (job: Transfer) =>

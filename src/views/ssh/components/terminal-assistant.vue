@@ -1292,23 +1292,23 @@ const startNewThread = async () => {
 };
 
 const renameThread = async (threadId: string, title: string) => {
-  await renameAssistantSession(threadId, title).catch(() => {});
+  await renameAssistantSession(threadId, title, connectionId.value).catch(() => {});
   await refreshHostSessions();
 };
 
 const pinThread = async (threadId: string, pinned: boolean) => {
-  await pinAssistantSession(threadId, pinned).catch(() => {});
+  await pinAssistantSession(threadId, pinned, connectionId.value).catch(() => {});
   await refreshHostSessions();
 };
 
 const archiveThread = async (threadId: string, archived: boolean) => {
-  await archiveAssistantSession(threadId, archived).catch(() => {});
+  await archiveAssistantSession(threadId, archived, connectionId.value).catch(() => {});
   await refreshHostSessions();
 };
 
 const deleteThread = async (threadId: string) => {
   if (busy.value) return;
-  await deleteAssistantSession(threadId).catch(() => {});
+  await deleteAssistantSession(threadId, connectionId.value).catch(() => {});
   if (activeThreadId.value === threadId) {
     activeThreadId.value = props.session.id;
     turns.value = [];
@@ -1737,6 +1737,7 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
           req.turnId,
           !declined,
           declined,
+          req.confirmationToken,
         );
       return;
     }
@@ -1765,7 +1766,9 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
 };
 
 const clearSessionDenyRule = async (toolName: string) => {
-  await deleteAssistantConfirmationRule(activeThreadId.value, toolName).catch(() => {});
+  await deleteAssistantConfirmationRule(activeThreadId.value, toolName, connectionId.value).catch(
+    () => {},
+  );
   permissionReview.value = null;
   status.value = 'assistant.sessionRuleCleared';
 };
@@ -1775,6 +1778,7 @@ const executeDirectCommand = async (
   turnId: string,
   confirmed: boolean,
   declined?: 'deny' | 'insert_instead' | 'cancel',
+  confirmationToken?: string | null,
 ) => {
   if (busy.value || !connected.value || !command.trim()) return;
   const threadId = activeThreadId.value;
@@ -1792,6 +1796,7 @@ const executeDirectCommand = async (
       command,
       approvalMode: approvalMode.value,
       confirmed,
+      confirmationToken,
       declined,
     });
     if (threadId !== activeThreadId.value || !turns.value.includes(origin) || declined) {
@@ -1809,6 +1814,7 @@ const executeDirectCommand = async (
         explanation: t('assistant.directRunConfirmHint'),
         direct: true,
         turnId,
+        confirmationToken: result.confirmationToken ?? null,
       };
       status.value = '';
       return;

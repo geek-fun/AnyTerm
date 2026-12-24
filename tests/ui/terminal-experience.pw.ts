@@ -389,7 +389,7 @@ test('schemes, scrollback, and a re-bound shortcut persist per install', async (
   await query.fill('terminal');
   await query.press('ArrowDown');
   await page.keyboard.press('Escape');
-  await page.locator('#app-navigation').getByRole('link', { name: 'Terminal' }).click();
+  await page.locator('#app-navigation').getByRole('link', { name: 'Sessions' }).click();
   const viewport = page.locator('.terminal-container');
   await expect(viewport).toHaveCSS('background-color', 'rgb(253, 246, 227)');
   await page.keyboard.press(appShortcut('K'));

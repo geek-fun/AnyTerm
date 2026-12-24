@@ -145,6 +145,13 @@ pub(crate) struct HostForwards {
 }
 
 impl HostForwards {
+    pub(crate) fn running_count_for_session(&self, session_id: &str) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| entry.owner == session_id && entry.tunnel.is_running())
+            .count()
+    }
+
     fn active(&self, rule_id: &str) -> Option<&Entry> {
         self.entries
             .get(rule_id)

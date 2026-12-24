@@ -129,10 +129,11 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await page.getByRole('button', { name: 'Actions for host Build runner' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await editor.getByRole('tab', { name: 'Connection', exact: true }).click();
   await expect(editor.getByLabel('SSH keepalive interval (seconds)')).toHaveValue('45');
   await editor.getByText('Unapplied source options').click();
   await expect(editor.getByText('FutureDirective preserved')).toBeVisible();
-  await editor.getByRole('tab', { name: 'Organization' }).click();
+  await editor.getByRole('button', { name: 'Organization' }).click();
   await editor.getByLabel('Group', { exact: true }).fill('Build');
   await editor.getByLabel('Tags', { exact: true }).fill('automation, queue');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
@@ -140,13 +141,14 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await expect(page.getByText('automation', { exact: true })).toBeVisible();
   expect(
     await page.evaluate(
-      () => window.anytermFixture.arguments.find(([command]) => command === 'save_host')?.[1],
+      () =>
+        window.anytermFixture.arguments.find(([command]) => command === 'save_host_record')?.[1],
     ),
   ).toMatchObject({
     host: {
       group: 'Build',
       tags: ['automation', 'queue'],
-      sshOptions: ['FutureDirective preserved'],
+      connections: [expect.objectContaining({ sshOptions: ['FutureDirective preserved'] })],
     },
   });
 

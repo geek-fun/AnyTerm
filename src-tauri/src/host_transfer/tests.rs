@@ -201,3 +201,117 @@ fn selected_hosts_keep_their_original_route_ids_until_import() {
     assert_eq!(selected[1].name, "relay");
     assert_eq!(selected[0].target.route_hops, [selected[1].id.clone()]);
 }
+
+#[test]
+fn unified_v2_archive_roundtrips_ssh_rdp_vnc_without_secrets_and_validates_routes() {
+    let record = HostRecord {
+        id: "host-real-id".into(),
+        name: "Design workstation".into(),
+        address: "ws-03.example".into(),
+        environment: Some("production".into()),
+        group: Some("Studio".into()),
+        tags: vec!["workstation".into()],
+        color: Some("blue".into()),
+        icon: Some("monitor".into()),
+        favorite: true,
+        managed_device_id: Some("secret-device-link".into()),
+        revision: 4,
+        updated_at: 100,
+        connections: vec![
+            ConnectionRecord {
+                id: "conn-ssh-1".into(),
+                host_id: "host-real-id".into(),
+                label: "Ops".into(),
+                protocol: ConnectionProtocol::Ssh,
+                host_override: None,
+                effective_host: "ws-03.example".into(),
+                port: 22,
+                username: "ops".into(),
+                secret_id: Some("vault-keychain-secret-id".into()),
+                auth_method: AuthMethod::Password,
+                identity_file: None,
+                agent_socket: None,
+                agent_identity: None,
+                route_hops: vec![],
+                use_system_proxy: false,
+                keepalive_seconds: Some(30),
+                ssh_options: vec![
+                    "ProxyPassword leaked-secret".into(),
+                    "ServerAliveCountMax 3".into(),
+                ],
+                ai_prompt: None,
+                ai_permissions: None,
+                desktop_tls: false,
+                desktop_resolution: "1920x1080".into(),
+                desktop_ssh_connection_id: None,
+                desktop_preferences: DesktopPreferences::default(),
+                repair_issue: None,
+                revision: 2,
+                updated_at: 100,
+            },
+            ConnectionRecord {
+                id: "conn-rdp-1".into(),
+                host_id: "host-real-id".into(),
+                label: "Designer".into(),
+                protocol: ConnectionProtocol::Rdp,
+                host_override: Some("127.0.0.1".into()),
+                effective_host: "127.0.0.1".into(),
+                port: 3389,
+                username: "designer".into(),
+                secret_id: Some("vault-rdp-pw".into()),
+                auth_method: AuthMethod::Password,
+                identity_file: None,
+                agent_socket: None,
+                agent_identity: None,
+                route_hops: vec![],
+                use_system_proxy: false,
+                keepalive_seconds: None,
+                ssh_options: vec![],
+                ai_prompt: None,
+                ai_permissions: None,
+                desktop_tls: true,
+                desktop_resolution: "1920x1080".into(),
+                desktop_ssh_connection_id: Some("conn-ssh-1".into()),
+                desktop_preferences: DesktopPreferences {
+                    sound: true,
+                    view_only: true,
+                    ..Default::default()
+                },
+                repair_issue: None,
+                revision: 1,
+                updated_at: 100,
+            },
+        ],
+    };
+    let conn_ids = HashMap::from([
+        ("conn-ssh-1".into(), "c1".into()),
+        ("conn-rdp-1".into(), "c2".into()),
+    ]);
+    let usernames = HashMap::from([
+        ("conn-ssh-1".into(), "ops".into()),
+        ("conn-rdp-1".into(), "designer".into()),
+    ]);
+    let portable = PortableHost::from_host_record(record, "1".into(), &conn_ids, &usernames);
+    let archive = Archive::new_unified(vec![portable]);
+    let json = serde_json::to_string(&archive).unwrap();
+    assert!(!json.contains("vault-keychain-secret-id"));
+    assert!(!json.contains("vault-rdp-pw"));
+    assert!(!json.contains("leaked-secret"));
+    assert!(!json.contains("secret-device-link"));
+    assert!(json.contains("ServerAliveCountMax 3"));
+
+    let decoded: Archive = serde_json::from_str(&json).unwrap();
+    let saved = decoded.into_saved_records().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].environment.as_deref(), Some("production"));
+    assert_eq!(saved[0].connections.len(), 2);
+    let ssh = &saved[0].connections[0];
+    let rdp = &saved[0].connections[1];
+    assert_eq!(ssh.secret_id, None);
+    assert_eq!(rdp.secret_id, None);
+    assert_eq!(
+        rdp.desktop_ssh_connection_id.as_deref(),
+        Some(ssh.id.as_str())
+    );
+    assert!(rdp.desktop_preferences.view_only);
+}

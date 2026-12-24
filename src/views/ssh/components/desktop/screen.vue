@@ -2,24 +2,45 @@
 import { computed, ref, watch, useTemplateRef } from 'vue';
 import { useElementSize, useEventListener, useWindowFocus } from '@vueuse/core';
 import { invoke } from '@tauri-apps/api/core';
-import { useDisplays } from './display';
+import { useDisplays, type Display } from './display';
 import TransferControls, { type Transfer } from './transfer.vue';
 import {
+  Activity,
+  AppWindow,
   Clipboard,
+  ExternalLink,
+  Eye,
+  Folder,
+  FolderOpen,
   Hand,
-  Unplug,
   Keyboard,
   Maximize,
-  Minimize,
   Mic,
   MicOff,
-  FolderOpen,
+  Minimize,
+  PictureInPicture2,
+  Plus,
+  RotateCcw,
+  Terminal,
+  Unplug,
   Volume2,
   ChevronDown,
 } from 'lucide-vue-next';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { formatBytes } from '@/common/sftp';
+import { useLang } from '@/lang';
 import { drawFrame, keysym, scanCode, position, type InputEvent } from './protocol';
+import type { DesktopDiagnostics } from './profiles';
+import type { DesktopWindowMode } from '@/store/sessionStore';
 
 const props = defineProps<{
   active: boolean;
@@ -30,8 +51,26 @@ const props = defineProps<{
   rdp: boolean;
   session: string;
   resources: { span: boolean; sound: boolean; microphone: boolean; folder: boolean };
+  viewOnly?: boolean;
+  diagnostics?: DesktopDiagnostics;
+  windowMode?: DesktopWindowMode;
+  isDetachedWindow?: boolean;
+  hostId?: string;
+  hasSshOnHost?: boolean;
+  environment?: string | null;
+  routeSummary?: string;
+  initialDisplayId?: number | null;
 }>();
-const emit = defineEmits<{ input: [events: InputEvent[]]; disconnect: [] }>();
+const emit = defineEmits<{
+  input: [events: InputEvent[]];
+  disconnect: [];
+  'toggle-view-only': [];
+  'open-window': [mode: 'mini' | 'window', displayId?: number];
+  'return-to-workspace': [];
+  'recover-windows': [];
+  'open-same-host': [kind: 'ssh' | 'add-ssh' | 'files' | 'monitoring'];
+}>();
+const { t, locale } = useLang();
 const canvas = useTemplateRef('canvas');
 const viewport = useTemplateRef('viewport');
 const width = ref(1);
@@ -54,12 +93,21 @@ const {
   choose,
   draw,
   toggleFull,
-  setDisplays,
+  setDisplays: rawSetDisplays,
 } = useDisplays(
   canvas,
   () => props.connected && props.active,
   () => props.resources.span,
 );
+
+const setDisplays = (layout: Display[]) => {
+  rawSetDisplays(layout);
+  if (props.initialDisplayId != null && layout.some(item => item.id === props.initialDisplayId)) {
+    choose(String(props.initialDisplayId));
+  }
+};
+
+const isViewOnly = computed(() => Boolean(props.viewOnly));
 const viewWidth = computed(() => crop.value?.width ?? width.value);
 const viewHeight = computed(() => crop.value?.height ?? height.value);
 const displaySize = computed(() => {
@@ -119,7 +167,7 @@ const release = () => {
   held.clear();
   if (buttons) events.push({ kind: 'pointer', mask: 0, ...last });
   buttons = 0;
-  if (events.length && props.connected) emit('input', events);
+  if (events.length && props.connected && !isViewOnly.value) emit('input', events);
 };
 const blur = () => {
   focused.value = false;
@@ -154,6 +202,7 @@ const key = (event: KeyboardEvent) => {
     viewport.value?.focus();
     return;
   }
+  if (isViewOnly.value) return;
   const down = event.type === 'keydown';
   const code = event.code || event.key;
   const symbol = held.get(code) ?? (down ? keysym(event) : undefined);
@@ -163,6 +212,7 @@ const key = (event: KeyboardEvent) => {
   emit('input', [{ kind: 'key', keysym: symbol, down, scan: scanCode(code) }]);
 };
 const secureAttention = () => {
+  if (isViewOnly.value) return;
   const keys = [
     { keysym: 0xffe3, scan: 29 },
     { keysym: 0xffe9, scan: 56 },
@@ -193,12 +243,21 @@ const pointer = (event: PointerEvent) => {
     if (!event.buttons) drag = undefined;
     return;
   }
+  if (isViewOnly.value) return;
   last = position(canvas.value, event);
   buttons = (event.buttons & 1) | ((event.buttons & 2) << 1) | ((event.buttons & 4) >> 1);
   emit('input', [{ kind: 'pointer', mask: buttons, ...last }]);
 };
 const wheel = (event: WheelEvent) => {
-  if (selecting.value || pan.value || !props.active || !props.connected || !canvas.value) return;
+  if (
+    isViewOnly.value ||
+    selecting.value ||
+    pan.value ||
+    !props.active ||
+    !props.connected ||
+    !canvas.value
+  )
+    return;
   event.preventDefault();
   const point = position(canvas.value, event);
   const bit =
@@ -237,7 +296,8 @@ const micLive = computed(
     props.active &&
     windowFocused.value &&
     props.resources.microphone &&
-    !muted.value,
+    !muted.value &&
+    !isViewOnly.value,
 );
 watch(
   micLive,
@@ -257,7 +317,8 @@ const sharing = ref(false);
 const clipboardAvailable = ref(false);
 const clipError = ref('');
 const canShare = computed(
-  () => props.connected && props.active && sharing.value && windowFocused.value,
+  () =>
+    props.connected && props.active && sharing.value && windowFocused.value && !isViewOnly.value,
 );
 let revision = 0;
 let previous: string | undefined;
@@ -303,7 +364,21 @@ watch(
   },
   { flush: 'sync' },
 );
+watch(
+  isViewOnly,
+  blocked => {
+    if (!blocked) return;
+    // Entering view-only releases all held input and turns off sharing immediately.
+    drag = undefined;
+    held.clear();
+    buttons = 0;
+    sharing.value = false;
+    muted.value = true;
+  },
+  { flush: 'sync' },
+);
 const toggleClipboard = () => {
+  if (isViewOnly.value) return;
   clipError.value = '';
   sharing.value = !sharing.value;
   if (sharing.value) void readClipboard(true);
@@ -320,6 +395,21 @@ const clipboard = async (text: string) => {
     if (current === revision) clipboardFailed();
   }
 };
+
+const latencyLabel = computed(() =>
+  props.diagnostics?.latencyMs != null
+    ? `${props.diagnostics.latencyMs} ms`
+    : t('desktop.unavailable'),
+);
+const transferRateLabel = computed(() =>
+  props.diagnostics?.bytesPerSec != null
+    ? `${formatBytes(props.diagnostics.bytesPerSec, locale.value)}/s`
+    : t('desktop.unavailable'),
+);
+const fpsLabel = computed(() =>
+  props.diagnostics?.fps != null ? `${props.diagnostics.fps}` : t('desktop.unavailable'),
+);
+
 const init = (w: number, h: number) => {
   setDisplays([]);
   transfer.value = emptyTransfer();
@@ -361,7 +451,7 @@ defineExpose({
 
 <template>
   <Teleport to="body" :disabled="!full"
-    ><section v-show="connected" class="desktop" :class="{ full }">
+    ><section v-show="connected" class="desktop" :class="{ full }" :data-view-only="isViewOnly">
       <Button
         v-if="full"
         variant="outline"
@@ -376,14 +466,80 @@ defineExpose({
       <div class="toolbar" :class="{ pinned: toolbarPinned }">
         <span class="font-medium">{{ rdp ? 'RDP' : 'VNC' }}</span>
         <strong class="min-w-0 max-w-48 truncate" :title="endpoint">{{ endpoint }}</strong>
+        <Badge v-if="environment" variant="outline" class="text-[11px]">{{ environment }}</Badge>
         <span
           :title="pin ? 'SHA-256 ' + pin : undefined"
           :class="security === 'plain' ? 'text-status-warning' : 'text-muted-foreground'"
           >{{ $t('desktop.' + security) }}</span
         >
-        <span class="mr-auto tabular-nums text-muted-foreground"
-          >{{ viewWidth }} × {{ viewHeight }}</span
+        <span class="tabular-nums text-muted-foreground">{{ viewWidth }} × {{ viewHeight }}</span>
+        <Badge
+          v-if="isViewOnly"
+          variant="warning"
+          class="view-only-badge"
+          role="status"
+          data-testid="desktop-view-only-badge"
         >
+          <Eye :size="12" aria-hidden="true" />
+          {{ $t('desktop.viewOnlyActive') }}
+        </Badge>
+        <Button
+          type="button"
+          size="sm"
+          :variant="isViewOnly ? 'default' : 'outline'"
+          :aria-pressed="isViewOnly"
+          @click="emit('toggle-view-only')"
+        >
+          <Eye :size="13" aria-hidden="true" />
+          {{ $t(isViewOnly ? 'desktop.takeControl' : 'desktop.switchToViewOnly') }}
+        </Button>
+        <span class="mr-auto" />
+        <template v-if="hostId && !isDetachedWindow">
+          <Button
+            v-if="hasSshOnHost"
+            type="button"
+            size="sm"
+            variant="ghost"
+            :title="$t('desktop.sameHostSsh')"
+            @click="emit('open-same-host', 'ssh')"
+          >
+            <Terminal :size="13" aria-hidden="true" />
+            {{ $t('desktop.sameHostSsh') }}
+          </Button>
+          <Button
+            v-else
+            type="button"
+            size="sm"
+            variant="ghost"
+            :title="$t('desktop.addHostSsh')"
+            @click="emit('open-same-host', 'add-ssh')"
+          >
+            <Plus :size="13" aria-hidden="true" />
+            {{ $t('desktop.addHostSsh') }}
+          </Button>
+          <Button
+            v-if="hasSshOnHost"
+            type="button"
+            size="sm"
+            variant="ghost"
+            :title="$t('desktop.sameHostFiles')"
+            @click="emit('open-same-host', 'files')"
+          >
+            <Folder :size="13" aria-hidden="true" />
+            {{ $t('desktop.sameHostFiles') }}
+          </Button>
+          <Button
+            v-if="hasSshOnHost"
+            type="button"
+            size="sm"
+            variant="ghost"
+            :title="$t('desktop.sameHostMonitoring')"
+            @click="emit('open-same-host', 'monitoring')"
+          >
+            <Activity :size="13" aria-hidden="true" />
+            {{ $t('desktop.sameHostMonitoring') }}
+          </Button>
+        </template>
         <Volume2 v-if="resources.sound" role="img" :aria-label="$t('desktop.sound')" :size="14" />
         <FolderOpen
           v-if="resources.folder"
@@ -395,6 +551,7 @@ defineExpose({
           v-if="resources.microphone"
           variant="outline"
           size="icon-sm"
+          :disabled="isViewOnly"
           :aria-label="$t(muted ? 'desktop.unmute' : 'desktop.mute')"
           :title="$t(muted ? 'desktop.unmute' : 'desktop.mute')"
           :aria-pressed="micLive"
@@ -415,6 +572,58 @@ defineExpose({
           <option v-if="area" value="custom">{{ $t('desktop.custom') }}</option>
           <option value="select">{{ $t('desktop.selectArea') }}</option>
         </select>
+        <DropdownMenu v-if="!isDetachedWindow">
+          <DropdownMenuTrigger as-child>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              :aria-label="$t('desktop.moveToWindow')"
+              :title="$t('desktop.moveToWindow')"
+            >
+              <AppWindow :size="15" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem @select="emit('open-window', 'mini')">
+              <PictureInPicture2 :size="14" aria-hidden="true" />
+              {{ $t('desktop.miniWindow') }}
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="emit('open-window', 'window')">
+              <ExternalLink :size="14" aria-hidden="true" />
+              {{ $t('desktop.moveToWindow') }}
+            </DropdownMenuItem>
+            <template v-if="displays.length > 1">
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                v-for="(item, index) in displays"
+                :key="item.id"
+                @select="emit('open-window', 'window', item.id)"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />
+                {{ $t('desktop.separateDisplayWindow', { index: index + 1 }) }}
+              </DropdownMenuItem>
+            </template>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem @select="emit('recover-windows')">
+              <RotateCcw :size="14" aria-hidden="true" />
+              {{ $t('desktop.recoverWindows') }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <template v-else>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            @click="emit('open-window', windowMode === 'mini' ? 'window' : 'mini')"
+          >
+            {{ $t(windowMode === 'mini' ? 'desktop.moveToWindow' : 'desktop.miniWindow') }}
+          </Button>
+          <Button type="button" size="sm" variant="outline" @click="emit('return-to-workspace')">
+            {{ $t('desktop.returnToWorkspace') }}
+          </Button>
+        </template>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -447,6 +656,7 @@ defineExpose({
         <Button
           variant="ghost"
           size="icon-sm"
+          :disabled="isViewOnly"
           :aria-label="$t('desktop.secureAttention')"
           :title="$t('desktop.secureAttention')"
           @click="secureAttention"
@@ -456,9 +666,17 @@ defineExpose({
         <Button
           variant="outline"
           size="sm"
-          :disabled="!clipboardAvailable || transferring"
+          :disabled="!clipboardAvailable || transferring || isViewOnly"
           :aria-pressed="sharing"
-          :title="$t(clipboardAvailable ? 'desktop.clipHint' : 'desktop.clipUnavailable')"
+          :title="
+            $t(
+              isViewOnly
+                ? 'desktop.errors.DESKTOP_VIEW_ONLY'
+                : clipboardAvailable
+                  ? 'desktop.clipHint'
+                  : 'desktop.clipUnavailable',
+            )
+          "
           @click="toggleClipboard"
         >
           <Clipboard :size="14" aria-hidden="true" /> {{ $t('desktop.clipboard') }}
@@ -468,7 +686,7 @@ defineExpose({
           :key="session"
           :session="session"
           :active="active"
-          :available="clipboardAvailable"
+          :available="clipboardAvailable && !isViewOnly"
           :transfer="transfer"
           @pause="
             sharing = false;
@@ -487,7 +705,7 @@ defineExpose({
           <Unplug :size="15" aria-hidden="true" />
         </Button>
       </div>
-      <div ref="viewport" class="viewport" tabindex="-1">
+      <div ref="viewport" class="viewport" tabindex="-1" @dragover.prevent @drop.prevent.stop>
         <div class="crop" :style="displaySize.box">
           <canvas
             ref="canvas"
@@ -495,10 +713,12 @@ defineExpose({
             data-desktop-input
             data-shortcut-input
             tabindex="0"
-            :class="{ pan, selecting }"
+            :class="{ pan, selecting, 'view-only': isViewOnly }"
             :style="displaySize.surface"
             @keydown.stop.prevent="key"
             @keyup.stop.prevent="key"
+            @paste.prevent.stop
+            @drop.prevent.stop
             @focus="focused = true"
             @blur="blur"
             @pointerdown.prevent="pointer"
@@ -514,12 +734,19 @@ defineExpose({
           <div v-if="selection" :style="displaySize.rectangle" class="selection" />
         </div>
       </div>
-      <footer class="flex flex-wrap justify-between gap-1 px-3 py-1 text-xs text-muted-foreground">
+      <footer
+        class="flex flex-wrap items-center justify-between gap-2 px-3 py-1 text-xs text-muted-foreground"
+      >
         <span v-if="selecting" role="status">{{ $t('desktop.selectHint') }}</span>
         <span v-else-if="screenError" role="alert" class="text-destructive-text">{{
           $t('desktop.screenError')
         }}</span>
+        <span v-else-if="isViewOnly">{{ $t('desktop.viewOnlyActive') }}</span>
         <span v-else>{{ $t(focused ? 'desktop.release' : 'desktop.capture') }}</span>
+        <span class="desktop-diagnostics tabular-nums" :aria-label="$t('desktop.diagnostics')">
+          {{ $t('desktop.latency') }}: {{ latencyLabel }} · {{ $t('desktop.transferRate') }}:
+          {{ transferRateLabel }} · {{ $t('desktop.frameRate') }}: {{ fpsLabel }}
+        </span>
         <span
           v-if="resources.microphone"
           :class="{ 'text-destructive-text': micLive && micStatus === 2 }"
@@ -560,17 +787,30 @@ defineExpose({
   min-height: 0;
   min-width: 0;
 }
+.desktop[data-view-only='true'] {
+  box-shadow: inset 0 0 0 1px hsl(var(--status-warning) / 0.45);
+}
 .toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 5px 10px;
   font-size: 12px;
+  border-bottom: 1px solid hsl(var(--border));
 }
 .toolbar button[aria-pressed='true'] {
   background: var(--list-active-bg);
   color: hsl(var(--foreground));
+}
+.view-only-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.desktop-diagnostics {
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
 }
 .viewport {
   display: flex;
@@ -638,6 +878,9 @@ canvas {
   max-width: none;
   touch-action: none;
   outline: none;
+}
+canvas.view-only:not(.pan):not(.selecting) {
+  cursor: default;
 }
 canvas:focus-visible {
   outline: 2px solid hsl(var(--ring));

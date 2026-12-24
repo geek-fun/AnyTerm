@@ -1,0 +1,276 @@
+//! Native multi-window controls (Mini window, independent window, separate display windows)
+//! and offscreen monitor recovery for live desktop sessions.
+
+use super::{Sessions, CLOSED};
+use serde::{Deserialize, Serialize};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum WindowMode {
+    Window,
+    Mini,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopWindowEventPayload {
+    pub window_label: String,
+    pub session_id: String,
+    pub display_id: Option<u32>,
+}
+
+pub(crate) fn sanitize_label_part(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .take(40)
+        .collect()
+}
+
+pub(crate) fn window_label_for(session_id: &str, display_id: Option<u32>) -> String {
+    let base = sanitize_label_part(session_id);
+    match display_id {
+        Some(display) => format!("desktop-{base}-d{display}"),
+        None => format!("desktop-{base}"),
+    }
+}
+
+fn monitor_contains_rect(
+    mx: i32,
+    my: i32,
+    mw: u32,
+    mh: u32,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) -> bool {
+    let right = x.saturating_add(w as i32);
+    let bottom = y.saturating_add(h as i32);
+    let mright = mx.saturating_add(mw as i32);
+    let mbottom = my.saturating_add(mh as i32);
+    // Require at least a 64x48 visible overlap so a barely-touching edge still recovers.
+    let overlap_w = right.min(mright).saturating_sub(x.max(mx));
+    let overlap_h = bottom.min(mbottom).saturating_sub(y.max(my));
+    overlap_w >= 64 && overlap_h >= 48
+}
+
+pub(crate) fn clamp_bounds_to_monitors(
+    bounds: WindowBounds,
+    monitors: &[(i32, i32, u32, u32)],
+    min_w: u32,
+    min_h: u32,
+) -> (WindowBounds, bool) {
+    if monitors.is_empty() {
+        return (bounds, false);
+    }
+    let visible = monitors.iter().any(|&(mx, my, mw, mh)| {
+        monitor_contains_rect(
+            mx,
+            my,
+            mw,
+            mh,
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+        )
+    });
+    if visible {
+        return (bounds, false);
+    }
+    let (mx, my, mw, mh) = monitors[0];
+    let width = bounds.width.max(min_w).min(mw);
+    let height = bounds.height.max(min_h).min(mh);
+    let x = mx + ((mw.saturating_sub(width)) / 2) as i32;
+    let y = my + ((mh.saturating_sub(height)) / 2) as i32;
+    (
+        WindowBounds {
+            x,
+            y,
+            width,
+            height,
+        },
+        true,
+    )
+}
+
+fn recover_window_if_offscreen(window: &WebviewWindow) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return false;
+    };
+    let rects: Vec<(i32, i32, u32, u32)> = monitors
+        .into_iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect();
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return false;
+    };
+    let (next, moved) = clamp_bounds_to_monitors(
+        WindowBounds {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        },
+        &rects,
+        320,
+        220,
+    );
+    if moved {
+        let _ = window.set_size(PhysicalSize::new(next.width, next.height));
+        let _ = window.set_position(PhysicalPosition::new(next.x, next.y));
+    }
+    moved
+}
+
+#[tauri::command]
+pub(crate) fn desktop_open_window(
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+    session_id: String,
+    mode: WindowMode,
+    title: String,
+    display_id: Option<u32>,
+    bounds: Option<WindowBounds>,
+) -> Result<String, String> {
+    {
+        let map = sessions.0.lock().map_err(|_| CLOSED)?;
+        if !map.contains_key(&session_id) {
+            return Err(CLOSED.into());
+        }
+    }
+    let label = window_label_for(&session_id, display_id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.set_always_on_top(mode == WindowMode::Mini);
+        let _ = existing.set_title(&title);
+        recover_window_if_offscreen(&existing);
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(label);
+    }
+
+    let mode_str = match mode {
+        WindowMode::Mini => "mini",
+        WindowMode::Window => "window",
+    };
+    let mut query = format!("session={session_id}&mode={mode_str}");
+    if let Some(display) = display_id {
+        query.push_str(&format!("&display={display}"));
+    }
+    let url = WebviewUrl::App(format!("index.html?{query}#/desktop-window").into());
+    let (default_w, default_h, min_w, min_h) = match mode {
+        WindowMode::Mini => (440.0, 290.0, 320.0, 220.0),
+        WindowMode::Window => (1120.0, 720.0, 640.0, 420.0),
+    };
+    let mut builder = WebviewWindowBuilder::new(&app, &label, url)
+        .title(&title)
+        .inner_size(default_w, default_h)
+        .min_inner_size(min_w, min_h)
+        .always_on_top(mode == WindowMode::Mini)
+        .resizable(true)
+        .visible(true);
+    if let Some(b) = bounds {
+        builder = builder.position(f64::from(b.x), f64::from(b.y));
+    } else {
+        builder = builder.center();
+    }
+    let window = builder.build().map_err(|_| "DESKTOP_WINDOW_FAILED")?;
+    recover_window_if_offscreen(&window);
+
+    let emit_app = app.clone();
+    let emit_label = label.clone();
+    let emit_session = session_id;
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            let _ = emit_app.emit(
+                "desktop-window-closed",
+                DesktopWindowEventPayload {
+                    window_label: emit_label.clone(),
+                    session_id: emit_session.clone(),
+                    display_id,
+                },
+            );
+        }
+    });
+    Ok(label)
+}
+
+#[tauri::command]
+pub(crate) fn desktop_update_window_mode(
+    app: AppHandle,
+    window_label: String,
+    mode: WindowMode,
+) -> Result<(), String> {
+    if !window_label.starts_with("desktop-") {
+        return Err("DESKTOP_WINDOW_INVALID".into());
+    }
+    let window = app
+        .get_webview_window(&window_label)
+        .ok_or("DESKTOP_WINDOW_NOT_FOUND")?;
+    window
+        .set_always_on_top(mode == WindowMode::Mini)
+        .map_err(|_| "DESKTOP_WINDOW_FAILED")?;
+    let (w, h) = match mode {
+        WindowMode::Mini => (440.0, 290.0),
+        WindowMode::Window => (1120.0, 720.0),
+    };
+    let _ = window.set_size(tauri::LogicalSize::new(w, h));
+    recover_window_if_offscreen(&window);
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn desktop_return_to_workspace(
+    app: AppHandle,
+    window_label: String,
+    session_id: String,
+) -> Result<(), String> {
+    if !window_label.starts_with("desktop-") {
+        return Err("DESKTOP_WINDOW_INVALID".into());
+    }
+    if let Some(window) = app.get_webview_window(&window_label) {
+        let _ = window.close();
+    }
+    let _ = app.emit(
+        "desktop-window-returned",
+        DesktopWindowEventPayload {
+            window_label,
+            session_id,
+            display_id: None,
+        },
+    );
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn desktop_recover_windows(app: AppHandle) -> Result<usize, String> {
+    let mut recovered = 0usize;
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("desktop-") && recover_window_if_offscreen(&window) {
+            recovered += 1;
+        }
+    }
+    Ok(recovered)
+}

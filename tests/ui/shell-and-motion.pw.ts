@@ -98,8 +98,8 @@ test('macOS keeps the sidebar control beside the traffic lights as the rail shri
   await page.addInitScript(installDesktopFixture, { platform: 'macos' });
   await page.goto('/');
   const toggle = page.getByRole('button', { name: /sidebar/ });
-  const home = page.getByRole('link', { name: 'Home', exact: true });
-  const title = page.getByRole('heading', { name: 'Home', exact: true });
+  const home = page.getByRole('link', { name: 'Hosts', exact: true });
+  const title = page.getByRole('heading', { name: 'Hosts', exact: true });
   await expect(toggle).toHaveAccessibleName('Collapse sidebar');
   await expect(toggle).toHaveAttribute('aria-controls', 'app-navigation');
   await expect(page.locator('.window-controls')).toHaveCount(0);
@@ -161,12 +161,12 @@ test('empty Home renders minimal landing state without redundant table headers o
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'No SSH hosts yet', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No hosts yet', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add host', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import hosts', exact: true })).toBeVisible();
   await expect(page.locator('#home-hosts table')).toHaveCount(0);
   await expect(page.locator('#home-keychains ul.keychain-list')).toHaveCount(0);
-  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Open SFTP', exact: true })).toHaveCount(0);
 });
 
@@ -251,14 +251,15 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
 
   // Dialog TabsList liquid pill glides and elevates properly in dark mode
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Add or transfer hosts' }).click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
+  await dialog.getByRole('button', { name: 'Add SSH' }).click();
   const tabsPill = dialog.locator('.tabs-liquid-pill');
   await expect(tabsPill).toBeVisible();
   const tabLeft = await tabsPill.evaluate(el => el.getBoundingClientRect().left);
-  await dialog.getByRole('tab', { name: 'Route', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'AI', exact: true }).click();
   await expect
     .poll(() => tabsPill.evaluate(el => el.getBoundingClientRect().left))
     .toBeGreaterThan(tabLeft + 20);

@@ -724,8 +724,28 @@ async fn dispatch(
 
     let command = input.args.get("command").and_then(Value::as_str);
     let command_policy = app.state::<terminal_context::CommandPolicy>();
-    if name == RUN && command.is_none_or(|command| command_policy.validate(command).is_err()) {
-        return Response::error(400, "The command is invalid or blocked by AnyTerm.");
+    if name == RUN {
+        let Some(cmd) = command else {
+            return Response::error(400, "The command is invalid or blocked by AnyTerm.");
+        };
+        if command_policy.validate(cmd).is_err() {
+            return Response::error(400, "The command is invalid or blocked by AnyTerm.");
+        }
+        // Enforce the host's AI permission risk tiers and capability overrides even if UI is bypassed.
+        let risk = terminal_context::classify_command_risk(cmd);
+        let permitted = ai_permissions::effective_policy_for_target(app, connection_id).is_ok_and(
+            |(_, _, policy)| {
+                policy.access_level != terminal_context::AiAccessLevel::NoAccess
+                    && policy.capability_override(RUN) != Some("deny")
+                    && policy.allows_risk(risk)
+            },
+        );
+        if !permitted {
+            return Response::error(
+                403,
+                "This host's permission policy denies commands at this risk level.",
+            );
+        }
     }
     let file_write = if name == SFTP_WRITE {
         match sftp::FileWrite::parse(&input.args) {
@@ -793,6 +813,19 @@ async fn dispatch(
     }
     if let Some(write) = file_write {
         let path = write.path.clone();
+        let sftp_runtime = app.state::<sftp::Runtime>();
+        if let Err(error) = sftp::check_session_remote_conflict(
+            &sftp_runtime,
+            &sessions,
+            connection_id,
+            &target,
+            &approved_id,
+            &path,
+        )
+        .await
+        {
+            return Response::error(409, error);
+        }
         return match sftp::write_text_for_session(
             &sessions,
             connection_id,
@@ -1175,6 +1208,15 @@ pub(crate) async fn share_mcp_terminal(
     }
     changed(&app);
     Ok(status(&runtime))
+}
+
+pub(crate) fn is_session_shared(app: &AppHandle, session_id: &str) -> bool {
+    app.state::<Runtime>()
+        .inner
+        .lock()
+        .unwrap()
+        .shared
+        .contains_key(session_id)
 }
 
 pub(crate) fn remove_session(app: &AppHandle, session_id: &str) {

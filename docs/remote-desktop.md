@@ -4,9 +4,9 @@ Both VNC and RDP require **Ultimate**. Check **Settings → Account** before con
 
 ## Connect
 
-1. Choose **Remote desktop** in Terminal or in the **+** menu. Each desktop gets its own tab.
-2. Choose a saved profile or select VNC or RDP. Direct connections use the entered address. To reach a loopback service, first open an SSH terminal to that machine and select its session under **Connection**. Enter the port on the remote machine. SSH forwarding must be allowed.
-3. Enter a password for this connection or select a password keychain. **Save profile** stores connection details and the optional keychain reference in local SQLite. Passwords entered here are excluded. A saved SSH route needs a connected terminal for that host. An unavailable route never falls back to a direct connection.
+1. Add **RDP · Remote desktop** or **VNC · Screen sharing** directly on a machine in **Hosts** (alongside any SSH connections on the same host), or open a one-off quick connection from **Sessions → + → Remote desktop**.
+2. Direct connections use the host or overridden address. To reach a loopback service, bind the desktop connection's **Route** to a specific SSH connection ID. If that SSH account is not connected yet, AnyTerm offers to connect it first or cancel — an unavailable SSH route never falls back to a direct connection.
+3. Enter a password at connection time or select a password keychain. On a quick connection, choose **Save to Hosts** to store the connection in local SQLite (passwords entered manually are never saved).
 4. Select **Connect**. For TLS, compare the complete SHA-256 fingerprint with one obtained from the administrator through a trusted channel. Only choose **Trust and connect** if they match.
 
 | Protocol | Default port | Server requirements |
@@ -29,7 +29,11 @@ Classic VNC provides no verifiable server certificate and no transport encryptio
 - Choose a display from **All displays** to work on one monitor. If a server supplies no layout, choose **Select area…** and drag across the desktop. Press Escape to cancel. Select **All displays** to return. The selection resets if the server changes the layout or size.
 - Press **Ctrl + Alt + Enter** to enter or exit full screen. The arrow at the top right pins the controls. Leaving the tab or disconnecting restores the app window.
 - **Share text** sends the current clipboard to the remote desktop and enables two-way text sync. Check the clipboard first. Sharing pauses when the tab or app becomes inactive and resets on disconnect. Text is limited to 1 MiB, with Latin-1 for classic VNC and Unicode for RDP. Server clipboard policy still applies.
-- Disconnect to return to the same form. A manual password must be reentered. Closing the desktop leaves the SSH terminal running. Ending the SSH connection interrupts its tunneled desktops.
+- **View only** can be enabled before connecting or toggled live from the desktop toolbar. View-only is enforced natively at the Rust session boundary across all attached windows: remote keys, pointer events, wheel, Ctrl+Alt+Delete, clipboard sharing, microphone capture, and file transfers are blocked, and active sharing stops immediately when switching to view-only. The restriction persists across window moves and reconnects.
+- **Window modes & multi-display**: Use the window menu to open a compact always-on-top **Mini window**, **Move to window** (independent native window), open a **Separate display window** per monitor when layout data is available, **Return to workspace**, or **Recover off-screen windows** if an external display disconnects — all without dropping the desktop session.
+- **Diagnostics & same-host shortcuts**: The footer displays measured latency, transfer rate, and frame rate (or explicitly marks them **Unavailable**). Saved hosts expose **SSH** (or **Add SSH** in place), **Files**, and **Monitoring** shortcuts directly on the toolbar without interrupting the running desktop.
+- **Safe termination & takeover**: AnyTerm distinguishes transient network loss from `localTakeover` (another person signed in locally), `serverEnded`, `tunnelLost`, `permissionRevoked`, and `entitlementExpired`. On local takeover, the local user keeps control and AnyTerm requires a deliberate reconnect action.
+- Disconnect to return to the same form. A manual password must be reentered. Closing the desktop leaves the SSH terminal running. Before closing a shared SSH session, AnyTerm lists affected tunneled desktops, port forwards, Files panes, and MCP shares. Ending the SSH connection interrupts only its dependent tunneled desktops.
 
 ## RDP devices and displays
 

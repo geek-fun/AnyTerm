@@ -309,6 +309,9 @@ pub(crate) fn resolve_mcp_grants(
     let defaults = store.get_assistant_config()?.permission_defaults;
     let mut resolved = BTreeMap::new();
     for host in store.hosts()? {
+        if host.details.repair_issue.is_some() {
+            continue;
+        }
         let policy = parse_policy(host.details.ai_permissions.as_deref())?;
         let grant = if let Some(policy) = policy {
             mcp_bridge::Grant::from_policy(&policy)
@@ -356,7 +359,7 @@ pub(crate) fn sync_mcp_grants_to_hosts(
         let tx = store.db.transaction().map_err(|_| "MCP_SAVE_FAILED")?;
         for (id, raw) in updates {
             tx.execute(
-                "UPDATE hosts SET ai_permissions=?1 WHERE id=?2",
+                "UPDATE connections SET ai_permissions=?1, revision=revision+1, updated_at=unixepoch() WHERE id=?2 AND protocol='ssh'",
                 [&raw, &id],
             )
             .map_err(|_| "MCP_SAVE_FAILED")?;

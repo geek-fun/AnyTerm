@@ -2,7 +2,7 @@
   <section class="terminal-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="terminal-bar-actions flex items-center justify-end gap-1">
-        <DropdownMenu v-if="compactTools && activeSshSession && !activeWorkspaceId">
+        <DropdownMenu v-if="compactTools && activeSshSession">
           <DropdownMenuTrigger as-child>
             <Button
               id="terminal-forwarding"
@@ -47,7 +47,7 @@
           </DropdownMenuContent>
         </DropdownMenu>
         <template v-if="!compactTools">
-          <Tooltip v-if="activeSshSession && !activeWorkspaceId">
+          <Tooltip v-if="activeSshSession">
             <TooltipTrigger as-child>
               <Button
                 id="terminal-forwarding"
@@ -69,7 +69,7 @@
             </TooltipTrigger>
             <TooltipContent side="bottom">{{ $t('forwarding.title') }}</TooltipContent>
           </Tooltip>
-          <Tooltip v-if="activeSshSession && !activeWorkspaceId">
+          <Tooltip v-if="activeSshSession">
             <TooltipTrigger as-child>
               <Button
                 id="terminal-monitor-toggle"
@@ -88,7 +88,7 @@
             </TooltipTrigger>
             <TooltipContent side="bottom">{{ $t('monitoring.monitorHost') }}</TooltipContent>
           </Tooltip>
-          <Tooltip v-if="activeSshSession && !activeWorkspaceId">
+          <Tooltip v-if="activeSshSession">
             <TooltipTrigger as-child>
               <Button
                 type="button"
@@ -96,7 +96,7 @@
                 variant="ghost"
                 class="h-7 w-7 text-muted-foreground hover:text-foreground"
                 :aria-label="$t('files.open')"
-                :disabled="activeSession?.status !== 'connected' || openingFiles"
+                :disabled="activeSshSession.status !== 'connected' || openingFiles"
                 :pending="openingFiles"
                 @click="openFiles()"
               >
@@ -108,7 +108,7 @@
           </Tooltip>
         </template>
         <TransferPopover />
-        <Tooltip v-if="activeSession && !activeWorkspaceId">
+        <Tooltip v-if="activeSession">
           <TooltipTrigger as-child>
             <Button
               id="terminal-assistant-toggle"
@@ -144,11 +144,7 @@
       </div>
     </Teleport>
 
-    <Teleport
-      v-if="isPageActive && (sessions.length || workspaceTabs.length)"
-      to="#app-main-bar-leading"
-      defer
-    >
+    <Teleport v-if="isPageActive && sessions.length" to="#app-main-bar-leading" defer>
       <div class="session-bar">
         <div
           ref="sessionTabsRef"
@@ -168,65 +164,44 @@
             v-for="tab in tabViews"
             :key="tab.id"
             class="session-tab"
-            :data-active="!activeWorkspaceId && activeTab?.id === tab.id"
+            :data-active="activeTab?.id === tab.id"
           >
             <button
-              :id="`session-tab-${tab.id}`"
+              :id="tab.buttonId"
               type="button"
-              :aria-pressed="!activeWorkspaceId && activeTab?.id === tab.id"
+              :aria-pressed="activeTab?.id === tab.id"
+              :aria-label="tab.ariaLabel"
+              :title="tab.ariaLabel ?? tab.name"
               class="session-tab-select ui-pressable"
+              :class="{ 'files-tab-select': tab.icon !== 'none' }"
               @click="selectPane(tab.focusedId)"
             >
-              {{ tab.name }}
-            </button>
-            <button
-              type="button"
-              class="session-tab-close ui-pressable"
-              :aria-label="$t('sessions.closeTab', { name: tab.name })"
-              :title="
-                activeTab?.id === tab.id && !activeWorkspaceId
-                  ? shortcutHint('close-tab')
-                  : undefined
-              "
-              @click="closeTab(tab.id)"
-            >
-              <X :size="13" aria-hidden="true" />
-            </button>
-          </div>
-          <div
-            v-for="tab in workspaceTabs"
-            :key="tab.id"
-            class="session-tab"
-            :data-active="activeWorkspaceId === tab.id"
-          >
-            <button
-              :id="`${tab.kind}-tab-${tab.id}`"
-              type="button"
-              class="session-tab-select files-tab-select ui-pressable"
-              :aria-pressed="activeWorkspaceId === tab.id"
-              :title="$t(`${tab.kind}.forHost`, { name: tab.name })"
-              :aria-label="$t(`${tab.kind}.forHost`, { name: tab.name })"
-              @click="selectWorkspace(tab.id)"
-            >
-              <component
-                :is="tab.kind === 'files' ? Folder : Monitor"
-                :size="13"
-                aria-hidden="true"
-              />
+              <Folder v-if="tab.icon === 'files'" :size="13" aria-hidden="true" />
+              <Monitor v-else-if="tab.icon === 'desktop'" :size="13" aria-hidden="true" />
               <span>{{ tab.name }}</span>
             </button>
             <button
               type="button"
               class="session-tab-close ui-pressable"
-              :aria-label="$t(`${tab.kind}.closeTab`, { name: tab.name })"
-              :title="activeWorkspaceId === tab.id ? shortcutHint('close-tab') : undefined"
-              @click="closeWorkspace(tab.id)"
+              :aria-label="tab.closeLabel"
+              :title="activeTab?.id === tab.id ? shortcutHint('close-tab') : undefined"
+              @click="requestCloseTab(tab.id)"
             >
               <X :size="13" aria-hidden="true" />
             </button>
           </div>
         </div>
-        <DropdownMenu @update:open="open => open && refreshLocalShells()">
+        <DropdownMenu
+          @update:open="
+            open => {
+              if (open) {
+                newMenuQuery = '';
+                void refreshLocalShells();
+                void hostStore.fetchConnections();
+              }
+            }
+          "
+        >
           <DropdownMenuTrigger as-child>
             <Button
               type="button"
@@ -240,31 +215,53 @@
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            class="max-h-72 w-56 overflow-auto"
+            class="max-h-88 w-72 overflow-auto"
             @close-auto-focus="focusAfterMenu"
           >
-            <template v-if="!touchTerminal"
-              ><DropdownMenuItem @select="openDesktop">
+            <div class="p-1.5" @keydown.stop>
+              <Input
+                v-model="newMenuQuery"
+                class="h-7 text-xs"
+                :aria-label="$t('sessions.searchConnections')"
+                :placeholder="$t('sessions.searchConnections')"
+              />
+            </div>
+            <DropdownMenuSeparator />
+            <template v-if="!touchTerminal">
+              <DropdownMenuItem @select="openQuickDesktop()">
                 <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
+              </DropdownMenuItem>
+              <DropdownMenuItem @select="openQuickSshDialog()">
+                <Terminal :size="14" aria-hidden="true" />
+                {{ $t('sessions.quickConnect') }} · SSH
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <LocalShellItems
-                v-if="sessions.length < MAX_TERMINAL_SESSIONS"
-                @launch="openLocalFromMenu" />
-              <DropdownMenuSeparator
-            /></template>
-            <DropdownMenuItem
-              v-for="host in hostStore.connections"
-              :key="host.id"
-              :disabled="sessions.length >= MAX_TERMINAL_SESSIONS"
-              @select="openTabFromMenu(host)"
-            >
-              {{ host.name }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              v-if="!hostStore.connections.length"
-              @select="router.push({ name: 'Home' })"
-            >
+                v-if="sessionStore.terminalSessions.length < MAX_TERMINAL_SESSIONS"
+                @launch="openLocalFromMenu"
+              />
+              <DropdownMenuSeparator />
+            </template>
+            <template v-if="filteredSavedEntries.length">
+              <DropdownMenuItem
+                v-for="item in filteredSavedEntries"
+                :key="item.conn.id"
+                :disabled="
+                  (item.conn.protocol === 'ssh' &&
+                    sessionStore.terminalSessions.length >= MAX_TERMINAL_SESSIONS) ||
+                  sessions.length >= MAX_WORKSPACE_SESSIONS
+                "
+                @select="openSavedFromMenu(item.host, item.conn)"
+              >
+                <div class="flex min-w-0 flex-1 items-center justify-between gap-2">
+                  <span class="truncate">{{ item.title }}</span>
+                  <Badge variant="outline" class="text-[10px] uppercase shrink-0">
+                    {{ item.conn.protocol }}
+                  </Badge>
+                </div>
+              </DropdownMenuItem>
+            </template>
+            <DropdownMenuItem v-else @select="router.push({ name: 'Home' })">
               {{ $t('sessions.browseHosts') }}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -273,8 +270,32 @@
     </Teleport>
 
     <p v-if="filesError" class="page-notice" role="alert">{{ filesError }}</p>
+    <div v-if="restoreSkippedNotice" class="page-notice restore-notice" role="status">
+      <span>{{ restoreSkippedNotice }}</span>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        @click="sessionStore.lastRestoreReport = null"
+      >
+        {{ $t('common.close') }}
+      </Button>
+    </div>
 
-    <div v-if="!sessions.length && !workspaceTabs.length" class="empty-page">
+    <div v-if="!sessions.length" class="empty-page">
+      <div v-if="sessionStore.previousLayout" class="restore-card" role="region">
+        <p class="font-medium">
+          {{ $t('continuity.previous', { count: sessionStore.previousLayout.panes.length }) }}
+        </p>
+        <div class="flex flex-wrap justify-center gap-2">
+          <Button type="button" size="sm" @click="restorePreviousLayout">
+            {{ $t('continuity.restore') }}
+          </Button>
+          <Button type="button" size="sm" variant="outline" @click="sessionStore.discardLayout()">
+            {{ $t('continuity.discard') }}
+          </Button>
+        </div>
+      </div>
       <Terminal :size="22" aria-hidden="true" />
       <h2>{{ $t('sessions.empty') }}</h2>
       <p>{{ $t(touchTerminal ? 'sessions.mobileEmpty' : 'sessions.emptyDescription') }}</p>
@@ -292,8 +313,11 @@
         >
           {{ $t('localTerminal.title') }}
         </Button>
-        <Button v-if="!touchTerminal" variant="outline" @click="openDesktop">
+        <Button v-if="!touchTerminal" variant="outline" @click="openQuickDesktop()">
           <Monitor :size="15" aria-hidden="true" /> {{ $t('desktop.open') }}
+        </Button>
+        <Button v-if="!touchTerminal" variant="outline" @click="openQuickSshDialog()">
+          <Terminal :size="15" aria-hidden="true" /> {{ $t('sessions.quickConnect') }} · SSH
         </Button>
       </div>
     </div>
@@ -301,20 +325,42 @@
     <div
       v-else
       class="terminal-columns"
-      :data-single-column="!!activeWorkspaceId || !activeSession || !compactDock || !dockOpen"
+      :data-single-column="!activeSession || !compactDock || !dockOpen"
     >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
-        <template v-if="activeSession && !activeWorkspaceId">
+        <template
+          v-if="
+            activeSession &&
+            (isTerminalSession(activeSession) || (hasSplits && activeTabHasTerminal))
+          "
+        >
           <div class="session-header">
-            <strong>
-              {{
-                activeSession.kind === 'local'
-                  ? sessionName(activeSession)
-                  : activeSession.username
-                    ? `${activeSession.username}@${activeSession.connection.host}`
-                    : activeSession.connection.host
-              }}
-            </strong>
+            <div class="session-target-summary">
+              <Badge v-if="activeSession.kind === 'local'" variant="secondary" class="text-[11px]">
+                {{ $t('sessions.localShellBadge') }}
+              </Badge>
+              <Badge v-else-if="activeSession.environment" variant="outline" class="text-[11px]">
+                {{ activeSession.environment }}
+              </Badge>
+              <strong>{{ activeTargetEndpoint }}</strong>
+              <span v-if="activeTargetRoute" class="text-xs text-muted-foreground">
+                · {{ activeTargetRoute }}
+              </span>
+              <Badge
+                v-if="activeSession.kind === 'ssh' && activeSession.restoreKind === 'tmux'"
+                variant="outline"
+                class="text-[11px]"
+              >
+                {{ $t('sessions.tmuxReattachBadge') }}
+              </Badge>
+              <Badge
+                v-else-if="activeSession.kind === 'ssh' && activeSession.restoreKind === 'fresh'"
+                variant="outline"
+                class="text-[11px]"
+              >
+                {{ $t('sessions.freshShellBadge') }}
+              </Badge>
+            </div>
             <div class="session-actions">
               <span
                 class="status"
@@ -347,6 +393,7 @@
               >
             </div>
             <div
+              v-if="isTerminalSession(activeSession)"
               class="terminal-actions"
               role="group"
               :aria-label="$t('terminalExperience.toolbar')"
@@ -479,10 +526,41 @@
                     <PanelsTopBottom :size="16" aria-hidden="true" />
                     {{ $t('terminalExperience.splitBelow') }}
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator v-if="activeSshSession" />
+                  <DropdownMenuItem
+                    v-if="activeSshSession"
+                    :disabled="activeSshSession.status !== 'connected' || !canSplit('side')"
+                    @select="openFiles(undefined, activeSshSession.id)"
+                  >
+                    <Folder :size="15" aria-hidden="true" />
+                    {{ $t('sessions.openFilesAlongside') }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    v-if="!touchTerminal"
+                    :disabled="!canSplit('side')"
+                    @select="openDesktopAlongside(activeSession.id)"
+                  >
+                    <Monitor :size="15" aria-hidden="true" />
+                    {{ $t('sessions.openDesktopAlongside') }}
+                  </DropdownMenuItem>
+                  <template v-if="otherSavedForSplit.length">
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      v-for="item in otherSavedForSplit.slice(0, 6)"
+                      :key="item.conn.id"
+                      :disabled="!canSplit('side')"
+                      @select="splitWithSaved(activeSession.id, 'side', item.host, item.conn)"
+                    >
+                      <span class="truncate">{{ item.title }}</span>
+                      <Badge variant="outline" class="ms-auto text-[10px] uppercase">
+                        {{ item.conn.protocol }}
+                      </Badge>
+                    </DropdownMenuItem>
+                  </template>
                 </DropdownMenuContent>
               </DropdownMenu>
               <Button
-                v-if="hasSplits"
+                v-if="hasEligibleBroadcast"
                 type="button"
                 size="sm"
                 :variant="activeTab?.broadcast ? 'outline' : 'ghost'"
@@ -504,10 +582,7 @@
           </div>
         </template>
 
-        <div
-          v-if="!activeWorkspaceId && activeTerminal?.transferProtocol"
-          class="page-notice terminal-transfer-notice"
-        >
+        <div v-if="activeTerminal?.transferProtocol" class="page-notice terminal-transfer-notice">
           <span role="status">{{
             $t('files.terminalBusy', { protocol: activeTerminal.transferProtocol })
           }}</span>
@@ -515,203 +590,293 @@
             $t('files.terminalCancel')
           }}</Button>
         </div>
-        <p
-          v-else-if="!activeWorkspaceId && activeTerminal?.transferNotice"
-          class="page-notice"
-          role="status"
-        >
+        <p v-else-if="activeTerminal?.transferNotice" class="page-notice" role="status">
           {{ activeTerminal.transferNotice }}
         </p>
-        <p
-          v-if="!activeWorkspaceId && activeTerminal?.recordingPath"
-          class="page-notice recording-notice"
-          role="status"
-        >
+        <p v-if="activeTerminal?.recordingPath" class="page-notice recording-notice" role="status">
           <span class="recording-dot" aria-hidden="true"></span>
           {{ $t('terminalExperience.recordingTo', { path: activeTerminal.recordingPath }) }}
         </p>
+        <p v-if="activeTerminal?.recordingError" class="page-notice" role="alert">
+          {{ $t(activeTerminal.recordingError) }}
+        </p>
+        <p v-if="activeSession?.routeSkipped" class="page-notice" role="status">
+          {{ $t('sshRoute.skipped') }}
+        </p>
         <p
-          v-if="!activeWorkspaceId && activeTerminal?.recordingError"
+          v-if="activeSession && isTerminalSession(activeSession) && activeSession.error"
           class="page-notice"
           role="alert"
         >
-          {{ $t(activeTerminal.recordingError) }}
-        </p>
-        <p
-          v-if="!activeWorkspaceId && activeSession?.routeSkipped"
-          class="page-notice"
-          role="status"
-        >
-          {{ $t('sshRoute.skipped') }}
-        </p>
-        <p v-if="!activeWorkspaceId && activeSession?.error" class="page-notice" role="alert">
           {{ activeSession.error }}
         </p>
 
-        <div v-show="!activeWorkspaceId" class="terminal-workspace" :data-monitor="monitorVisible">
+        <div class="terminal-workspace" :data-monitor="monitorVisible">
           <div ref="terminalBody" class="terminal-body">
             <div class="terminal-grid" :style="gridMinimum">
               <section
                 v-for="pane in panes"
-                v-show="pane.session.tabId === activeTab?.id"
+                v-show="pane.visible"
                 :key="pane.session.id"
                 class="terminal-pane"
                 :data-focused="pane.session.id === activeId"
                 :data-split="pane.split"
+                :data-kind="pane.session.kind"
                 :aria-label="
                   pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
                 "
                 :style="pane.style"
+                @click.capture="
+                  !isTerminalSession(pane.session) && sessionStore.activate(pane.session.id)
+                "
               >
                 <div v-if="pane.split" class="pane-header">
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
+                    class="pane-title-btn"
                     :aria-pressed="pane.session.id === activeId"
                     @click="selectPane(pane.session.id)"
                   >
-                    {{ $t('terminalExperience.pane', { number: pane.number }) }}
+                    <span class="truncate">{{ panePrimaryLabel(pane.session, pane.number) }}</span>
                   </Button>
                   <span
-                    v-if="terminalFor(pane.session.id)?.recordingPath"
+                    v-if="paneSecondaryLabel(pane.session)"
+                    class="pane-endpoint truncate"
+                    :title="paneSecondaryLabel(pane.session)"
+                  >
+                    {{ paneSecondaryLabel(pane.session) }}
+                  </span>
+                  <Badge
+                    v-if="paneEnvironment(pane.session)"
+                    variant="outline"
+                    class="text-[10px] shrink-0"
+                  >
+                    {{ paneEnvironment(pane.session) }}
+                  </Badge>
+                  <span
+                    v-if="
+                      isTerminalSession(pane.session) && terminalFor(pane.session.id)?.recordingPath
+                    "
                     class="recording-dot"
                     role="img"
                     :title="$t('terminalExperience.recording')"
                     :aria-label="$t('terminalExperience.recording')"
                   ></span>
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
-                    @click="closePane(pane.session.id)"
-                  >
-                    <X :size="14" aria-hidden="true" />
-                  </Button>
+                  <div class="pane-header-actions">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger as-child>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          :aria-label="$t('common.actions')"
+                          :title="$t('common.actions')"
+                        >
+                          <Ellipsis :size="14" aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          v-if="paneSiblingId(pane.session.tabId, pane.session.id)"
+                          @select="
+                            sessionStore.swapPanes(
+                              pane.session.tabId,
+                              pane.session.id,
+                              paneSiblingId(pane.session.tabId, pane.session.id)!,
+                            )
+                          "
+                        >
+                          <ArrowLeftRight :size="14" aria-hidden="true" />
+                          {{ $t('sessions.swapPane') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          @select="
+                            sessionStore.toggleMaximizePane(pane.session.tabId, pane.session.id)
+                          "
+                        >
+                          <Maximize2 :size="14" aria-hidden="true" />
+                          {{
+                            $t(
+                              activeTab?.maximizedId === pane.session.id
+                                ? 'sessions.restorePane'
+                                : 'sessions.maximizePane',
+                            )
+                          }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem @select="sessionStore.detachPaneToTab(pane.session.id)">
+                          <ExternalLink :size="14" aria-hidden="true" />
+                          {{ $t('sessions.detachPane') }}
+                        </DropdownMenuItem>
+                        <template v-if="otherTabsFor(pane.session.tabId).length">
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            v-for="targetTab in otherTabsFor(pane.session.tabId)"
+                            :key="targetTab.id"
+                            @select="sessionStore.movePaneToTab(pane.session.id, targetTab.id)"
+                          >
+                            {{ $t('sessions.movePaneToTab') }} · {{ targetTab.name }}
+                          </DropdownMenuItem>
+                        </template>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
+                      @click="requestClosePane(pane.session.id)"
+                    >
+                      <X :size="14" aria-hidden="true" />
+                    </Button>
+                  </div>
                 </div>
                 <div class="pane-viewport">
-                  <p
-                    v-if="clipboardError?.id === pane.session.id"
-                    class="clipboard-error"
-                    role="alert"
-                  >
-                    {{ $t(clipboardError.message) }}
-                  </p>
-                  <TerminalPaneView
-                    :ref="element => registerTerminal(pane.session.id, element)"
-                    :session="pane.session"
-                    :target="
-                      [
-                        sessionName(pane.session),
-                        pane.split && $t('terminalExperience.pane', { number: pane.number }),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    "
-                    :active="
-                      !activeWorkspaceId &&
-                      route.name === 'Terminal' &&
-                      pane.session.tabId === activeTab?.id
-                    "
-                    :focused="
-                      !activeWorkspaceId &&
-                      route.name === 'Terminal' &&
-                      pane.session.id === activeId
-                    "
-                    @focus="sessionStore.activate(pane.session.id)"
-                    @paste="text => pasteTerminal(pane.session.id, text)"
-                    @broadcast="data => broadcast(pane.session.id, data)"
-                    @ask-ai="text => askAiFromSelection(pane.session.id, text)"
-                    @open-file="path => openPath(pane.session.id, path)"
-                  />
-                  <Transition name="search-slide">
-                    <div
-                      v-if="searchOpen && pane.session.id === activeId"
-                      id="terminal-search-bar"
-                      class="terminal-search"
-                      role="search"
-                      :aria-label="$t('terminalExperience.find')"
-                      @keydown.esc.prevent.stop="closeSearch()"
+                  <template v-if="isTerminalSession(pane.session)">
+                    <p
+                      v-if="clipboardError?.id === pane.session.id"
+                      class="clipboard-error"
+                      role="alert"
                     >
-                      <Input
-                        id="terminal-search-query"
-                        v-model="searchQuery"
+                      {{ $t(clipboardError.message) }}
+                    </p>
+                    <TerminalPaneView
+                      :ref="element => registerTerminal(pane.session.id, element)"
+                      :session="pane.session"
+                      :target="
+                        [
+                          sessionName(pane.session),
+                          pane.split && $t('terminalExperience.pane', { number: pane.number }),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      "
+                      :active="route.name === 'Terminal' && pane.visible"
+                      :focused="route.name === 'Terminal' && pane.session.id === activeId"
+                      @focus="sessionStore.activate(pane.session.id)"
+                      @paste="text => pasteTerminal(pane.session.id, text)"
+                      @broadcast="data => broadcast(pane.session.id, data)"
+                      @ask-ai="text => askAiFromSelection(pane.session.id, text)"
+                      @open-file="path => openPath(pane.session.id, path)"
+                    />
+                    <Transition name="search-slide">
+                      <div
+                        v-if="searchOpen && pane.session.id === activeId"
+                        id="terminal-search-bar"
+                        class="terminal-search"
+                        role="search"
                         :aria-label="$t('terminalExperience.find')"
-                        :placeholder="$t('terminalExperience.findPlaceholder')"
-                        @keydown.enter.prevent="navigateSearch($event.shiftKey)"
-                      />
-                      <span class="search-match" role="status">{{ matchLabel }}</span>
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="ghost"
-                        :disabled="!searchQuery"
-                        :aria-label="$t('terminalExperience.previousMatch')"
-                        @click="navigateSearch(true)"
+                        @keydown.esc.prevent.stop="closeSearch()"
                       >
-                        <ChevronUp :size="16" aria-hidden="true" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="ghost"
-                        :disabled="!searchQuery"
-                        :aria-label="$t('terminalExperience.nextMatch')"
-                        @click="navigateSearch(false)"
-                      >
-                        <ChevronDown :size="16" aria-hidden="true" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="ghost"
-                        :aria-label="$t('common.close')"
-                        @click="closeSearch()"
-                      >
-                        <X :size="16" aria-hidden="true" />
-                      </Button>
-                    </div>
-                  </Transition>
+                        <Input
+                          id="terminal-search-query"
+                          v-model="searchQuery"
+                          :aria-label="$t('terminalExperience.find')"
+                          :placeholder="$t('terminalExperience.findPlaceholder')"
+                          @keydown.enter.prevent="navigateSearch($event.shiftKey)"
+                        />
+                        <span class="search-match" role="status">{{ matchLabel }}</span>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          :disabled="!searchQuery"
+                          :aria-label="$t('terminalExperience.previousMatch')"
+                          @click="navigateSearch(true)"
+                        >
+                          <ChevronUp :size="16" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          :disabled="!searchQuery"
+                          :aria-label="$t('terminalExperience.nextMatch')"
+                          @click="navigateSearch(false)"
+                        >
+                          <ChevronDown :size="16" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          :aria-label="$t('common.close')"
+                          @click="closeSearch()"
+                        >
+                          <X :size="16" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </Transition>
+                  </template>
+                  <FileBrowser
+                    v-else-if="isFilesSession(pane.session)"
+                    :tab="{
+                      id: pane.session.id,
+                      hostId: pane.session.connectionId,
+                      name: pane.session.hostName,
+                      sessionId: pane.session.parentSshSessionId,
+                    }"
+                    :effective-endpoint="pane.session.effectiveEndpoint"
+                    :route-summary="pane.session.routeSummary"
+                    :environment="pane.session.environment"
+                    :shell-context="filesShellContext(pane.session)"
+                    :cwd="
+                      app.shellSettings[pane.session.connectionId]?.follow === false
+                        ? undefined
+                        : terminalFor(pane.session.parentSshSessionId)?.cwd
+                    "
+                    :requested-file="pane.session.requestedFile"
+                    :active="route.name === 'Terminal' && pane.visible"
+                    @configure-host="hint => openEditorForHintHost(hint)"
+                  />
+                  <RemoteDesktop
+                    v-else-if="isDesktopSession(pane.session)"
+                    :ref="element => registerDesktop(pane.session.id, element)"
+                    :session-record="pane.session"
+                    :initial-session="pane.session.parentSshSessionId ?? ''"
+                    :active="route.name === 'Terminal' && pane.visible"
+                    :has-ssh-on-host="hostHasSsh(pane.session.hostId)"
+                    @title="name => updateDesktopTitle(pane.session.id, name)"
+                    @open-same-host="
+                      kind => handleDesktopSameHost(pane.session as DesktopSession, kind)
+                    "
+                  />
                 </div>
               </section>
+              <div
+                v-for="sep in activeSeparators"
+                :key="sep.key"
+                class="split-separator"
+                :class="`split-separator--${sep.direction}`"
+                role="separator"
+                tabindex="0"
+                :aria-orientation="sep.direction === 'side' ? 'vertical' : 'horizontal'"
+                :aria-label="$t('sessions.resizeSplit')"
+                :aria-valuemin="20"
+                :aria-valuemax="80"
+                :aria-valuenow="Math.round(sep.ratio * 100)"
+                :style="separatorStyle(sep)"
+                @pointerdown="startSplitResize($event, sep)"
+                @keydown="handleSplitKeydown($event, sep)"
+              />
             </div>
           </div>
           <TerminalMonitor
-            v-if="monitorRendered && activeSshSession?.connection.id"
-            :connection-id="activeSshSession.connection.id"
-            :connected="activeSshSession.status === 'connected'"
+            v-if="monitorRendered && monitorConnectionId"
+            :connection-id="monitorConnectionId"
+            :connected="monitorConnected"
+            :endpoint-label="monitorEndpointLabel"
             :aria-hidden="!monitorVisible || undefined"
             :inert="!monitorVisible"
             @close="closeMonitor"
           />
         </div>
-        <template v-for="tab in workspaceTabs" :key="tab.id">
-          <FileBrowser
-            v-if="tab.kind === 'files'"
-            v-show="activeWorkspaceId === tab.id"
-            :tab="tab"
-            :cwd="
-              app.shellSettings[tab.hostId]?.follow === false
-                ? undefined
-                : terminalFor(tab.sessionId)?.cwd
-            "
-            :requested-file="tab.requestedFile"
-            :active="activeWorkspaceId === tab.id && route.name === 'Terminal'"
-          />
-          <RemoteDesktop
-            v-else
-            v-show="activeWorkspaceId === tab.id"
-            :initial-session="tab.sessionId"
-            :active="activeWorkspaceId === tab.id && route.name === 'Terminal'"
-            @title="tab.name = $event"
-          />
-        </template>
       </section>
 
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-show="isPageActive && !compactDock && !activeWorkspaceId && activeSession && dockOpen"
+          v-show="isPageActive && !compactDock && activeSession && dockOpen"
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
@@ -758,10 +923,37 @@
               <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
             </div>
           </header>
+          <div v-if="activeTerminalSession" class="dock-scope-strip">
+            <div class="min-w-0 flex-1">
+              <p class="font-medium truncate">
+                {{ $t('sessions.assistantScopeActive', { target: activeTargetEndpoint }) }}
+              </p>
+              <p class="text-[11px] text-muted-foreground">
+                {{ $t('sessions.assistantScopeOutside') }}
+              </p>
+            </div>
+            <Button
+              v-if="activeSessionMcpShared"
+              type="button"
+              size="sm"
+              variant="outline"
+              @click="revokeActiveSessionShare"
+            >
+              {{ $t('sessions.revokeGrant') }}
+            </Button>
+          </div>
           <div class="terminal-dock-body">
+            <div
+              v-if="activeTool === 'assistant' && !activeTerminalSession"
+              class="terminal-dock-content"
+              role="status"
+            >
+              <p class="font-medium">{{ $t('sessions.assistantUnavailable') }}</p>
+              <p class="text-xs">{{ $t('sessions.assistantScopeOutside') }}</p>
+            </div>
             <template v-if="assistantProvider">
               <TerminalAssistant
-                v-for="session in sessions"
+                v-for="session in sessionStore.terminalSessions"
                 v-show="activeTool === 'assistant' && session.id === activeId"
                 :key="session.id"
                 :session="session"
@@ -777,12 +969,7 @@
             <div v-if="activeTool === 'activity'" class="terminal-dock-content">
               <p>{{ $t('agents.sessionActivityEmpty') }}</p>
               <Button as-child variant="outline" size="sm">
-                <RouterLink
-                  :to="{
-                    name: 'Agents',
-                    query: { view: 'activity' },
-                  }"
-                >
+                <RouterLink :to="{ name: 'Agents', query: { view: 'activity' } }">
                   {{ $t('agents.open') }}
                 </RouterLink>
               </Button>
@@ -803,7 +990,7 @@
 
       <aside
         v-if="compactDock"
-        v-show="!activeWorkspaceId && activeSession && dockOpen"
+        v-show="activeSession && dockOpen"
         class="terminal-dock terminal-dock--compact"
         :aria-label="$t('sessions.tools')"
       >
@@ -825,10 +1012,34 @@
             <X :size="14" aria-hidden="true" />
           </Button>
         </div>
+        <div v-if="activeTerminalSession" class="dock-scope-strip">
+          <div class="min-w-0 flex-1">
+            <p class="font-medium truncate">
+              {{ $t('sessions.assistantScopeActive', { target: activeTargetEndpoint }) }}
+            </p>
+          </div>
+          <Button
+            v-if="activeSessionMcpShared"
+            type="button"
+            size="sm"
+            variant="outline"
+            @click="revokeActiveSessionShare"
+          >
+            {{ $t('sessions.revokeGrant') }}
+          </Button>
+        </div>
         <div class="terminal-dock-body">
+          <div
+            v-if="activeTool === 'assistant' && !activeTerminalSession"
+            class="terminal-dock-content"
+            role="status"
+          >
+            <p class="font-medium">{{ $t('sessions.assistantUnavailable') }}</p>
+            <p class="text-xs">{{ $t('sessions.assistantScopeOutside') }}</p>
+          </div>
           <template v-if="assistantProvider">
             <TerminalAssistant
-              v-for="session in sessions"
+              v-for="session in sessionStore.terminalSessions"
               v-show="activeTool === 'assistant' && session.id === activeId"
               :key="session.id"
               :session="session"
@@ -844,12 +1055,7 @@
           <div v-if="activeTool === 'activity'" class="terminal-dock-content">
             <p>{{ $t('agents.sessionActivityEmpty') }}</p>
             <Button as-child variant="outline" size="sm">
-              <RouterLink
-                :to="{
-                  name: 'Agents',
-                  query: { view: 'activity' },
-                }"
-              >
+              <RouterLink :to="{ name: 'Agents', query: { view: 'activity' } }">
                 {{ $t('agents.open') }}
               </RouterLink>
             </Button>
@@ -867,7 +1073,119 @@
         </div>
       </aside>
     </div>
+
     <ForwardingDialog ref="forwarding" />
+    <HostEditorDialog ref="hostEditor" @saved="hostStore.fetchConnections()" />
+
+    <Dialog :open="!!disconnectConfirm" @update:open="open => !open && (disconnectConfirm = null)">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{{ $t('sessions.disconnectDependentsTitle') }}</DialogTitle>
+          <DialogDescription>
+            {{
+              $t('sessions.disconnectDependentsBody', { target: disconnectConfirm?.targetLabel })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+        <ul v-if="disconnectConfirm" class="grid gap-1 text-sm list-disc ps-5">
+          <li v-if="disconnectConfirm.desktops">
+            {{ $t('sessions.dependentDesktopsCount', { count: disconnectConfirm.desktops }) }}
+          </li>
+          <li v-if="disconnectConfirm.forwards">
+            {{ $t('sessions.dependentForwardsCount', { count: disconnectConfirm.forwards }) }}
+          </li>
+          <li v-if="disconnectConfirm.files">
+            {{ $t('sessions.dependentFilesCount', { count: disconnectConfirm.files }) }}
+          </li>
+          <li v-if="disconnectConfirm.mcpShared">
+            {{ $t('sessions.dependentMcpShared') }}
+          </li>
+        </ul>
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="disconnectConfirm = null">
+            {{ $t('dialogOps.cancel') }}
+          </Button>
+          <Button type="button" variant="destructive" @click="confirmDisconnect">
+            {{ $t('sessions.disconnect') }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog :open="!!sshPicker" @update:open="open => !open && (sshPicker = null)">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>
+            {{
+              $t('home.chooseConnection', {
+                protocol: 'SSH',
+                name: sshPicker?.host.name ?? '',
+              })
+            }}
+          </DialogTitle>
+        </DialogHeader>
+        <div v-if="sshPicker" class="grid gap-2">
+          <button
+            v-for="conn in sshPicker.connections"
+            :key="conn.id"
+            type="button"
+            class="picker-option ui-pressable"
+            @click="chooseSshForDesktopAction(conn)"
+          >
+            <div class="font-medium">{{ conn.label || conn.username || 'SSH' }}</div>
+            <div class="text-xs text-muted-foreground">
+              {{
+                buildTargetSummary(sshPicker.host, conn, hostStore.hostRecords, secretStore.secrets)
+                  .effectiveEndpoint
+              }}
+              ·
+              {{ describeRoute(conn, hostStore.hostRecords, secretStore.secrets) }}
+            </div>
+          </button>
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="sshPicker = null">
+            {{ $t('dialogOps.cancel') }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog :open="quickSshOpen" @update:open="open => !open && (quickSshOpen = false)">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{{ $t('sessions.quickConnect') }} · SSH</DialogTitle>
+          <DialogDescription>{{ $t('sessions.quickConnectNote') }}</DialogDescription>
+        </DialogHeader>
+        <form class="grid gap-3" @submit.prevent="submitQuickSsh">
+          <div class="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
+            <label class="grid gap-1 text-sm">
+              <span>{{ $t('ssh.host') }}</span>
+              <Input v-model="quickSsh.host" required placeholder="server.example.com" />
+            </label>
+            <label class="grid gap-1 text-sm">
+              <span>{{ $t('ssh.port') }}</span>
+              <Input v-model.number="quickSsh.port" type="number" min="1" max="65535" required />
+            </label>
+          </div>
+          <label class="grid gap-1 text-sm">
+            <span>{{ $t('ssh.username') }}</span>
+            <Input v-model="quickSsh.username" required placeholder="ops" />
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="quickSsh.saveToHosts" type="checkbox" />
+            <span>{{ $t('sessions.saveToHosts') }}</span>
+          </label>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="quickSshOpen = false">
+              {{ $t('dialogOps.cancel') }}
+            </Button>
+            <Button type="submit">{{ $t('desktop.connect') }}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+
     <Dialog
       :open="pasteRequest?.text !== undefined"
       @update:open="visible => !visible && cancelPaste()"
@@ -904,8 +1222,11 @@ import {
   ChevronDown,
   ChevronUp,
   Circle,
+  Ellipsis,
+  ExternalLink,
   Folder,
   Keyboard,
+  Maximize2,
   Monitor,
   PanelRight,
   PanelsLeftRight,
@@ -921,12 +1242,13 @@ import {
 import { storeToRefs } from 'pinia';
 import { useElementSize, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
+import { Badge } from '@/components/ui/badge';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useLiquidIndicator, useRouteActive, useShellRightPane } from '@/composables';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
-import { sftpError, type FileTab } from '@/common/sftp';
+import { sftpError } from '@/common/sftp';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
@@ -960,19 +1282,41 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   MAX_TERMINAL_SESSIONS,
+  MAX_WORKSPACE_SESSIONS,
+  isDesktopSession,
+  isFilesSession,
+  isTerminalSession,
   sessionStatusTone,
+  splitSeparators,
   terminalPanes,
   useAppStore,
-  type Connection,
-  type SplitDirection,
-  type TerminalSession,
   useConnectionStore,
+  useSecretStore,
   useSessionStore,
+  type DesktopSession,
+  type FilesSession,
+  type SplitDirection,
+  type SplitSeparator,
+  type TerminalSession,
+  type WorkspaceSession,
 } from '@/store';
+import {
+  buildTargetSummary,
+  connectionToSshConnection,
+  defaultDesktopPreferences,
+  describeRoute,
+  evaluateShellTargetContext,
+  type ConnectionRecord,
+  type HostRecord,
+  type TargetContextMatch,
+} from '@/common/hosts';
+import { launchSavedConnection } from '@/common/sessionLauncher';
+import { blank as blankDesktopProfile } from './components/desktop/profiles';
 import LocalShellItems from '@/components/terminal/local-shell-items.vue';
 import {
   defaultLocalShell,
   localShellName,
+  localShells,
   refreshLocalShells,
   type LocalShell,
 } from '@/common/localShells';
@@ -982,10 +1326,10 @@ import { toast } from 'vue-sonner';
 import SessionActivity from './components/session-activity.vue';
 import CommandLibrary from './components/command-library.vue';
 import ForwardingDialog from './components/forwarding-dialog.vue';
+import HostEditorDialog from './components/host-editor-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
 import TransferPopover from './components/transfer-popover.vue';
-import { Ellipsis } from 'lucide-vue-next';
 import { touchTerminal } from '@/composables/usePlatform';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
@@ -995,12 +1339,14 @@ import {
   stageTerminalSelection,
 } from '@/common/assistant';
 import { accountStatus, refreshAccount } from '@/common/account';
+import { applyMcpState, mcpState, refreshMcp, type McpStatus } from '@/common/mcp';
 
 defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
 const hostStore = useConnectionStore();
-const { sessions, tabs, activeId, activeSession, activeTab, activeWorkspaceId } =
+const secretStore = useSecretStore();
+const { sessions, tabs, activeId, activeSession, activeTerminalSession, activeTab } =
   storeToRefs(sessionStore);
 const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
@@ -1009,6 +1355,7 @@ const isPageActive = useRouteActive();
 const compactTools = touchTerminal;
 const compactDock = useMediaQuery('(max-width: 820px)');
 const rightPane = useShellRightPane();
+const hostEditor = useTemplateRef<InstanceType<typeof HostEditorDialog>>('hostEditor');
 
 const DOCK_OPEN_KEY = 'anyterm.terminalDock.open';
 const DOCK_WIDTH_KEY = 'anyterm.terminalDock.width';
@@ -1114,9 +1461,7 @@ const askAiFromSelection = (sessionId: string, selectedText: string, prompt?: st
   stageTerminalSelection(sessionId, clean, prompt);
 };
 
-const showDockInRightPane = computed(
-  () => !compactDock.value && !activeWorkspaceId.value && Boolean(activeSession.value),
-);
+const showDockInRightPane = computed(() => !compactDock.value && Boolean(activeSession.value));
 const syncTerminalRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
   if (!showDockInRightPane.value) {
@@ -1136,22 +1481,37 @@ const syncTerminalRightPane = () => {
 watch(
   [isPageActive, showDockInRightPane, dockOpen, dockWidth, resizingDock],
   syncTerminalRightPane,
-  {
-    immediate: true,
-    flush: 'sync',
-  },
+  { immediate: true, flush: 'sync' },
 );
 onDeactivated(() => rightPane?.resetConfig('terminal'));
 onBeforeUnmount(() => rightPane?.resetConfig('terminal'));
+
 const route = useRoute();
 const router = useRouter();
 const { t, te } = useLang();
 const app = useAppStore();
 const monitoring = useMonitoringStore();
 const monitorOpen = ref(false);
-const monitorVisible = computed(
-  () => monitorOpen.value && !!activeSshSession.value?.connection.id && !activeWorkspaceId.value,
+const monitorOverride = ref<{ connectionId: string; sessionId?: string; label: string } | null>(
+  null,
 );
+const monitorConnectionId = computed(
+  () => monitorOverride.value?.connectionId || activeSshSession.value?.connection.id || '',
+);
+const monitorEndpointLabel = computed(() => {
+  if (monitorOverride.value) return monitorOverride.value.label;
+  return activeSshSession.value ? activeTargetEndpoint.value : '';
+});
+const monitorConnected = computed(() => {
+  if (monitorOverride.value) {
+    const live = sessionStore.sshSessions.find(
+      s => s.connection.id === monitorOverride.value?.connectionId && s.status === 'connected',
+    );
+    return Boolean(live);
+  }
+  return activeSshSession.value?.status === 'connected';
+});
+const monitorVisible = computed(() => monitorOpen.value && Boolean(monitorConnectionId.value));
 const reducedMotion = usePreferredReducedMotion();
 const monitorRendered = ref(false);
 let closeMonitorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1181,20 +1541,18 @@ onScopeDispose(() => {
   if (closeMonitorTimer !== undefined) clearTimeout(closeMonitorTimer);
 });
 const monitorTargets = computed(() => {
-  const session = activeSshSession.value;
-  return monitorVisible.value &&
-    route.name === 'Terminal' &&
-    monitoring.windowVisible &&
-    session?.status === 'connected' &&
-    session.connection.id
-    ? [
-        {
-          connectionId: session.connection.id,
-          sessionId: session.id,
-          interval: monitoring.terminalInterval,
-        },
-      ]
-    : [];
+  const connId = monitorConnectionId.value;
+  if (!monitorVisible.value || route.name !== 'Terminal' || !monitoring.windowVisible || !connId)
+    return [];
+  const live = monitorOverride.value?.sessionId
+    ? sessionStore.sshSessions.find(
+        s => s.id === monitorOverride.value?.sessionId && s.status === 'connected',
+      )
+    : activeSshSession.value?.status === 'connected'
+      ? activeSshSession.value
+      : sessionStore.sshSessions.find(s => s.connection.id === connId && s.status === 'connected');
+  if (!live) return [];
+  return [{ connectionId: connId, sessionId: live.id, interval: monitoring.terminalInterval }];
 });
 watch(monitorTargets, targets => monitoring.setTargets('terminal', targets), {
   immediate: true,
@@ -1203,99 +1561,225 @@ watch(monitorTargets, targets => monitoring.setTargets('terminal', targets), {
 onScopeDispose(() => monitoring.setTargets('terminal', []));
 const closeMonitor = async () => {
   monitorOpen.value = false;
+  monitorOverride.value = null;
   await nextTick();
   document.getElementById('terminal-monitor-toggle')?.focus();
 };
 const toggleMonitor = () => {
   if (monitorOpen.value) return closeMonitor();
+  monitorOverride.value = null;
   monitorOpen.value = true;
 };
 
-type WorkspaceTab =
-  | (FileTab & { kind: 'files'; requestedFile?: { path: string } })
-  | { kind: 'desktop'; id: string; name: string; sessionId: string };
-const workspaceTabs = ref<WorkspaceTab[]>([]);
-const workspaceButton = (id: string) => {
-  const tab = workspaceTabs.value.find(entry => entry.id === id);
-  return document.getElementById(`${tab?.kind}-tab-${id}`);
-};
-const openDesktop = async () => {
-  const id = ulid();
-  const session = activeSshSession.value;
-  workspaceTabs.value.push({
-    id,
-    name: t('desktop.open'),
-    kind: 'desktop',
-    sessionId: session?.status === 'connected' ? session.id : '',
-  });
-  await selectWorkspace(id);
-};
 const openingFiles = ref(false);
 const filesError = ref('');
-const selectWorkspace = async (id: string) => {
-  closeSearch(false);
-  library.value?.close(true, false);
-  activeWorkspaceId.value = id;
-  await nextTick();
-  const button = workspaceButton(id);
-  button?.focus();
-  button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-};
+
 const openPath = (id: string, path: string) => {
-  if (activeId.value === id && !activeWorkspaceId.value) void openFiles(path);
+  if (activeId.value === id) void openFiles(path);
 };
-const openFiles = async (path?: string) => {
-  const session = activeSshSession.value;
-  if (session?.status !== 'connected' || !session.connection.id || openingFiles.value) return;
-  const existing = workspaceTabs.value.find(
-    tab => tab.kind === 'files' && tab.sessionId === session.id,
-  );
-  if (existing && existing.kind === 'files') {
-    if (path) existing.requestedFile = { path };
-    await selectWorkspace(existing.id);
-    return;
+
+const openFilesForSsh = async (
+  sshSession: WorkspaceSession & { kind: 'ssh' },
+  options?: { path?: string; splitAnchorId?: string },
+) => {
+  if (sshSession.status !== 'connected' || !sshSession.connection.id || openingFiles.value) return;
+  if (!options?.splitAnchorId) {
+    const existing = sessionStore.filesSessions.find(s => s.parentSshSessionId === sshSession.id);
+    if (existing) {
+      if (options?.path) existing.requestedFile = { path: options.path };
+      await selectPane(existing.id);
+      return;
+    }
   }
   openingFiles.value = true;
   filesError.value = '';
-  const tab = {
-    id: ulid(),
-    hostId: session.connection.id,
-    name: session.connection.name,
-    sessionId: session.id,
-  };
+  const id = ulid();
   try {
-    await invoke('sftp_attach', { tab: tab.id, sessionId: session.id });
-    const active =
-      activeId.value === session.id && route.name === 'Terminal' && !activeWorkspaceId.value;
-    workspaceTabs.value.push({
-      ...tab,
+    await invoke('sftp_attach', { tab: id, sessionId: sshSession.id });
+    const endpoint =
+      sshSession.effectiveEndpoint ||
+      (sshSession.username || sshSession.connection.username
+        ? `${sshSession.username || sshSession.connection.username}@${sshSession.connection.host}:${sshSession.connection.port}`
+        : `${sshSession.connection.host}:${sshSession.connection.port}`);
+    const target: Omit<FilesSession, 'id' | 'tabId' | 'status'> = {
       kind: 'files',
-      requestedFile: active && path ? { path } : undefined,
-    });
-    if (active) await selectWorkspace(tab.id);
+      hostId: sshSession.hostId,
+      hostName: sshSession.hostName || sshSession.connection.name,
+      environment: sshSession.environment ?? sshSession.connection.environment ?? null,
+      connectionId: sshSession.connection.id,
+      connectionLabel: sshSession.connectionLabel,
+      account: sshSession.username || sshSession.connection.username,
+      effectiveEndpoint: endpoint,
+      routeSummary: sshSession.routeSummary || 'Direct',
+      parentSshSessionId: sshSession.id,
+      requestedFile: options?.path ? { path: options.path } : undefined,
+    };
+    const openedId = options?.splitAnchorId
+      ? sessionStore.splitWithTarget(options.splitAnchorId, 'side', target, id)
+      : sessionStore.openTabWithMeta(target, id);
+    if (!openedId) {
+      await invoke('sftp_detach', { tab: id }).catch(() => {});
+      toast.error(t('sessions.limit'));
+      return;
+    }
+    sessionStore.update(id, 'connected');
+    await nextTick();
+    const tabBtn = document.getElementById(`files-tab-${id}`);
+    tabBtn?.focus();
+    tabBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   } catch (error) {
     filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
   } finally {
     openingFiles.value = false;
   }
 };
-const closeWorkspace = async (id: string) => {
-  const index = workspaceTabs.value.findIndex(tab => tab.id === id);
-  if (index < 0) return;
-  const [tab] = workspaceTabs.value.splice(index, 1);
-  if (activeWorkspaceId.value === id) {
-    const next = workspaceTabs.value[Math.min(index, workspaceTabs.value.length - 1)];
-    if (next) await selectWorkspace(next.id);
-    else {
-      activeWorkspaceId.value = '';
-      await restoreAfterClose(true);
-    }
+
+const openFiles = async (path?: string, splitAnchorId?: string) => {
+  const session = activeSshSession.value;
+  if (!session) return;
+  await openFilesForSsh(session, { path, splitAnchorId });
+};
+
+const openQuickDesktop = (splitAnchorId?: string) => {
+  const ssh = activeSshSession.value;
+  const profile = blankDesktopProfile();
+  const target = {
+    kind: 'vnc' as const,
+    hostName: t('desktop.open'),
+    account: '',
+    effectiveEndpoint: '',
+    routeSummary: ssh?.status === 'connected' ? `SSH · ${ssh.connection.name}` : 'Direct',
+    profile,
+    parentSshSessionId: ssh?.status === 'connected' ? ssh.id : undefined,
+    viewOnly: false,
+    windowMode: 'embedded' as const,
+    detachedWindowLabel: null,
+    displayWindows: [],
+    autoConnect: false,
+    quickConnect: true,
+  };
+  const openedId = splitAnchorId
+    ? sessionStore.splitWithTarget(splitAnchorId, 'side', target)
+    : sessionStore.openTabWithMeta(target);
+  if (!openedId) {
+    toast.error(t('sessions.limit'));
+    return;
   }
-  if (tab.kind === 'desktop') return;
-  await invoke('sftp_detach', { tab: id }).catch(error => {
-    filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
+  void nextTick(() => {
+    const btn = document.getElementById(`desktop-tab-${openedId}`);
+    btn?.focus();
   });
 };
+
+const openDesktopAlongside = (anchorId: string) => {
+  const anchor = byId.value.get(anchorId);
+  if (anchor?.kind === 'ssh' && anchor.hostId) {
+    const host = hostStore.hostRecords.find(h => h.id === anchor.hostId);
+    const desktopConn = host?.connections.find(
+      c => (c.protocol === 'rdp' || c.protocol === 'vnc') && !c.repairIssue,
+    );
+    if (host && desktopConn) {
+      splitWithSaved(anchorId, 'side', host, desktopConn);
+      return;
+    }
+  }
+  openQuickDesktop(anchorId);
+};
+
+// Quick SSH one-off dialog (never auto-saved unless checkbox ticked)
+const quickSshOpen = ref(false);
+const quickSsh = reactive({ host: '', port: 22, username: '', saveToHosts: false });
+const openQuickSshDialog = () => {
+  quickSsh.host = '';
+  quickSsh.port = 22;
+  quickSsh.username = '';
+  quickSsh.saveToHosts = false;
+  quickSshOpen.value = true;
+};
+const submitQuickSsh = async () => {
+  const host = quickSsh.host.trim();
+  const username = quickSsh.username.trim();
+  if (!host || !username) return;
+  quickSshOpen.value = false;
+  if (quickSsh.saveToHosts) {
+    const id = ulid();
+    const connId = ulid();
+    const record: HostRecord = {
+      id,
+      name: host,
+      address: host,
+      environment: null,
+      group: null,
+      tags: [],
+      color: null,
+      icon: null,
+      favorite: false,
+      managedDeviceId: null,
+      revision: 1,
+      updatedAt: Date.now(),
+      connections: [
+        {
+          id: connId,
+          hostId: id,
+          label: '',
+          protocol: 'ssh',
+          hostOverride: null,
+          effectiveHost: host,
+          port: quickSsh.port || 22,
+          username,
+          secretId: null,
+          authMethod: 'password',
+          identityFile: null,
+          agentSocket: null,
+          agentIdentity: null,
+          routeHops: [],
+          useSystemProxy: false,
+          keepaliveSeconds: null,
+          sshOptions: [],
+          aiPrompt: null,
+          aiPermissions: null,
+          desktopTls: false,
+          desktopResolution: '1920x1080',
+          desktopSshConnectionId: null,
+          desktopPreferences: defaultDesktopPreferences(),
+          repairIssue: null,
+          revision: 1,
+          updatedAt: Date.now(),
+        },
+      ],
+    };
+    try {
+      const saved = await hostStore.saveHostRecord(record);
+      launchSavedConnection(saved, saved.connections[0], {
+        allHosts: hostStore.hostRecords,
+        secrets: secretStore.secrets,
+      });
+      return;
+    } catch {
+      toast.error(t('home.saveFailed'));
+    }
+  }
+  const opened = sessionStore.openTabWithMeta({
+    kind: 'ssh',
+    connection: {
+      name: host,
+      host,
+      port: quickSsh.port || 22,
+      username,
+      secretId: null,
+      authMethod: 'password',
+      routeHops: [],
+      useSystemProxy: false,
+      tags: [],
+      sshOptions: [],
+    },
+    hostName: host,
+    effectiveEndpoint: `${username}@${host}:${quickSsh.port || 22}`,
+    routeSummary: 'Direct',
+  });
+  if (!opened) toast.error(t('sessions.limit'));
+};
+
 const showShortcuts = inject(openTerminalShortcuts);
 const paletteActions = inject(terminalPaletteActions);
 const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
@@ -1305,52 +1789,170 @@ const sessionTools = [
   { id: 'assistant', label: 'agents.assistant' },
   { id: 'activity', label: 'agents.activity' },
 ] as const;
+const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const tools = computed(() =>
   sessionTools.filter(item => item.id === 'activity' || assistantAvailable.value),
 );
 const toolOptions = computed(() =>
   tools.value.map(item => ({ id: item.id, label: t(item.label) })),
 );
-const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
 type TerminalPane = InstanceType<typeof TerminalPaneView>;
+type DesktopPane = InstanceType<typeof RemoteDesktop>;
 const terminals = shallowReactive(new Map<string, TerminalPane>());
+const desktops = shallowReactive(new Map<string, DesktopPane>());
 const registerTerminal = (id: string, element: unknown) => {
   if (element) terminals.set(id, element as TerminalPane);
   else terminals.delete(id);
+};
+const registerDesktop = (id: string, element: unknown) => {
+  if (element) desktops.set(id, element as DesktopPane);
+  else desktops.delete(id);
 };
 const terminalFor = (id: string) => terminals.get(id);
 const activeTerminal = computed(() => terminalFor(activeId.value));
 const shortcutHint = (id: TerminalShortcut) =>
   [t(shortcutActionKey(id)), shortcutLabel(app.shortcutBindings[id])].filter(Boolean).join(' · ');
-const hasSplits = computed(() => typeof activeTab.value?.tree === 'object');
+
+const eligibleBroadcast = computed(() =>
+  activeTab.value ? sessionStore.eligibleBroadcastPanes(activeTab.value.id) : [],
+);
+const hasEligibleBroadcast = computed(() => eligibleBroadcast.value.length >= 2);
 const canBroadcast = computed(
   () =>
-    hasSplits.value &&
-    sessions.value
-      .filter(session => session.tabId === activeTab.value?.id)
-      .every(session => session.status === 'connected'),
+    hasEligibleBroadcast.value &&
+    eligibleBroadcast.value.every(session => session.status === 'connected'),
 );
+const hasSplits = computed(() => typeof activeTab.value?.tree === 'object');
+const activeTabHasTerminal = computed(() =>
+  Boolean(
+    activeTab.value &&
+    terminalPanes(activeTab.value.tree).some(p => isTerminalSession(byId.value.get(p.id))),
+  ),
+);
+
 const recordingLabel = computed(() =>
   activeTerminal.value?.recordingPath
     ? 'terminalExperience.stopRecording'
     : 'terminalExperience.startRecording',
 );
 const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
-const sessionName = (session?: TerminalSession) =>
-  session?.kind === 'local'
-    ? localShellName(session.shell, t)
-    : session?.tmux
-      ? session.connection.name + ' · tmux ' + session.tmux.name
-      : session?.connection.name;
-const tabViews = computed(() =>
-  tabs.value.map(tab => ({
-    id: tab.id,
-    focusedId: tab.focusedId,
-    name: sessionName(byId.value.get(tab.focusedId)),
-  })),
+
+const sessionName = (session?: WorkspaceSession) => {
+  if (!session) return '';
+  if (session.kind === 'local') return localShellName(session.shell, t);
+  if (session.kind === 'ssh') {
+    const base = session.connection.name;
+    return session.tmux ? base + ' · tmux ' + session.tmux.name : base;
+  }
+  if (session.kind === 'files') return session.hostName;
+  return session.hostName || session.effectiveEndpoint || t('desktop.open');
+};
+
+const activeTargetEndpoint = computed(() => {
+  const s = activeSession.value;
+  if (!s) return '';
+  if (s.kind === 'local') return sessionName(s);
+  if (s.kind === 'ssh') {
+    if (s.effectiveEndpoint) return s.effectiveEndpoint;
+    const user = s.username || s.connection.username;
+    return user ? `${user}@${s.connection.host}` : s.connection.host;
+  }
+  return s.effectiveEndpoint || s.hostName;
+});
+
+const activeTargetRoute = computed(() => {
+  const s = activeSession.value;
+  if (!s || s.kind === 'local') return '';
+  return s.routeSummary || '';
+});
+
+const activeSessionMcpShared = computed(() =>
+  Boolean(activeSshSession.value && mcpState.value.shared.includes(activeSshSession.value.id)),
 );
+
+const revokeActiveSessionShare = async () => {
+  const session = activeSshSession.value;
+  if (!session) return;
+  try {
+    const next = await invoke<McpStatus>('mcp_set_shared_session', {
+      sessionId: session.id,
+      shared: false,
+    });
+    applyMcpState(next);
+  } catch {
+    // Ignore if MCP is inactive.
+  }
+};
+
+const updateDesktopTitle = (sessionId: string, name: string) => {
+  const s = byId.value.get(sessionId);
+  if (isDesktopSession(s) && s.quickConnect) {
+    s.hostName = name;
+  }
+};
+
+const tabViews = computed(() =>
+  tabs.value.map(tab => {
+    const paneList = terminalPanes(tab.tree)
+      .map(p => byId.value.get(p.id))
+      .filter((s): s is WorkspaceSession => Boolean(s));
+    const single = paneList.length === 1 ? paneList[0] : undefined;
+    if (single?.kind === 'files') {
+      const name = single.hostName;
+      return {
+        id: tab.id,
+        focusedId: tab.focusedId,
+        name,
+        icon: 'files' as const,
+        buttonId: `files-tab-${single.id}`,
+        ariaLabel: t('files.forHost', { name }),
+        closeLabel: t('files.closeTab', { name }),
+      };
+    }
+    if (single && isDesktopSession(single)) {
+      const name = single.hostName || t('desktop.open');
+      return {
+        id: tab.id,
+        focusedId: tab.focusedId,
+        name,
+        icon: 'desktop' as const,
+        buttonId: `desktop-tab-${single.id}`,
+        ariaLabel: t('desktop.forHost', { name }),
+        closeLabel: t('desktop.closeTab', { name }),
+      };
+    }
+    const focused = byId.value.get(tab.focusedId) ?? paneList[0];
+    const distinctParts = Array.from(
+      new Set(
+        paneList
+          .map(s =>
+            s.kind === 'files'
+              ? 'Files'
+              : isDesktopSession(s)
+                ? s.kind.toUpperCase()
+                : sessionName(s),
+          )
+          .filter(Boolean),
+      ),
+    );
+    const name =
+      distinctParts.length > 1
+        ? distinctParts.slice(0, 3).join(' + ')
+        : (distinctParts[0] ?? sessionName(focused));
+    return {
+      id: tab.id,
+      focusedId: tab.focusedId,
+      name,
+      icon: 'none' as const,
+      buttonId: `session-tab-${tab.id}`,
+      ariaLabel: undefined,
+      closeLabel: t('sessions.closeTab', { name }),
+    };
+  }),
+);
+
 const sessionTabsRef = ref<HTMLElement | null>(null);
 const {
   visible: tabIndicatorVisible,
@@ -1361,44 +1963,203 @@ const {
   scrollRef: sessionTabsRef,
   getActiveElement: () =>
     sessionTabsRef.value?.querySelector<HTMLElement>('.session-tab[data-active="true"]') ?? null,
-  watchSources: [
-    () => activeTab.value?.id,
-    () => activeWorkspaceId.value,
-    () => tabViews.value.length,
-    () => workspaceTabs.value.map(tab => tab.name).join(),
-  ],
+  watchSources: [() => activeTab.value?.id, () => tabViews.value.map(v => v.id + v.name).join()],
   copyBorderRadius: true,
 });
+
 const panes = computed(() =>
-  tabs.value.flatMap(tab =>
-    terminalPanes(tab.tree).flatMap(({ id, bounds }, index) => {
+  tabs.value.flatMap(tab => {
+    const isMax = Boolean(tab.maximizedId);
+    const items = terminalPanes(tab.tree);
+    return items.flatMap(({ id, bounds }, index) => {
       const session = byId.value.get(id);
       if (!session) return [];
+      const visible = tab.id === activeTab.value?.id && (!isMax || tab.maximizedId === id);
+      const effectiveBounds =
+        isMax && tab.maximizedId === id ? { left: 0, top: 0, width: 100, height: 100 } : bounds;
       return [
         {
           session,
           number: index + 1,
           split: typeof tab.tree !== 'string',
-          bounds,
+          visible,
+          bounds: effectiveBounds,
           style: {
-            left: `${bounds.left}%`,
-            top: `${bounds.top}%`,
-            width: `${bounds.width}%`,
-            height: `${bounds.height}%`,
+            left: `${effectiveBounds.left}%`,
+            top: `${effectiveBounds.top}%`,
+            width: `${effectiveBounds.width}%`,
+            height: `${effectiveBounds.height}%`,
           },
         },
       ];
+    });
+  }),
+);
+
+const activeSeparators = computed(() => {
+  const tab = activeTab.value;
+  if (!tab || tab.maximizedId || typeof tab.tree === 'string') return [];
+  return splitSeparators(tab.tree);
+});
+
+const separatorStyle = (sep: SplitSeparator) => {
+  if (sep.direction === 'side') {
+    const left = sep.bounds.left + sep.bounds.width * sep.ratio;
+    return {
+      left: `calc(${left}% - 3px)`,
+      top: `${sep.bounds.top}%`,
+      width: '6px',
+      height: `${sep.bounds.height}%`,
+    };
+  }
+  const top = sep.bounds.top + sep.bounds.height * sep.ratio;
+  return {
+    left: `${sep.bounds.left}%`,
+    top: `calc(${top}% - 3px)`,
+    width: `${sep.bounds.width}%`,
+    height: '6px',
+  };
+};
+
+const terminalBody = useTemplateRef<HTMLElement>('terminalBody');
+const { width: terminalWidth, height: terminalHeight } = useElementSize(terminalBody);
+
+const startSplitResize = (event: PointerEvent, sep: SplitSeparator) => {
+  const tab = activeTab.value;
+  const body = terminalBody.value;
+  if (!tab || !body || event.button !== 0) return;
+  event.preventDefault();
+  const rect = body.getBoundingClientRect();
+  const onMove = (moveEvent: PointerEvent) => {
+    if (sep.direction === 'side') {
+      const nodeLeftPx = rect.left + (rect.width * sep.bounds.left) / 100;
+      const nodeWidthPx = (rect.width * sep.bounds.width) / 100;
+      if (nodeWidthPx > 0) {
+        sessionStore.resizeSplit(tab.id, sep.path, (moveEvent.clientX - nodeLeftPx) / nodeWidthPx);
+      }
+    } else {
+      const nodeTopPx = rect.top + (rect.height * sep.bounds.top) / 100;
+      const nodeHeightPx = (rect.height * sep.bounds.height) / 100;
+      if (nodeHeightPx > 0) {
+        sessionStore.resizeSplit(tab.id, sep.path, (moveEvent.clientY - nodeTopPx) / nodeHeightPx);
+      }
+    }
+  };
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+};
+
+const handleSplitKeydown = (event: KeyboardEvent, sep: SplitSeparator) => {
+  const tab = activeTab.value;
+  if (!tab) return;
+  const step = event.shiftKey ? 0.1 : 0.05;
+  if (
+    (sep.direction === 'side' && event.key === 'ArrowLeft') ||
+    (sep.direction === 'below' && event.key === 'ArrowUp')
+  ) {
+    event.preventDefault();
+    sessionStore.resizeSplit(tab.id, sep.path, sep.ratio - step);
+  } else if (
+    (sep.direction === 'side' && event.key === 'ArrowRight') ||
+    (sep.direction === 'below' && event.key === 'ArrowDown')
+  ) {
+    event.preventDefault();
+    sessionStore.resizeSplit(tab.id, sep.path, sep.ratio + step);
+  }
+};
+
+const panePrimaryLabel = (session: WorkspaceSession, number: number) => {
+  if (session.kind === 'files') return `Files · ${session.hostName}`;
+  if (isDesktopSession(session)) return `${session.kind.toUpperCase()} · ${session.hostName}`;
+  return t('terminalExperience.pane', { number });
+};
+
+const paneSecondaryLabel = (session: WorkspaceSession) => {
+  if (session.kind === 'files') return session.effectiveEndpoint;
+  if (isDesktopSession(session)) return session.effectiveEndpoint;
+  if (session.kind === 'ssh') return session.effectiveEndpoint || session.connection.host;
+  return '';
+};
+
+const paneEnvironment = (session: WorkspaceSession) =>
+  session.kind === 'local' ? null : (session.environment ?? null);
+
+const paneSiblingId = (tabId: string, paneId: string) => {
+  const tab = tabs.value.find(item => item.id === tabId);
+  if (!tab) return undefined;
+  return terminalPanes(tab.tree).find(p => p.id !== paneId)?.id;
+};
+
+const otherTabsFor = (tabId: string) => tabViews.value.filter(tab => tab.id !== tabId);
+
+const filesShellContext = (files: FilesSession): TargetContextMatch => {
+  const parent = sessionStore.sshSessions.find(s => s.id === files.parentSshSessionId);
+  if (!parent) return { state: 'unknown' };
+  const hintHost = parent.shellHintHost;
+  const hintUser = parent.shellHintUser;
+  if (!hintHost && !hintUser) return { state: 'matched' };
+  if (hintHost === 'unverified') return { state: 'unknown' };
+  return evaluateShellTargetContext(
+    parent.connection.host,
+    parent.username || parent.connection.username,
+    hintHost,
+    hintUser,
+  );
+};
+
+// Saved connections list for New Session (+) menu and Split With menu
+const newMenuQuery = ref('');
+const allSavedEntries = computed(() =>
+  hostStore.hostRecords.flatMap(host =>
+    host.connections.map(conn => {
+      const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
+      const suffix = conn.label.trim() || summary.account;
+      return {
+        host,
+        conn,
+        title: suffix ? `${host.name} · ${suffix}` : host.name,
+        searchText: [
+          host.name,
+          host.address,
+          host.environment ?? '',
+          conn.label,
+          conn.protocol,
+          summary.account,
+          summary.effectiveEndpoint,
+          summary.routeSummary,
+        ]
+          .join(' ')
+          .toLowerCase(),
+      };
     }),
   ),
 );
-// Preserve the pane controls and a usable viewport even when the window shrinks.
+const filteredSavedEntries = computed(() => {
+  const q = newMenuQuery.value.trim().toLowerCase();
+  return q ? allSavedEntries.value.filter(e => e.searchText.includes(q)) : allSavedEntries.value;
+});
+const otherSavedForSplit = computed(() => {
+  const active = activeSession.value;
+  const activeConnId =
+    active?.kind === 'ssh'
+      ? active.connection.id
+      : active && isDesktopSession(active)
+        ? active.connectionId
+        : undefined;
+  return allSavedEntries.value.filter(e => e.conn.id !== activeConnId && !e.conn.repairIssue);
+});
+
 const minPaneWidth = 160;
 const minPaneHeight = 96;
-const terminalBody = useTemplateRef<HTMLElement>('terminalBody');
-const { width: terminalWidth, height: terminalHeight } = useElementSize(terminalBody);
 const gridMinimum = computed(() => {
   const bounds = panes.value
-    .filter(pane => pane.split && pane.session.tabId === activeTab.value?.id)
+    .filter(pane => pane.split && pane.visible && pane.session.tabId === activeTab.value?.id)
     .map(pane => pane.bounds);
   if (!bounds.length) return undefined;
   return {
@@ -1407,7 +2168,7 @@ const gridMinimum = computed(() => {
   };
 });
 const canSplit = (direction: SplitDirection) => {
-  if (sessions.value.length >= MAX_TERMINAL_SESSIONS) return false;
+  if (sessions.value.length >= MAX_WORKSPACE_SESSIONS) return false;
   const pane = panes.value.find(entry => entry.session.id === activeId.value);
   if (!pane) return false;
   return direction === 'side'
@@ -1415,26 +2176,63 @@ const canSplit = (direction: SplitDirection) => {
     : (terminalHeight.value * pane.bounds.height) / 200 >= minPaneHeight;
 };
 const insertCommand = (command: string) => activeTerminal.value?.insertCommand(command) ?? false;
+
+// Broadcast is strictly terminal-only: desktops, Files, and assistant inputs never receive it.
 const broadcast = (id: string, data: string) => {
   if (id !== activeId.value || !activeTab.value?.broadcast || !canBroadcast.value) return;
-  sessions.value
-    .filter(session => session.tabId === activeTab.value?.id && session.id !== id)
+  eligibleBroadcast.value
+    .filter(session => session.id !== id)
     .forEach(session => terminalFor(session.id)?.receiveBroadcast(data));
 };
+
 const selectPane = async (id: string) => {
   sessionStore.activate(id);
   await nextTick();
-  terminalFor(id)?.focus();
+  const s = byId.value.get(id);
+  if (isTerminalSession(s)) terminalFor(id)?.focus();
+  else if (isDesktopSession(s)) desktops.get(id)?.focus();
 };
+
 const split = async (direction: SplitDirection) => {
   if (!canSplit(direction)) return;
   sessionStore.split(direction);
   await nextTick();
   activeTerminal.value?.focus();
 };
+
+const splitWithSaved = (
+  anchorId: string,
+  direction: SplitDirection,
+  host: HostRecord,
+  conn: ConnectionRecord,
+) => {
+  const result = launchSavedConnection(host, conn, {
+    splitFrom: { paneId: anchorId, direction },
+    allHosts: hostStore.hostRecords,
+    secrets: secretStore.secrets,
+  });
+  if (result.kind === 'limit_reached') toast.error(t('sessions.limit'));
+  else if (result.kind === 'repair_required')
+    toast.error(t('home.repairHelp', { issue: result.issue }));
+  else if (result.kind === 'ssh_tunnel_required') {
+    toast.error(t('desktop.errors.VNC_SSH'));
+  }
+};
+
 let openedWithMenu = false;
-const openTabFromMenu = (host: Connection) => {
-  openedWithMenu = sessionStore.open(host, true);
+const openSavedFromMenu = (host: HostRecord, conn: ConnectionRecord) => {
+  const result = launchSavedConnection(host, conn, {
+    newSession: true,
+    allHosts: hostStore.hostRecords,
+    secrets: secretStore.secrets,
+  });
+  openedWithMenu = result.kind === 'opened' || result.kind === 'focused';
+  if (result.kind === 'limit_reached') toast.error(t('sessions.limit'));
+  else if (result.kind === 'repair_required')
+    toast.error(t('home.repairHelp', { issue: result.issue }));
+  else if (result.kind === 'ssh_tunnel_required') {
+    toast.error(t('desktop.errors.VNC_SSH'));
+  }
 };
 const openLocalFromMenu = (shell: LocalShell) => {
   openedWithMenu = sessionStore.openLocal(shell);
@@ -1449,6 +2247,222 @@ const focusAfterMenu = (event: Event) => {
   event.preventDefault();
   void nextTick(() => activeTerminal.value?.focus());
 };
+
+// Same-host shortcuts from desktop toolbar (SSH, Add SSH, Files, Monitoring) without disturbing desktop
+const hostHasSsh = (hostId?: string) => {
+  if (!hostId) return false;
+  const host = hostStore.hostRecords.find(h => h.id === hostId);
+  return Boolean(host?.connections.some(c => c.protocol === 'ssh' && !c.repairIssue));
+};
+
+type SshPickerState = {
+  host: HostRecord;
+  connections: ConnectionRecord[];
+  desktopSession: DesktopSession;
+  action: 'ssh' | 'files' | 'monitoring';
+};
+const sshPicker = ref<SshPickerState | null>(null);
+
+const runDesktopHostSshAction = async (
+  desktop: DesktopSession,
+  host: HostRecord,
+  conn: ConnectionRecord,
+  action: 'ssh' | 'files' | 'monitoring',
+) => {
+  if (action === 'ssh') {
+    splitWithSaved(desktop.id, 'side', host, conn);
+    return;
+  }
+  if (action === 'monitoring') {
+    const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
+    const liveSsh = sessionStore.sshSessions.find(
+      s => s.connection.id === conn.id && s.status === 'connected',
+    );
+    monitorOverride.value = {
+      connectionId: conn.id,
+      sessionId: liveSsh?.id,
+      label: summary.effectiveEndpoint,
+    };
+    monitorOpen.value = true;
+    return;
+  }
+  // Files over SSH
+  const liveSsh = sessionStore.sshSessions.find(
+    s => s.connection.id === conn.id && s.status === 'connected',
+  );
+  if (liveSsh) {
+    await openFilesForSsh(liveSsh, { splitAnchorId: desktop.id });
+  } else {
+    // Open the SSH session alongside first so Files has an active transport.
+    splitWithSaved(desktop.id, 'side', host, conn);
+    toast.info(t('files.errors.SFTP_SESSION_CLOSED'));
+  }
+};
+
+const handleDesktopSameHost = (
+  desktop: DesktopSession,
+  kind: 'ssh' | 'add-ssh' | 'files' | 'monitoring',
+) => {
+  const host = hostStore.hostRecords.find(h => h.id === desktop.hostId);
+  if (!host) return;
+  if (kind === 'add-ssh') {
+    hostEditor.value?.open(host, { addProtocol: 'ssh' });
+    return;
+  }
+  const sshConns = host.connections.filter(c => c.protocol === 'ssh' && !c.repairIssue);
+  if (!sshConns.length) {
+    hostEditor.value?.open(host, { addProtocol: 'ssh' });
+    return;
+  }
+  if (sshConns.length === 1) {
+    void runDesktopHostSshAction(desktop, host, sshConns[0], kind);
+    return;
+  }
+  sshPicker.value = { host, connections: sshConns, desktopSession: desktop, action: kind };
+};
+
+const chooseSshForDesktopAction = (conn: ConnectionRecord) => {
+  const state = sshPicker.value;
+  sshPicker.value = null;
+  if (!state) return;
+  void runDesktopHostSshAction(state.desktopSession, state.host, conn, state.action);
+};
+
+const openEditorForHintHost = (hintHost: string) => {
+  hostEditor.value?.open(undefined, { prefillAddress: hintHost, addProtocol: 'ssh' });
+};
+
+// Dependency-aware close / disconnect for shared SSH transports
+type DisconnectConfirmState = {
+  kind: 'pane' | 'tab';
+  id: string;
+  targetLabel: string;
+  desktops: number;
+  forwards: number;
+  files: number;
+  mcpShared: boolean;
+};
+const disconnectConfirm = ref<DisconnectConfirmState | null>(null);
+
+const inspectSshDependents = async (sshSessionsToClose: WorkspaceSession[]) => {
+  let desktops = 0;
+  let forwards = 0;
+  let files = 0;
+  let mcpShared = false;
+  const closingIds = new Set(sshSessionsToClose.map(s => s.id));
+  for (const s of sshSessionsToClose) {
+    if (s.kind !== 'ssh' || s.status !== 'connected') continue;
+    files += sessionStore.filesSessions.filter(
+      f => f.parentSshSessionId === s.id && !closingIds.has(f.id),
+    ).length;
+    desktops += sessionStore.desktopSessions.filter(
+      d => d.parentSshSessionId === s.id && d.status === 'connected' && !closingIds.has(d.id),
+    ).length;
+    if (mcpState.value.shared.includes(s.id)) mcpShared = true;
+    if (isTauri()) {
+      const nativeDeps = await invoke<{
+        desktopSessions?: { sessionId: string }[];
+        forwardingCount?: number;
+        mcpShared?: boolean;
+      }>('ssh_session_dependents', { sessionId: s.id }).catch(() => null);
+      if (nativeDeps) {
+        desktops = Math.max(desktops, nativeDeps.desktopSessions?.length ?? 0);
+        forwards += nativeDeps.forwardingCount ?? 0;
+        if (nativeDeps.mcpShared) mcpShared = true;
+      }
+    }
+  }
+  return { desktops, forwards, files, mcpShared };
+};
+
+const executeClosePane = async (id: string) => {
+  const wasActive = activeId.value === id;
+  const session = byId.value.get(id);
+  sessionStore.close(id);
+  if (session?.kind === 'files') {
+    await invoke('sftp_detach', { tab: id }).catch(error => {
+      filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
+    });
+  }
+  void restoreAfterClose(wasActive);
+};
+
+const executeCloseTab = async (id: string) => {
+  const wasActive = activeTab.value?.id === id;
+  const tabSessions = sessions.value.filter(s => s.tabId === id);
+  sessionStore.closeTab(id);
+  for (const s of tabSessions) {
+    if (s.kind === 'files') {
+      await invoke('sftp_detach', { tab: s.id }).catch(error => {
+        filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
+      });
+    }
+  }
+  void restoreAfterClose(wasActive);
+};
+
+const requestClosePane = async (id: string) => {
+  const session = byId.value.get(id);
+  if (session?.kind === 'ssh' && session.status === 'connected') {
+    const deps = await inspectSshDependents([session]);
+    if (deps.desktops || deps.forwards || deps.files || deps.mcpShared) {
+      disconnectConfirm.value = {
+        kind: 'pane',
+        id,
+        targetLabel: session.effectiveEndpoint || session.connection.name,
+        ...deps,
+      };
+      return;
+    }
+  }
+  await executeClosePane(id);
+};
+
+const requestCloseTab = async (id: string) => {
+  const tabSessions = sessions.value.filter(s => s.tabId === id);
+  const sshList = tabSessions.filter(s => s.kind === 'ssh' && s.status === 'connected');
+  if (sshList.length) {
+    const deps = await inspectSshDependents(sshList);
+    if (deps.desktops || deps.forwards || deps.files || deps.mcpShared) {
+      disconnectConfirm.value = {
+        kind: 'tab',
+        id,
+        targetLabel: sshList.map(s => sessionName(s)).join(', '),
+        ...deps,
+      };
+      return;
+    }
+  }
+  await executeCloseTab(id);
+};
+
+const confirmDisconnect = async () => {
+  const req = disconnectConfirm.value;
+  disconnectConfirm.value = null;
+  if (!req) return;
+  if (req.kind === 'pane') await executeClosePane(req.id);
+  else await executeCloseTab(req.id);
+};
+
+// Layout restore on empty Sessions page
+const restorePreviousLayout = async () => {
+  await Promise.all([
+    hostStore.fetchConnections().catch(() => {}),
+    secretStore.loadSecrets().catch(() => {}),
+    refreshLocalShells().catch(() => {}),
+    refreshAccount().catch(() => {}),
+  ]);
+  sessionStore.restoreLayout(hostStore.hostRecords, localShells.value, {
+    desktopEntitled: Boolean(accountStatus.value?.ultimate),
+  });
+};
+
+const restoreSkippedNotice = computed(() => {
+  const report = sessionStore.lastRestoreReport;
+  if (!report || !report.skipped) return '';
+  return t('continuity.skipped', report.skipped);
+});
+
 const searchId = ref('');
 const searchQuery = ref('');
 let searchOpener: HTMLElement | null = null;
@@ -1502,31 +2516,32 @@ onActivated(() => {
   void loadTerminalSchemes().catch(() => {});
   void loadAssistantProvider().catch(() => {});
   void refreshAccount().catch(() => {});
+  void refreshMcp().catch(() => {});
+  void hostStore.fetchConnections().catch(() => {});
 });
 const canReconnect = computed(
-  () => activeSession.value?.status === 'disconnected' || activeSession.value?.status === 'error',
+  () =>
+    isTerminalSession(activeSession.value) &&
+    (activeSession.value.status === 'disconnected' || activeSession.value.status === 'error'),
 );
 const reconnectLabel = computed(() =>
   activeSession.value?.kind === 'local' ? 'localTerminal.restart' : 'sessions.reconnect',
 );
 const restoreAfterClose = async (wasActive: boolean) => {
   await nextTick();
-  if (activeWorkspaceId.value) workspaceButton(activeWorkspaceId.value)?.focus();
-  else if (!activeId.value && workspaceTabs.value.length)
-    await selectWorkspace(workspaceTabs.value[0].id);
-  else if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
-  else if (wasActive) activeTerminal.value?.focus();
-  else document.getElementById(`session-tab-${activeTab.value?.id}`)?.focus();
-};
-const closeTab = (id: string) => {
-  const wasActive = activeTab.value?.id === id;
-  sessionStore.closeTab(id);
-  void restoreAfterClose(wasActive);
-};
-const closePane = (id: string) => {
-  const wasActive = activeId.value === id;
-  sessionStore.close(id);
-  void restoreAfterClose(wasActive);
+  if (!activeId.value) document.getElementById('terminal-browse-hosts')?.focus();
+  else if (wasActive) {
+    const s = byId.value.get(activeId.value);
+    if (isTerminalSession(s)) activeTerminal.value?.focus();
+    else if (isDesktopSession(s)) desktops.get(activeId.value)?.focus();
+    else {
+      const activeView = tabViews.value.find(v => v.id === activeTab.value?.id);
+      if (activeView) document.getElementById(activeView.buttonId)?.focus();
+    }
+  } else {
+    const activeView = tabViews.value.find(v => v.id === activeTab.value?.id);
+    if (activeView) document.getElementById(activeView.buttonId)?.focus();
+  }
 };
 
 type PasteRequest = { id: string; target: string; text?: string; commandMode: boolean };
@@ -1534,8 +2549,8 @@ const pasteRequest = shallowRef<PasteRequest>();
 const clipboardError = ref<{ id: string; message: string }>();
 const pasteTargetId = computed(() =>
   route.name === 'Terminal' &&
-  !activeWorkspaceId.value &&
-  activeSession.value?.status === 'connected'
+  isTerminalSession(activeSession.value) &&
+  activeSession.value.status === 'connected'
     ? activeId.value
     : '',
 );
@@ -1610,26 +2625,22 @@ const pasteTerminal = async (id: string, suppliedText?: string) => {
     clipboardError.value = { id, message: 'terminalShortcuts.pasteFailed' };
   }
 };
+
 const cycleTabs = async (direction: 1 | -1) => {
-  const tabsInOrder = [
-    ...tabViews.value.map(tab => ({ id: tab.id, pane: tab.focusedId })),
-    ...workspaceTabs.value.map(tab => ({ id: tab.id, pane: '' })),
-  ];
+  const tabsInOrder = tabViews.value;
   if (tabsInOrder.length < 2) return;
-  const id = activeWorkspaceId.value || activeTab.value?.id;
+  const id = activeTab.value?.id;
   const index = tabsInOrder.findIndex(tab => tab.id === id);
   if (index === -1) return;
   const target = tabsInOrder[(index + direction + tabsInOrder.length) % tabsInOrder.length];
-  if (target.pane) await selectPane(target.pane);
-  else await selectWorkspace(target.id);
-  const button = target.pane
-    ? document.getElementById(`session-tab-${target.id}`)
-    : workspaceButton(target.id);
+  await selectPane(target.focusedId);
+  const button = document.getElementById(target.buttonId);
+  const targetSession = byId.value.get(target.focusedId);
+  if (!isTerminalSession(targetSession)) button?.focus();
   button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
 const closeActiveTab = () => {
-  if (activeWorkspaceId.value) return closeWorkspace(activeWorkspaceId.value);
-  if (activeTab.value) return closeTab(activeTab.value.id);
+  if (activeTab.value) void requestCloseTab(activeTab.value.id);
 };
 
 watchEffect(() => {
@@ -1646,13 +2657,13 @@ watchEffect(() => {
   const shortcut = (id: TerminalShortcut, run: PaletteAction['run']) =>
     action(id, shortcutActionKey(id), run);
   const tabActions = [
-    ...(touchTerminal ? [] : [action('desktop', 'desktop.open', openDesktop)]),
+    ...(touchTerminal ? [] : [action('desktop', 'desktop.open', () => openQuickDesktop())]),
     shortcut('close-tab', closeActiveTab),
     shortcut('next-tab', () => cycleTabs(1)),
     shortcut('previous-tab', () => cycleTabs(-1)),
   ];
   const session = activeSession.value;
-  if (!session || activeWorkspaceId.value) {
+  if (!session || !isTerminalSession(session)) {
     paletteActions.value = tabActions;
     return;
   }
@@ -1708,7 +2719,11 @@ watchEffect(() => {
         ]
       : []),
     ...(hasSplits.value
-      ? [action('close-pane', 'terminalExperience.closeActivePane', () => closePane(session.id))]
+      ? [
+          action('close-pane', 'terminalExperience.closeActivePane', () =>
+            requestClosePane(session.id),
+          ),
+        ]
       : []),
     ...(session.kind === 'ssh'
       ? [
@@ -1725,22 +2740,36 @@ onDeactivated(() => {
   library.value?.close(true, false);
 });
 
+const latestSavedSsh = (session: TerminalSession) => {
+  if (session.kind !== 'ssh' || !session.connection.id) return undefined;
+  for (const host of hostStore.hostRecords) {
+    const conn = host.connections.find(c => c.id === session.connection.id);
+    if (conn) {
+      if (conn.repairIssue) {
+        toast.error(t('home.repairHelp', { issue: conn.repairIssue }));
+        return null;
+      }
+      return connectionToSshConnection(host, conn);
+    }
+  }
+  return hostStore.connections.find(c => c.id === session.connection.id);
+};
+
 const openPlain = () => {
   const session = activeSshSession.value;
   if (!session) return;
-  const host =
-    hostStore.connections.find(c => c.id === session.connection.id) ?? session.connection;
+  const host = latestSavedSsh(session);
+  if (host === null) return;
+  const resolved = host ?? session.connection;
   if (session.status === 'connected') {
-    if (!sessionStore.open(host, true)) toast.error(t('sessions.limit'));
-  } else sessionStore.reconnect(session.id, host, 'plain');
+    if (!sessionStore.open(resolved, true)) toast.error(t('sessions.limit'));
+  } else sessionStore.reconnect(session.id, resolved, 'plain');
 };
 function reconnect() {
   const session = activeSession.value;
-  if (!session) return;
-  const saved =
-    session.kind === 'ssh'
-      ? hostStore.connections.find(connection => connection.id === session.connection.id)
-      : undefined;
+  if (!session || !isTerminalSession(session)) return;
+  const saved = latestSavedSsh(session);
+  if (saved === null) return;
   sessionStore.reconnect(session.id, saved);
 }
 </script>
@@ -1779,6 +2808,23 @@ function reconnect() {
   height: 100%;
   min-height: 0;
   flex-direction: column;
+}
+
+.restore-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  background: hsl(var(--surface));
+}
+
+.restore-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .terminal-columns {
@@ -1879,7 +2925,7 @@ function reconnect() {
 }
 
 .session-tab-select {
-  max-width: 150px;
+  max-width: 190px;
   overflow: hidden;
   padding: 4px 7px;
   font-size: 13px;
@@ -1910,6 +2956,14 @@ function reconnect() {
   border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
   background: hsl(var(--background));
   overflow-wrap: anywhere;
+}
+
+.session-target-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .session-header strong {
@@ -1969,7 +3023,7 @@ function reconnect() {
   min-width: 0;
   flex: 1;
   overflow: auto;
-  background: hsl(var(--terminal-background));
+  background: hsl(var(--background));
 }
 .terminal-grid {
   position: relative;
@@ -2023,12 +3077,18 @@ function reconnect() {
     transition: none;
   }
 }
+
 .terminal-pane {
   position: absolute;
   display: flex;
   min-width: 0;
   flex-direction: column;
   overflow: hidden;
+  background: hsl(var(--background));
+}
+.terminal-pane[data-kind='ssh'],
+.terminal-pane[data-kind='local'] {
+  background: hsl(var(--terminal-background));
 }
 .terminal-pane[data-split='true'] {
   border: 1px solid hsl(var(--border));
@@ -2038,17 +3098,32 @@ function reconnect() {
   min-width: 0;
   min-height: 30px;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   border-block-end: 1px solid hsl(var(--border));
   background: hsl(var(--surface));
-  padding-inline: 3px;
+  padding-inline: 4px;
+}
+.pane-title-btn {
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-start;
+  flex-shrink: 0;
+}
+.pane-endpoint {
+  min-width: 0;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+}
+.pane-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
 }
 .terminal-pane[data-focused='true'] .pane-header {
   border-block-end-color: hsl(var(--ring));
   background: hsl(var(--accent));
-}
-.pane-header button:last-child {
-  margin-inline-start: auto;
 }
 .recording-dot {
   display: inline-block;
@@ -2059,9 +3134,29 @@ function reconnect() {
 }
 .pane-viewport {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
 }
+
+.split-separator {
+  position: absolute;
+  z-index: 6;
+  background: transparent;
+}
+.split-separator--side {
+  cursor: col-resize;
+}
+.split-separator--below {
+  cursor: row-resize;
+}
+.split-separator:hover,
+.split-separator:focus-visible {
+  background: hsl(var(--ring) / 0.45);
+  outline: none;
+}
+
 .terminal-transfer-notice {
   display: flex;
   align-items: center;
@@ -2159,6 +3254,17 @@ function reconnect() {
   padding-inline-end: 0;
 }
 
+.dock-scope-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  font-size: 12px;
+}
+
 .terminal-dock-body {
   display: flex;
   flex-direction: column;
@@ -2185,6 +3291,20 @@ function reconnect() {
 
 .terminal-dock-content p {
   color: hsl(var(--muted-foreground));
+}
+
+.picker-option {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--card));
+  text-align: start;
+}
+
+.picker-option:hover {
+  background: var(--list-hover-bg);
 }
 
 @media (max-width: 820px) {

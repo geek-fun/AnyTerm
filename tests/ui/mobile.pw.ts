@@ -33,14 +33,14 @@ test('phone retains separate SSH drafts across host navigation and rotation', as
   await connect(page);
   const draft = page.getByRole('textbox', { name: 'Command draft' });
   await draft.fill('echo first');
-  await button(page, 'New terminal session').tap();
+  await button(page, 'New session').tap();
   await page.getByRole('menuitem', { name: 'Example host' }).tap();
   await expect(page.locator('.session-tab')).toHaveCount(2);
   await expect(draft).toHaveValue('');
   await draft.fill('echo second');
   await page.getByRole('link', { name: 'Browse hosts' }).tap();
-  await expect(button(page, 'Open Example host')).toBeVisible();
-  await page.getByRole('link', { name: 'Terminal', exact: true }).tap();
+  await expect(button(page, 'Choose SSH connection for Example host')).toBeVisible();
+  await page.getByRole('link', { name: 'Sessions', exact: true }).tap();
   await expect(draft).toHaveValue('echo second');
   await page.setViewportSize({ width: 844, height: 390 });
   await page.locator('.session-tab-select').first().tap();
@@ -175,7 +175,7 @@ test.describe('tablet', () => {
     await expect(page.locator('.sidebar')).toBeVisible();
     await page.getByRole('link', { name: 'Agents', exact: true }).tap();
     await expect(page.locator('#audit-title')).toBeVisible();
-    await page.getByRole('link', { name: 'Terminal', exact: true }).tap();
+    await page.getByRole('link', { name: 'Sessions', exact: true }).tap();
     await expect(page.locator('.session-tab')).toHaveCount(1);
   });
 });

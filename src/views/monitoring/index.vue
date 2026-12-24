@@ -31,7 +31,21 @@
     <div v-else class="monitor-content">
       <section v-if="selected" class="monitor-detail" aria-labelledby="monitored-host">
         <div class="section-heading monitor-heading">
-          <h2 id="monitored-host">{{ selected.name }}</h2>
+          <div class="min-w-0">
+            <h2 id="monitored-host">{{ selected.name }}</h2>
+            <p class="truncate text-xs text-muted-foreground">
+              {{
+                [
+                  selected.environment,
+                  selected.username
+                    ? `${selected.username}@${selected.host}:${selected.port}`
+                    : `${selected.host}:${selected.port}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              }}
+            </p>
+          </div>
           <select
             v-model.number="range"
             class="ui-field chart-range"

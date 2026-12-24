@@ -26,7 +26,7 @@ const events = (page: Page) =>
 const standalone = async (page: Page, ultimate = true) => {
   await page.addInitScript(installDesktopFixture, { ultimate });
   await page.goto('/');
-  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
   await page.getByRole('button', { name: 'Remote desktop', exact: true }).click();
 };
 
@@ -51,7 +51,7 @@ test('checks the certificate before connecting and preserves account, profile an
   await page.getByLabel('Host', { exact: true }).fill('rdp.example.test');
   await page.getByLabel('Windows account').fill('EXAMPLE\\user');
   await page.getByLabel('Password', { exact: true }).fill('one-use');
-  await page.getByRole('button', { name: 'Save profile' }).click();
+  await page.getByRole('button', { name: 'Save to Hosts' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved');
   const saved = await calls(page, 'save_desktop_profile');
   expect(saved).toHaveLength(1);
@@ -134,12 +134,10 @@ for (const compact of [false, true]) {
         .click();
       const terminal = page.locator('.xterm-helper-textarea');
       await expect(terminal).toBeFocused();
-      await page
-        .getByRole('button', { name: compact ? '新建终端会话' : 'New terminal session' })
-        .click();
+      await page.getByRole('button', { name: compact ? '新建会话' : 'New session' }).click();
       await page.getByRole('menuitem', { name: compact ? '远程桌面' : 'Remote desktop' }).click();
-      await expect(page.getByLabel(compact ? '主机' : 'Host', { exact: true })).toBeDisabled();
       const setup = page.locator('.setup');
+      await expect(setup.getByLabel(compact ? '主机' : 'Host', { exact: true })).toBeDisabled();
       await setup.getByRole('combobox').last().selectOption({ label: 'Example keychain' });
       await defer(page);
       await setup.getByRole('button', { name: compact ? '连接' : 'Connect', exact: true }).click();
@@ -249,7 +247,7 @@ test('allows metadata-only profiles and cancels pending sessions without revivin
   await page.getByRole('button', { name: 'RDP', exact: true }).click();
   await page.getByLabel('Host', { exact: true }).fill('host.example.test');
   await page.getByLabel('Windows account').fill('demo');
-  await page.getByRole('button', { name: 'Save profile' }).click();
+  await page.getByRole('button', { name: 'Save to Hosts' }).click();
   await expect(page.getByRole('status')).toHaveText('Saved');
   const connect = page.getByRole('button', { name: 'Connect', exact: true });
   await connect.click();
@@ -287,7 +285,7 @@ test('keeps RDP device consent session-only and uses explicit clipboard actions'
   await expect(page.getByLabel('Resolution')).toBeDisabled();
   await page.getByRole('button', { name: 'Choose folder' }).click();
   await expect(page.getByText('Reports')).toBeVisible();
-  await page.getByRole('button', { name: 'Save profile' }).click();
+  await page.getByRole('button', { name: 'Save to Hosts' }).click();
   const saved = await calls(page, 'save_desktop_profile');
   expect(saved[0]).toMatchObject({ profile: { preferences: { span: true, sound: true } } });
   expect(JSON.stringify(saved)).not.toMatch(/session-grant|Reports|microphone/);
@@ -416,11 +414,11 @@ test('restores a spanned desktop and reports microphone access in a compact Chin
       metadata: { currentWindow: { label: 'main' } },
     }),
   );
-  await page.getByRole('link', { name: '终端', exact: true }).click();
+  await page.getByRole('link', { name: '会话', exact: true }).click();
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('远程桌面').click();
   await button('RDP').click();
-  await page.getByLabel('主机', { exact: true }).fill('windows.test');
+  await page.locator('.setup').getByLabel('主机', { exact: true }).fill('windows.test');
   await page.getByLabel('Windows 账户').fill('user');
   await page.getByLabel('密码', { exact: true }).fill('fixture');
   const expand = button('显示器、音频与文件夹');

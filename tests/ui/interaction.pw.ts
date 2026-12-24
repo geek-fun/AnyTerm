@@ -4,7 +4,7 @@ import { installDesktopFixture } from './desktop-fixture';
 const openHome = async (page: Page, failInitialHostLoad = false) => {
   await page.addInitScript(installDesktopFixture, { failInitialHostLoad });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Hosts', exact: true })).toBeVisible();
   if (!failInitialHostLoad)
     await expect(page.getByText('Example host', { exact: true })).toBeVisible();
 };
@@ -74,7 +74,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   await expect.poll(() => pressOpacity(add)).not.toBe('0');
   expect(await add.boundingBox()).toEqual(initialSize);
   await expect(page.getByRole('menu')).toBeHidden();
-  await page.getByRole('heading', { name: 'Home', exact: true }).hover();
+  await page.getByRole('heading', { name: 'Hosts', exact: true }).hover();
   await page.mouse.up();
   await expect(page.getByRole('menu')).toBeHidden();
   await expect.poll(() => pressOpacity(add)).toBe('0');
@@ -129,7 +129,7 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   ).toBeVisible();
   await expectSingleFocus(host.getByRole('textbox', { name: 'Name', exact: true }));
   await page.keyboard.press('Tab');
-  await expectSingleFocus(host.getByRole('textbox', { name: 'Host', exact: true }));
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Default address', exact: true }));
   await page.keyboard.press('Escape');
   await expect(host).toBeHidden();
   await expect(add).toBeFocused();
@@ -198,6 +198,7 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
     await page.getByRole('menuitem', { name: addHost, exact: true }).click();
 
     const host = page.getByRole('dialog', { name: addHost, exact: true });
+    await host.getByRole('button', { name: language === 'zhCN' ? '添加 SSH' : 'Add SSH' }).click();
     await host.getByRole('combobox', { name: authentication }).click();
     await page.getByRole('option', { name: savedKey, exact: true }).click();
     const action = host.getByRole('button', { name: addKeychain, exact: true });
@@ -245,7 +246,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(save).toBeEnabled();
   const originalAction = await save.boundingBox();
   const originalCancel = await cancel.boundingBox();
-  const command = 'save_host';
+  const command = 'save_host_record';
   await holdRequest(page, command);
   await save.click();
   const pending = dialog.getByRole('button', { name: 'Saving…', exact: true });
@@ -260,7 +261,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(spinner).toHaveCSS('animation-name', 'none');
   await expect(pending).toHaveAccessibleName('Saving…');
   await expect.poll(() => callCount(page, command)).toBe(1);
-  await dialog.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit());
+  await dialog.locator('#conn-name').dispatchEvent('keydown', { key: 'Enter', bubbles: true });
   expect(await callCount(page, command)).toBe(1);
   await finishRequest(page, command, 'Could not save');
   await expect(dialog.getByRole('alert')).toHaveText('Could not save the changes. Try again.');
@@ -295,7 +296,7 @@ test('a failed load keeps the banner and action stable through retry', async ({ 
   const retry = notice.getByRole('button', { name: 'Retry' });
   await expect(retry).toBeEnabled();
   const original = await retry.boundingBox();
-  const command = 'list_hosts';
+  const command = 'list_host_records';
   await holdRequest(page, command);
   await retry.click();
   const pending = notice.getByRole('button', { name: 'Loading…' });
@@ -466,7 +467,7 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   };
 
   await openHome(page);
-  await expect(page.getByRole('heading', { name: 'Home', exact: true })).not.toHaveCSS(
+  await expect(page.getByRole('heading', { name: 'Hosts', exact: true })).not.toHaveCSS(
     'cursor',
     'pointer',
   );
@@ -484,6 +485,7 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   await addHostItem.click();
 
   const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
+  await dialog.getByRole('button', { name: 'Add SSH' }).click();
   const routeTab = dialog.getByRole('tab', { name: 'Route', exact: true });
   await expectPointer(routeTab);
   await routeTab.click();

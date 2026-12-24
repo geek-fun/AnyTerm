@@ -125,7 +125,7 @@ test('pauses SSH monitoring when switching to a local shell and resumes on retur
   await expect.poll(() => argsFor(page, 'ssh_monitor_stop')).toHaveLength(1);
 
   await page
-    .getByRole('group', { name: 'Terminal sessions' })
+    .getByRole('group', { name: 'Active sessions' })
     .getByRole('button', { name: 'Example host', exact: true })
     .click();
   await expect(monitor).toHaveAttribute('aria-expanded', 'true');
