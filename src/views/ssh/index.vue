@@ -335,62 +335,78 @@
           "
         >
           <div class="session-header">
-            <div class="session-target-summary">
-              <Badge v-if="activeSession.kind === 'local'" variant="secondary" class="text-[11px]">
-                {{ $t('sessions.localShellBadge') }}
-              </Badge>
-              <Badge v-else-if="activeSession.environment" variant="outline" class="text-[11px]">
-                {{ activeSession.environment }}
-              </Badge>
-              <strong>{{ activeTargetEndpoint }}</strong>
-              <span v-if="activeTargetRoute" class="text-xs text-muted-foreground">
-                · {{ activeTargetRoute }}
-              </span>
-              <Badge
-                v-if="activeSession.kind === 'ssh' && activeSession.restoreKind === 'tmux'"
-                variant="outline"
-                class="text-[11px]"
+            <div class="session-identity">
+              <div
+                class="session-target-summary"
+                :title="[activeTargetEndpoint, activeTargetRoute].filter(Boolean).join(' · ')"
               >
-                {{ $t('sessions.tmuxReattachBadge') }}
-              </Badge>
-              <Badge
-                v-else-if="activeSession.kind === 'ssh' && activeSession.restoreKind === 'fresh'"
-                variant="outline"
-                class="text-[11px]"
-              >
-                {{ $t('sessions.freshShellBadge') }}
-              </Badge>
-            </div>
-            <div class="session-actions">
-              <span
-                class="status"
-                :data-tone="sessionStatusTone(activeSession.status)"
-                role="status"
-              >
-                {{
-                  $t(
-                    activeSession.kind === 'local'
-                      ? `localTerminal.status.${activeSession.status}`
-                      : `sessions.status.${activeSession.status}`,
-                  )
-                }}
-              </span>
-              <Button
-                v-if="canReconnect"
-                type="button"
-                size="sm"
-                variant="outline"
-                @click="reconnect"
-              >
-                {{ $t(reconnectLabel) }}
-              </Button>
-              <Button
-                v-if="canReconnect && activeSshSession?.tmux"
-                variant="outline"
-                size="sm"
-                @click="openPlain"
-                >{{ $t('continuity.plain') }}</Button
-              >
+                <Badge
+                  v-if="activeSession.kind === 'local'"
+                  variant="secondary"
+                  class="text-[11px] shrink-0"
+                >
+                  {{ $t('sessions.localShellBadge') }}
+                </Badge>
+                <Badge
+                  v-else-if="activeSession.environment"
+                  variant="outline"
+                  class="text-[11px] shrink-0"
+                >
+                  {{ activeSession.environment }}
+                </Badge>
+                <strong class="session-target-endpoint">{{ activeTargetEndpoint }}</strong>
+                <span
+                  v-if="activeTargetRoute"
+                  class="session-target-route text-xs text-muted-foreground"
+                >
+                  · {{ activeTargetRoute }}
+                </span>
+                <Badge
+                  v-if="activeSession.kind === 'ssh' && activeSession.restoreKind === 'tmux'"
+                  variant="outline"
+                  class="text-[11px] shrink-0"
+                >
+                  {{ $t('sessions.tmuxReattachBadge') }}
+                </Badge>
+                <Badge
+                  v-else-if="activeSession.kind === 'ssh' && activeSession.restoreKind === 'fresh'"
+                  variant="outline"
+                  class="text-[11px] shrink-0"
+                >
+                  {{ $t('sessions.freshShellBadge') }}
+                </Badge>
+              </div>
+              <div class="session-actions">
+                <span
+                  class="status"
+                  :data-tone="sessionStatusTone(activeSession.status)"
+                  role="status"
+                >
+                  {{
+                    $t(
+                      activeSession.kind === 'local'
+                        ? `localTerminal.status.${activeSession.status}`
+                        : `sessions.status.${activeSession.status}`,
+                    )
+                  }}
+                </span>
+                <Button
+                  v-if="canReconnect"
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  @click="reconnect"
+                >
+                  {{ $t(reconnectLabel) }}
+                </Button>
+                <Button
+                  v-if="canReconnect && activeSshSession?.tmux"
+                  variant="outline"
+                  size="sm"
+                  @click="openPlain"
+                  >{{ $t('continuity.plain') }}</Button
+                >
+              </div>
             </div>
             <div
               v-if="isTerminalSession(activeSession)"
@@ -2611,13 +2627,21 @@ const pasteTerminal = async (id: string, suppliedText?: string) => {
         ? invoke<string>('read_terminal_clipboard')
         : navigator.clipboard.readText()));
     if (pasteRequest.value !== request) return;
+    if (!text) {
+      cancelPaste();
+      return;
+    }
+    if (!request.commandMode) {
+      await terminalFor(id)?.flushPendingOutput();
+      if (pasteRequest.value !== request) return;
+    }
     if (request.commandMode !== terminalFor(id)?.commandMode) return cancelPaste();
-    if (!request.commandMode && text && /[\r\n]/.test(text)) {
+    if (!request.commandMode && /[\r\n]/.test(text)) {
       pasteDialogTarget = id;
       pasteRequest.value = { ...request, text };
     } else {
       cancelPaste();
-      if (text) terminalFor(id)?.pasteClipboard(text);
+      terminalFor(id)?.pasteClipboard(text);
     }
   } catch {
     if (pasteRequest.value !== request) return;
@@ -2958,12 +2982,38 @@ function reconnect() {
   overflow-wrap: anywhere;
 }
 
+.session-identity {
+  display: flex;
+  flex: 1 1 250px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .session-target-summary {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.session-target-endpoint {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-target-route {
+  min-width: 0;
+  flex: 0 2 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .session-header strong {
@@ -2972,6 +3022,7 @@ function reconnect() {
 
 .session-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 10px;
 }

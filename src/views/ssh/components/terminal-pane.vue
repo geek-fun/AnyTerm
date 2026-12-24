@@ -861,10 +861,25 @@ const releaseChannel = () => {
   (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
 };
 
+const flushWaiters = new Set<() => void>();
+const flushPendingOutput = () => {
+  if (disposed) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const finish = () => {
+      flushWaiters.delete(finish);
+      resolve();
+    };
+    flushWaiters.add(finish);
+    terminal.write('', finish);
+  });
+};
+
 const insertSuggestion = async (command: string) => {
   const connectionId = props.session.kind === 'ssh' ? props.session.connection.id : 'local';
   const drafting = commandMode.value;
   if (!connectionId || !canPaste()) throw new Error('SSH_SESSION_NOT_FOUND');
+  if (!drafting && props.session.kind === 'ssh') await flushPendingOutput();
+  if (!canPaste() || drafting !== commandMode.value) throw new Error('SSH_SESSION_NOT_FOUND');
   if (!drafting && props.session.kind === 'ssh' && !terminal.modes.bracketedPasteMode)
     throw new Error('ASSISTANT_PASTE_UNAVAILABLE');
   await invoke('validate_assistant_suggestion', { connectionId, sessionId, command });
@@ -893,6 +908,7 @@ defineExpose({
   insertCommand,
   selection,
   canPaste,
+  flushPendingOutput,
   pasteClipboard,
   receiveBroadcast,
   search,
@@ -913,6 +929,7 @@ defineExpose({
 
 onUnmounted(() => {
   disposed = true;
+  for (const finish of Array.from(flushWaiters)) finish();
   disposeSelection?.();
   keyboard?.dispose();
   window.removeEventListener('blur', clearModifier);
