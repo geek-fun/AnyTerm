@@ -63,7 +63,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
 .dialog-close-button {
   position: absolute;
   inset-block-start: 10px;
-  inset-inline-end: 10px;
+  right: 10px;
   display: grid;
   inline-size: 28px;
   block-size: 28px;

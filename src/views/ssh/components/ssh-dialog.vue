@@ -23,22 +23,6 @@
         </TabsList>
         <TabsContent value="connection">
           <form id="host-connection-form" class="grid gap-4" @submit.prevent="save">
-            <div v-if="!touchTerminal" class="grid gap-1.5">
-              <Label for="conn-import">{{ $t('sshRoute.importHost') }}</Label>
-              <Select :disabled="busy || !aliases.length" @update:model-value="importHost">
-                <SelectTrigger id="conn-import">
-                  <SelectValue :placeholder="$t('sshRoute.chooseAlias')" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem v-for="entry in aliases" :key="entry.host" :value="entry.host">
-                    {{ entry.host }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <p v-if="importError" role="status" class="text-xs text-muted-foreground">
-                {{ importError }}
-              </p>
-            </div>
             <div class="grid gap-1.5">
               <Label for="conn-name">{{ $t('ssh.name') }}</Label>
               <Input id="conn-name" v-model="form.name" :disabled="busy" required />
@@ -608,37 +592,9 @@ const dropJump = (to: number) => {
   dragIndex.value = undefined;
 };
 
-type Alias = {
-  host: string;
-  hostName?: string;
-  port?: number;
-  user?: string;
-  identityFile?: string;
-  keepaliveSeconds?: number;
-  sshOptions?: string[];
-};
 const availableMethods: readonly SshAuthMethod[] = touchTerminal
   ? sshAuthMethods.filter(method => method !== 'agent' && method !== 'keyFile')
   : sshAuthMethods;
-const aliases = ref<Alias[]>([]);
-const importError = ref('');
-const importHost = (alias: unknown) => {
-  const entry = aliases.value.find(item => item.host === alias);
-  if (!entry) return;
-  const path = entry.identityFile;
-  changeMethod(path ? 'keyFile' : 'agent');
-  keepalive.value = entry.keepaliveSeconds ?? '';
-  form.value = {
-    ...form.value,
-    name: form.value.name || entry.host,
-    host: entry.hostName || entry.host,
-    port: entry.port ?? 22,
-    username: entry.user ?? form.value.username,
-    identityFile: path ?? null,
-    sshOptions: entry.sshOptions ?? [],
-  };
-};
-
 const fingerprint = ref<string | null>();
 const trustError = ref('');
 const confirmUnpin = ref(false);
@@ -685,7 +641,7 @@ const clearKey = async () => {
 };
 const restoreKeyFocus = (event: Event) => {
   event.preventDefault();
-  (document.getElementById('host-key-clear') ?? document.getElementById('conn-import'))?.focus();
+  (document.getElementById('host-key-clear') ?? document.getElementById('conn-host'))?.focus();
 };
 const saving = ref(false);
 const testing = ref(false);
@@ -799,12 +755,6 @@ const open = (connection?: Connection) => {
   }
   activeTab.value = 'connection';
   selectedJump.value = undefined;
-  aliases.value = [];
-  importError.value = '';
-  if (!touchTerminal)
-    void invoke<Alias[]>('list_ssh_config_hosts')
-      .then(result => (aliases.value = result ?? []))
-      .catch(() => (importError.value = t('sshRoute.importFailed')));
   void invoke<boolean>('ssh_route_allowed')
     .then(result => (routeAllowed.value = result !== false))
     .catch(() => {});

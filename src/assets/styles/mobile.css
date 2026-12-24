@@ -170,13 +170,7 @@ html[data-mobile] [data-session] .vault-notice + .app-main-body {
     border-block-end: 0;
     border-block-start: 1px solid var(--workspace-divider);
   }
-  html[data-mobile]
-    :is(
-      .sidebar-heading,
-      .sidebar-traffic-inset,
-      .sidebar .aside-liquid-bar,
-      .sidebar .aside-liquid-wash
-    ),
+  html[data-mobile] :is(.sidebar-heading, .sidebar .aside-liquid-bar, .sidebar .aside-liquid-wash),
   html[data-mobile] [data-session] .sidebar,
   html[data-mobile] [data-session] .app-main-bar-title {
     display: none;
@@ -272,7 +266,7 @@ html[data-mobile] [data-session] .vault-notice + .app-main-body {
 html[data-mobile] .app-shell[data-session][data-short] {
   grid-template-columns: minmax(0, 1fr);
 }
-html[data-mobile] [data-session][data-short] :is(.sidebar, .app-main-bar-title),
+html[data-mobile] [data-session][data-short] :is(.sidebar, .sidebar-heading, .app-main-bar-title),
 html[data-mobile] [data-short] .command-meta:not(:has([role='alert'])),
 html[data-mobile] [data-short] .terminal-session .session-header:has(.status[data-tone='success']) {
   display: none;

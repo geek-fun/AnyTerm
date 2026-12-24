@@ -12,7 +12,7 @@ test('keychain edits keep the stored credential without a plaintext response or 
     .click();
   const dialog = page.getByRole('dialog', { name: 'Edit keychain' });
   await expect(dialog.getByLabel('Password', { exact: true })).toHaveValue('');
-  await dialog.getByLabel('Key Name').fill('Renamed keychain');
+  await dialog.getByLabel('Keychain name').fill('Renamed keychain');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText('Renamed keychain', { exact: true })).toBeVisible();

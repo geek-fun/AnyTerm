@@ -147,9 +147,16 @@ test('add dialog titles reuse action icons and their fields have one focus strok
       .getByRole('heading', { name: 'Add keychain' })
       .locator('svg.lucide-key-round[aria-hidden="true"]'),
   ).toBeVisible();
-  await expectSingleFocus(keychain.getByRole('textbox', { name: 'Key Name' }));
-  await keychain.getByRole('tab', { name: 'SSH key' }).click();
-  const privateKey = keychain.getByRole('textbox', { name: 'Private Key' });
+  await expectSingleFocus(keychain.getByRole('textbox', { name: 'Keychain name' }));
+  const type = keychain.getByRole('combobox', { name: 'Credential type' });
+  await expect(type).toHaveText('Username and password');
+  await page.keyboard.press('Tab');
+  await expectSingleFocus(type);
+  await page.keyboard.press('Space');
+  await page.getByRole('option', { name: 'SSH key' }).click();
+  await expect(type).toHaveText('SSH key');
+  await expect(type).toBeFocused();
+  const privateKey = keychain.getByRole('textbox', { name: 'Private key' });
   await privateKey.click();
   await expectSingleFocus(privateKey);
   await page.emulateMedia({ forcedColors: 'active' });
@@ -208,6 +215,9 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
 
     const keychain = page.getByRole('dialog', { name: addKeychain, exact: true });
     await expect(keychain).toBeVisible();
+    await expect(keychain.getByRole('combobox')).toHaveText(
+      language === 'zhCN' ? 'SSH 密钥' : 'SSH key',
+    );
     await page.keyboard.press('Escape');
     await expect(keychain).toBeHidden();
     await expect(action).toBeFocused();
@@ -264,7 +274,7 @@ test('keychain validation focuses and identifies the first invalid field', async
   await openHome(page);
   await page.getByRole('button', { name: 'Add keychain', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add keychain' });
-  const name = dialog.getByRole('textbox', { name: 'Key Name' });
+  const name = dialog.getByRole('textbox', { name: 'Keychain name' });
   await name.fill('   ');
   const outline = await name.evaluate(el => getComputedStyle(el).outlineColor);
   await name.press('Enter');
@@ -325,7 +335,7 @@ test('the sidebar reverses from an intermediate width and keeps compact page hei
   page,
 }) => {
   await openHome(page);
-  const toggle = page.getByRole('button', { name: /sidebar/ });
+  const toggle = page.locator('button[aria-controls="app-navigation"]');
   const sidebar = page.locator('.sidebar');
   const initial = (await sidebar.boundingBox())!.width;
   const points = await sampleWidths(toggle, '.sidebar');
@@ -340,7 +350,9 @@ test('the sidebar reverses from an intermediate width and keeps compact page hei
   await page.setViewportSize({ width: 385, height: 641 });
   const main = page.getByRole('main');
   const top = (await main.boundingBox())!.y;
+  await expect(toggle).toHaveAccessibleName('Show navigation labels');
   await toggle.press('Space');
+  await expect(toggle).toHaveAccessibleName('Hide navigation labels');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect((await main.boundingBox())!.y).toBe(top);
   await expect(toggle).toBeFocused();
@@ -518,4 +530,73 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   await aboutLink.click();
   await expectPointer(page.getByRole('switch', { name: 'Check for updates at startup' }));
   await expect(page.getByRole('button', { name: 'Check now' })).not.toHaveCSS('cursor', 'pointer');
+});
+
+test('keychain type is a single choice and only the visible credential is submitted', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await openHome(page);
+  const opener = page.getByRole('button', { name: 'Add keychain', exact: true });
+  await opener.click();
+  const dialog = page.getByRole('dialog', { name: 'Add keychain' });
+  const name = dialog.getByLabel('Keychain name');
+  const type = dialog.getByRole('combobox', { name: 'Credential type' });
+  await expect(dialog.getByRole('tablist')).toHaveCount(0);
+  await expect(type).toHaveText('Username and password');
+  await name.fill('Test credential');
+  await dialog.getByLabel('Password', { exact: true }).fill('discarded fixture');
+  await type.hover();
+  await page.mouse.down();
+  await expect.poll(() => pressOpacity(page.locator('#secret-type'))).toBe('1');
+  await page.mouse.up();
+  const option = page.getByRole('option');
+  await expect(option).toHaveText([
+    'Username and password',
+    'SSH key',
+    'Key passphrase',
+    'One-time code',
+  ]);
+  await expect(page.getByRole('option', { selected: true })).toHaveText('Username and password');
+  await page.keyboard.press('End');
+  await expect(option.last()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(type).toHaveText('One-time code');
+  await expectSingleFocus(type);
+  await expect(dialog.locator('#secret-password')).toHaveCount(0);
+  await dialog.getByLabel('Base32 setup key').fill('JBSWY3DPEHPK3PXP');
+  await type.click();
+  await page.getByRole('option', { name: 'Key passphrase' }).click();
+  await expect(dialog.locator('#secret-otp-seed')).toHaveCount(0);
+  await expect(name).toHaveValue('Test credential');
+  const passphrase = dialog.getByLabel('Key passphrase', { exact: true });
+  await passphrase.fill('fixture passphrase');
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  const bounds = await save.boundingBox();
+  await holdRequest(page, 'save_keychain');
+  await save.click();
+  const pending = dialog.getByRole('button', { name: 'Saving…' });
+  await expect(pending).toBeDisabled();
+  await expect(type).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(bounds);
+  await name.evaluate(input => input.closest('form')?.requestSubmit());
+  expect(await callCount(page, 'save_keychain')).toBe(1);
+  await finishRequest(page, 'save_keychain', 'fixture failure');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(type).toBeEnabled();
+  await expect(passphrase).toHaveValue('fixture passphrase');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+  const payload = await page.evaluate(
+    () => window.anytermFixture.arguments.find(([command]) => command === 'save_keychain')?.[1],
+  );
+  expect(payload).toMatchObject({
+    keychain: {
+      type: 'KEY_PASSPHRASE',
+      material: { kind: 'KEY_PASSPHRASE', passphrase: 'fixture passphrase' },
+    },
+  });
+  expect(payload).not.toHaveProperty('keychain.otp');
+  expect(payload).not.toHaveProperty('keychain.material.password');
 });

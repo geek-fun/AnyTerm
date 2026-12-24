@@ -827,7 +827,6 @@ pub fn run() {
             ssh_host_fingerprint,
             unpin_ssh_host,
             #[cfg(desktop)]
-            host_transfer::list_ssh_config_hosts,
             host_transfer::host_import_sources,
             host_transfer::preview_host_import,
             host_transfer::import_hosts,

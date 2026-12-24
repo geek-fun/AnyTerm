@@ -6,10 +6,10 @@
     :data-touch="touchTerminal || undefined"
     class="app-shell"
     :class="{ 'app-shell--ready': shellReady }"
+    :data-traffic-lights="reserveTrafficLights || undefined"
     :data-sidebar-collapsed="app.sidebarCollapsed"
     :data-pane-open="rightPane.config.value.open || undefined"
     :style="{
-      '--app-traffic-light-clearance': trafficLightClearance,
       '--right-pane-gap': rightPane.config.value.open ? `${rightPane.config.value.gapPx}px` : '0px',
       '--right-pane-track': rightPane.config.value.open ? rightPane.config.value.widthCss : '0px',
       '--right-pane-surface-width': rightPane.config.value.open
@@ -17,11 +17,7 @@
         : lastRightPaneWidthCss,
     }"
   >
-    <AppSidebar
-      :reserve-traffic-lights="reserveTrafficLights"
-      :compact-mac-clearance="compactMacClearance"
-      :show-compact-window-controls="compactShell && showWindowControls"
-    />
+    <AppSidebar :show-compact-window-controls="compactShell && showWindowControls" />
     <div
       ref="mainTrack"
       class="app-main-track"
@@ -174,15 +170,9 @@ const { isMac, platformReady } = usePlatform();
 const { isFullscreen } = useWindowControls();
 
 const reserveTrafficLights = computed(() =>
-  shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value, !compactShell.value),
-);
-const compactMacClearance = computed(() =>
-  shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value, compactShell.value),
+  shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value),
 );
 const showWindowControls = computed(() => !touchTerminal && platformReady.value && !isMac.value);
-const trafficLightClearance = computed(() =>
-  reserveTrafficLights.value && app.sidebarCollapsed ? '32px' : '0px',
-);
 const pageTitle = computed(() =>
   typeof route.meta.titleKey === 'string' ? t(route.meta.titleKey) : 'AnyTerm',
 );
@@ -500,6 +490,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .app-shell {
   --sidebar-width: 178px;
+  --sidebar-toggle-start: 10px;
+  --sidebar-toggle-size: 32px;
+  --sidebar-controls-end: calc(var(--sidebar-toggle-start) + var(--sidebar-toggle-size));
   --sidebar-duration: 200ms;
   --sidebar-easing: cubic-bezier(0.22, 1, 0.36, 1);
   --right-pane-duration: 220ms;
@@ -510,6 +503,10 @@ onBeforeUnmount(() => {
   background: hsl(var(--chrome));
 }
 
+.app-shell[data-traffic-lights] {
+  --sidebar-toggle-start: 84px;
+}
+
 .app-shell[data-touch] {
   position: fixed;
   inset-inline: 0;
@@ -518,6 +515,13 @@ onBeforeUnmount(() => {
 .app-shell[data-sidebar-collapsed='true'] {
   --sidebar-width: 52px;
   --sidebar-duration: 150ms;
+}
+
+@media (min-width: 791px) {
+  .app-shell[data-traffic-lights] {
+    /* The fixed window controls extend past the narrow icon rail. */
+    --app-bar-inset: max(14px, calc(var(--sidebar-controls-end) + 8px - var(--sidebar-width)));
+  }
 }
 
 .app-main-track {

@@ -253,6 +253,7 @@ test('landscape software keyboard preserves multiple PTY rows and restores the s
   await connect(page);
   await button(page, 'Terminal Mode').tap();
   await page.setViewportSize({ width: 822, height: 155 });
+  await expect(page.locator('.sidebar-heading')).toBeHidden();
   await expect(page.locator('.session-header')).toBeHidden();
   await expect(button(page, 'Ctrl+C')).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('link', { name: 'Browse hosts' })).toBeInViewport({ ratio: 1 });
@@ -436,4 +437,51 @@ test('the Chinese host editor explains unsupported authentication on a tablet', 
   const dialog = page.getByRole('dialog', { name: '编辑主机' });
   await expect(dialog.getByText(/仅支持桌面端/)).toBeVisible();
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
+});
+
+test('phone imports only the hosts selected from an explicit OpenSSH file', async ({ page }) => {
+  await launch(page, { importHostCount: 5 });
+  await page.locator('#home-add-item').tap();
+  await page.getByRole('menuitem', { name: 'Import hosts' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'Import hosts' });
+  await dialog.getByRole('combobox', { name: 'Source' }).tap();
+  await expect(page.getByRole('option', { name: 'OpenSSH · ~/.ssh/config' })).toHaveCount(0);
+  await page.getByRole('option', { name: 'OpenSSH config file' }).tap();
+  await dialog.getByRole('button', { name: 'Choose file…' }).tap();
+  await dialog.getByText('Node 2', { exact: true }).tap();
+  await expect(dialog.getByText('1 of 5 selected')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Import hosts' }).tap();
+  await expect(dialog).toBeHidden();
+  await expect(button(page, 'Connect to Node 2')).toBeVisible();
+  await expect(button(page, 'Connect to Build runner')).toHaveCount(0);
+});
+
+test('a narrow phone keeps credential types, inputs and save actions within the dialog', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await launch(page);
+  const opener = button(page, 'Add keychain');
+  await opener.tap();
+  const dialog = page.getByRole('dialog', { name: 'Add keychain' });
+  const type = dialog.getByRole('combobox', { name: 'Credential type' });
+  await expect(type).toHaveText('Username and password');
+  for (const name of ['SSH key', 'Key passphrase', 'One-time code', 'Username and password']) {
+    await type.tap();
+    await page.getByRole('option', { name, exact: true }).tap();
+    await expect(type).toHaveText(name);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await type.boundingBox())!.height).toBeGreaterThanOrEqual(42);
+    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
+    if (name === 'SSH key') {
+      await dialog.getByLabel('Key passphrase (optional)').scrollIntoViewIfNeeded();
+      await expect(dialog.getByLabel('Key passphrase (optional)')).toBeInViewport({ ratio: 1 });
+    }
+  }
+  await dialog.getByRole('button', { name: 'Cancel' }).tap();
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
 });

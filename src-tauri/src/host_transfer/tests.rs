@@ -185,3 +185,19 @@ fn rejects_archives_with_ambiguous_ids_or_dangling_jump_hosts() {
     hosts[0].route_hops.push("missing".to_owned());
     assert_eq!(Archive::new(hosts).into_saved().err(), Some(INVALID));
 }
+
+#[test]
+fn selected_hosts_keep_their_original_route_ids_until_import() {
+    let mut hosts = openssh::parse("Host skip target relay other\n  User operator\n").unwrap();
+    hosts[1].route_hops = vec![hosts[2].id.clone()];
+    let mut archive = Archive::new(hosts);
+    archive.validate().unwrap();
+    archive
+        .hosts
+        .retain(|host| matches!(host.id.as_str(), "target" | "relay"));
+    let selected = archive.into_saved().unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0].name, "target");
+    assert_eq!(selected[1].name, "relay");
+    assert_eq!(selected[0].target.route_hops, [selected[1].id.clone()]);
+}

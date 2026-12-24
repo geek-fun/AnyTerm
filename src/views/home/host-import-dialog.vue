@@ -3,7 +3,7 @@
     <DialogContent
       :show-close="!pending"
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-      @close-auto-focus="$emit('close-auto-focus', $event)"
+      @close-auto-focus="onClose"
     >
       <DialogHeader>
         <DialogTitle>
@@ -12,36 +12,50 @@
         </DialogTitle>
         <DialogDescription>{{ $t('hostLibrary.importDescription') }}</DialogDescription>
       </DialogHeader>
-      <div class="grid gap-1.5">
+      <div class="grid min-w-0 gap-1.5">
         <Label for="host-import-source">{{ $t('hostLibrary.source') }}</Label>
-        <Select v-model="source" :disabled="!!pending" @update:model-value="resetPreview">
-          <SelectTrigger id="host-import-source"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem v-for="entry in sources" :key="entry" :value="entry">
-              {{ $t(`hostLibrary.sources.${entry}`) }}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+        <div class="flex flex-wrap items-center gap-2">
+          <Select v-model="source" :disabled="!!pending" @update:model-value="resetPreview">
+            <SelectTrigger id="host-import-source" class="min-w-0 flex-[1_1_13rem] text-left">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="entry in sources" :key="entry" :value="entry">
+                {{ $t(`hostLibrary.sources.${entry}`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            id="host-import-preview"
+            class="max-[395px]:flex-grow"
+            variant="outline"
+            :disabled="!!pending"
+            :pending="pending === 'reading'"
+            :pending-label="$t('hostLibrary.reading')"
+            @click="preview"
+          >
+            {{ $t(nativeSource ? 'hostLibrary.preview' : 'hostLibrary.chooseFile') }}
+          </Button>
+        </div>
+        <p class="text-xs text-muted-foreground">{{ $t(`hostLibrary.hints.${source}`) }}</p>
       </div>
-      <p class="text-xs text-muted-foreground">{{ $t(`hostLibrary.hints.${source}`) }}</p>
-      <section v-if="archive" aria-labelledby="import-result" class="grid gap-2">
-        <p id="import-result" role="status" class="text-sm font-medium">
-          {{
-            archive.hosts.length
-              ? $t('hostLibrary.previewCount', { count: archive.hosts.length })
-              : $t('hostLibrary.nothingToImport')
-          }}
-        </p>
-        <ul v-if="archive.hosts.length" class="divide-y divide-border border-y border-border">
-          <li v-for="host in archive.hosts.slice(0, 4)" :key="host.id" class="py-2 text-sm">
-            <span class="block truncate font-medium">{{ host.name }}</span>
-            <span class="block truncate text-xs text-muted-foreground">{{ host.host }}</span>
-          </li>
-        </ul>
-        <p v-if="archive.hosts.length > 4" class="text-xs text-muted-foreground">
-          {{ $t('hostLibrary.moreHosts', { count: archive.hosts.length - 4 }) }}
-        </p>
-      </section>
+      <HostImportPreview
+        v-if="archive?.hosts.length"
+        v-model="selected"
+        :hosts="archive.hosts"
+        :disabled="!!pending"
+        @update:model-value="error = ''"
+      />
+      <p v-else-if="archive" role="status" class="text-sm text-muted-foreground">
+        {{ $t('hostLibrary.nothingToImport') }}
+      </p>
+      <p
+        v-if="missingJump"
+        role="status"
+        class="min-w-0 text-sm text-muted-foreground [overflow-wrap:anywhere]"
+      >
+        {{ $t('hostLibrary.selectJump', missingJump) }}
+      </p>
       <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
       <p class="sr-only" role="status">{{ pending ? $t(`hostLibrary.${pending}`) : '' }}</p>
       <DialogFooter class="flex-wrap">
@@ -49,16 +63,8 @@
           {{ $t('dialogOps.cancel') }}
         </Button>
         <Button
-          variant="outline"
-          :disabled="!!pending"
-          :pending="pending === 'reading'"
-          :pending-label="$t('hostLibrary.reading')"
-          @click="preview"
-        >
-          {{ $t(nativeSource ? 'hostLibrary.preview' : 'hostLibrary.chooseFile') }}
-        </Button>
-        <Button
-          :disabled="!!pending || !archive?.hosts.length"
+          id="host-import-submit"
+          :disabled="!!pending || !canImport"
           :pending="pending === 'importing'"
           :pending-label="$t('hostLibrary.importing')"
           @click="save"
@@ -93,14 +99,15 @@ import { getHostImportSources, previewHostImport } from '@/common/hostTransfer';
 import type { HostArchive, HostImportSource } from '@/common/hostTransfer';
 import { useConnectionStore } from '@/store';
 import { useLang } from '@/lang';
+import { touchTerminal } from '@/composables/usePlatform';
+import HostImportPreview from './host-import-preview.vue';
 
 const emit = defineEmits<{
   'close-auto-focus': [event: Event];
   imported: [count: number];
 }>();
 const { t } = useLang();
-import { touchTerminal } from '@/composables/usePlatform';
-const defaultSource = touchTerminal ? 'openSshFile' : 'openSshDefault';
+const defaultSource = 'anyTermFile';
 const store = useConnectionStore();
 const show = ref(false);
 const source = ref<HostImportSource>(defaultSource);
@@ -110,16 +117,33 @@ const pending = ref<'reading' | 'importing'>();
 const error = ref('');
 
 const sources = computed<HostImportSource[]>(() => [
-  ...(touchTerminal ? [] : (['openSshDefault'] as const)),
-  'openSshFile',
-  ...(puttyRegistry.value ? (['puttyRegistry'] as const) : []),
-  'puttyFile',
   'anyTermFile',
+  'openSshFile',
+  ...(touchTerminal ? [] : (['openSshDefault'] as const)),
+  'puttyFile',
+  ...(puttyRegistry.value ? (['puttyRegistry'] as const) : []),
 ]);
 const nativeSource = computed(() => ['openSshDefault', 'puttyRegistry'].includes(source.value));
 
+const selected = shallowRef(new Set<string>());
+const selectedHosts = computed(
+  () => archive.value?.hosts.filter(host => selected.value.has(host.id)) ?? [],
+);
+const missingJump = computed(() => {
+  for (const host of selectedHosts.value) {
+    const missing = host.routeHops?.find(id => !selected.value.has(id));
+    if (missing) {
+      const jump = archive.value?.hosts.find(entry => entry.id === missing);
+      return { host: host.name, jump: jump?.name ?? missing };
+    }
+  }
+  return null;
+});
+const canImport = computed(() => selectedHosts.value.length > 0 && !missingJump.value);
+
 const resetPreview = () => {
   archive.value = null;
+  selected.value = new Set();
   error.value = '';
 };
 
@@ -127,9 +151,13 @@ const setOpen = (open: boolean) => {
   if (!pending.value) show.value = open;
 };
 
+const onClose = (event: Event) => {
+  if (!show.value) resetPreview();
+  emit('close-auto-focus', event);
+};
+
 const open = () => {
   source.value = defaultSource;
-  resetPreview();
   show.value = true;
   void getHostImportSources()
     .then(sources => (puttyRegistry.value = sources.puttyRegistry))
@@ -152,18 +180,23 @@ const preview = async () => {
   pending.value = 'reading';
   try {
     const result = await previewHostImport(source.value);
-    if (result) archive.value = result;
+    if (result) {
+      selected.value = new Set();
+      archive.value = result;
+    }
   } catch (failure) {
-    archive.value = null;
+    resetPreview();
     reportError(failure, 'hostLibrary.readFailed');
   } finally {
     pending.value = undefined;
+    await nextTick();
+    document.getElementById('host-import-preview')?.focus();
   }
 };
 
 const save = async () => {
-  if (pending.value || !archive.value?.hosts.length) return;
-  const result = archive.value;
+  if (pending.value || !archive.value || !canImport.value) return;
+  const result = { ...archive.value, hosts: selectedHosts.value };
   error.value = '';
   pending.value = 'importing';
   try {
@@ -174,6 +207,10 @@ const save = async () => {
     reportError(failure, 'hostLibrary.importFailed');
   } finally {
     pending.value = undefined;
+    if (show.value) {
+      await nextTick();
+      document.getElementById('host-import-submit')?.focus();
+    }
   }
 };
 
