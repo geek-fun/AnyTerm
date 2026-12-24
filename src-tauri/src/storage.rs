@@ -1072,6 +1072,11 @@ impl Storage {
     pub(crate) fn require_unlocked(&mut self) -> Result<()> {
         self.broker.require_unlocked()
     }
+
+    pub(super) fn on_unlocked(&mut self, legacy: &dyn crate::agent_provider::LegacyKeychain) {
+        let _ = self.prune();
+        let _ = self.migrate_legacy_assistant_provider(legacy);
+    }
 }
 
 #[derive(Default)]
@@ -1280,8 +1285,7 @@ pub(crate) async fn vault_status(app: AppHandle) -> std::result::Result<Status, 
             Err(error) => return Err(error),
         }
         if !storage.broker.status().locked && before != storage.broker.status() {
-            let _ = storage.prune();
-            let _ = storage.migrate_legacy_assistant_provider(&legacy);
+            storage.on_unlocked(&legacy);
         }
         Ok(())
     })
@@ -1311,8 +1315,7 @@ pub(crate) async fn vault_retry_device(app: AppHandle) -> std::result::Result<St
     vault_action(app, move |storage| {
         storage.broker.retry_device()?;
         if !storage.broker.status().locked {
-            let _ = storage.prune();
-            let _ = storage.migrate_legacy_assistant_provider(&legacy);
+            storage.on_unlocked(&legacy);
         }
         Ok(())
     })
@@ -1327,8 +1330,7 @@ pub(crate) async fn vault_unlock(
     let legacy = OsLegacyKeychain::for_app(&app);
     vault_action(app, move |storage| {
         storage.broker.unlock(passphrase)?;
-        let _ = storage.prune();
-        let _ = storage.migrate_legacy_assistant_provider(&legacy);
+        storage.on_unlocked(&legacy);
         Ok(())
     })
     .await

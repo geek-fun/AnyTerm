@@ -826,7 +826,6 @@ pub fn run() {
             desktop::desktop_close,
             ssh_host_fingerprint,
             unpin_ssh_host,
-            #[cfg(desktop)]
             host_transfer::host_import_sources,
             host_transfer::preview_host_import,
             host_transfer::import_hosts,

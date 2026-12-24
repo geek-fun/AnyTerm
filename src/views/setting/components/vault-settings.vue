@@ -122,6 +122,16 @@ const run = async (name: string, operation: () => Promise<VaultStatus | null>, s
     pending.value = '';
     if (action.value === 'replace') await focus('confirm-replace');
     else if (name === 'device') await focus(status.value?.locked ? 'retry' : homeControl());
+    else if (name === 'cleanup')
+      await focus(
+        status.value?.keychainCleanupPending
+          ? 'cleanup'
+          : status.value?.locked
+            ? status.value.hasPassphrase
+              ? 'passphrase'
+              : 'retry'
+            : homeControl(),
+      );
     else if (!status.value?.locked) await focus(name);
   }
 };

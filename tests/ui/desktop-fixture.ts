@@ -49,6 +49,7 @@ export const installDesktopFixture = ({
   hasVaultPassword = hardenedVault,
   hasRecovery = false,
   recoveryDownloaded = hasRecovery,
+  keychainCleanupPending = false,
   ultimate = true,
   mobileProfile = false,
   importedAuth = undefined as 'keyFile' | 'agent' | undefined,
@@ -410,7 +411,7 @@ export const installDesktopFixture = ({
     autoUnlockError,
     recoveryAvailable: hasRecovery,
     recoverySavedAt: (hasRecovery && recoveryDownloaded ? 1753401600 : null) as number | null,
-    keychainCleanupPending: false,
+    keychainCleanupPending,
   };
   const announceVault = () => {
     listeners
@@ -742,6 +743,7 @@ export const installDesktopFixture = ({
               ...p,
               legacyKeychainCleanupPending: false,
             }));
+            announceVault();
             return vault;
           case 'vault_verify_recovery':
             return vault;

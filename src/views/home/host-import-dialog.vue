@@ -157,6 +157,7 @@ const onClose = (event: Event) => {
 };
 
 const open = () => {
+  if (!show.value) resetPreview();
   source.value = defaultSource;
   show.value = true;
   void getHostImportSources()

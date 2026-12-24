@@ -27,6 +27,9 @@ const emit = defineEmits<{
 const vault = useVaultStore();
 const form = ref<HTMLFormElement>();
 const passwordId = props.action === 'recover' ? 'vault-new-password' : 'vault-passphrase';
+const confirmId = `vault-${props.action}-confirm`;
+const helpId = `vault-${props.action}-help`;
+const errorId = `vault-${props.action}-error`;
 const startRecovery = () => {
   form.value?.reset();
   clear();
@@ -190,35 +193,31 @@ const submit = async () => {
           :disabled="vault.busy"
           :aria-invalid="invalid === 'passphrase' || undefined"
           :aria-describedby="
-            invalid === 'passphrase'
-              ? 'vault-form-error'
-              : !existingPassword
-                ? 'vault-passphrase-help'
-                : undefined
+            invalid === 'passphrase' ? errorId : !existingPassword ? helpId : undefined
           "
           @input="updateInput"
         />
-        <p v-if="!existingPassword" id="vault-passphrase-help" class="hint">
+        <p v-if="!existingPassword" :id="helpId" class="hint">
           {{
             $t(action === 'setup' && !hasInput ? 'vault.setupPasswordHelp' : 'vault.passphraseHelp')
           }}
         </p>
       </div>
       <div v-if="!existingPassword && (action !== 'setup' || hasInput)" class="vault-field">
-        <Label for="vault-confirm">{{ $t('vault.confirmPassphrase') }}</Label>
+        <Label :for="confirmId">{{ $t('vault.confirmPassphrase') }}</Label>
         <input
-          id="vault-confirm"
+          :id="confirmId"
           name="confirmation"
           type="password"
           class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
           autocomplete="off"
           :disabled="vault.busy"
           :aria-invalid="invalid === 'confirmation' || undefined"
-          :aria-describedby="invalid === 'confirmation' ? 'vault-form-error' : undefined"
+          :aria-describedby="invalid === 'confirmation' ? errorId : undefined"
         />
       </div>
     </template>
-    <p v-if="error" id="vault-form-error" class="text-sm text-destructive-text" role="alert">
+    <p v-if="error" :id="errorId" class="text-sm text-destructive-text" role="alert">
       {{ $t(error) }}
     </p>
     <div class="flex flex-wrap items-center gap-2">

@@ -54,9 +54,8 @@ fn write_new_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         }
     })?;
     #[cfg(unix)]
-    std::fs::File::open(dir)
-        .and_then(|f| f.sync_all())
-        .map_err(|_| FILE_ERROR)?;
+    // The recovery file is already persisted even if syncing the parent directory is unsupported.
+    let _ = std::fs::File::open(dir).and_then(|f| f.sync_all());
     Ok(())
 }
 
@@ -115,11 +114,16 @@ pub(crate) async fn vault_recover(
     app: AppHandle,
     passphrase: Zeroizing<String>,
 ) -> std::result::Result<Option<Status>, String> {
+    let legacy = OsLegacyKeychain::for_app(&app);
     tauri::async_runtime::spawn_blocking(move || -> Result<Option<Status>> {
         let Some(file) = pick_recovery(&app)? else {
             return Ok(None);
         };
-        let (_, status) = with_status(&app, |storage| storage.broker.recover(&file, &passphrase))?;
+        let (_, status) = with_status(&app, |storage| {
+            storage.broker.recover(&file, &passphrase)?;
+            storage.on_unlocked(&legacy);
+            Ok(())
+        })?;
         Ok(Some(status))
     })
     .await

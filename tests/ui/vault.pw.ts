@@ -601,3 +601,68 @@ test('failed generation leaves the vault uncreated and lets the user set a passw
   await confirm.press('Enter');
   await expect(dialog.getByRole('button', { name: 'Download Recovery Key' })).toBeVisible();
 });
+
+test('recovery dialog keeps unique error ids, setup lock avoids duplicates, and cleanup restores focus', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    hardenedVault: true,
+    hasRecovery: true,
+    keychainCleanupPending: true,
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Unlock vault' }).click();
+
+  // Trigger an inline unlock error, then open Recovery and trigger a dialog validation error.
+  const unlockInput = page.locator('#vault-passphrase');
+  await unlockInput.fill('incorrect fixture passphrase');
+  await unlockInput.press('Enter');
+  await expect(page.locator('#vault-unlock-error')).toHaveText(
+    'Could not unlock the vault with this password.',
+  );
+
+  await page.getByRole('button', { name: 'Use Recovery Key' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Use Recovery Key' });
+  const newPassword = dialog.getByLabel('New master password');
+  await newPassword.fill('short');
+  await newPassword.press('Enter');
+  await expect(newPassword).toHaveAccessibleDescription(
+    'Use at least 12 characters and at most 1,024 bytes.',
+  );
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  // Unlock and verify keychain cleanup retry restores focus after the cleanup button unmounts.
+  await unlockInput.fill('test fixture passphrase');
+  await unlockInput.press('Enter');
+  const cleanup = page.locator('#vault-cleanup');
+  await expect(cleanup).toBeVisible();
+  await cleanup.click();
+  await expect(cleanup).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Lock vault' })).toBeFocused();
+});
+
+test('locking during setup recovery step shows one locked notice and focuses Download later', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: /Hardened mode/ }).click();
+  await dialog.getByLabel('Master password', { exact: true }).fill('fixture master password');
+  await dialog.getByLabel('Confirm password').fill('fixture master password');
+  await dialog.getByRole('button', { name: 'Create vault' }).click();
+
+  const download = dialog.getByRole('button', { name: 'Download Recovery Key' });
+  await expect(download).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('vault_save_recovery'));
+  await download.click();
+  await page.evaluate(() => {
+    window.anytermFixture.lockVault();
+    window.anytermFixture.settle('vault_save_recovery', 'VAULT_LOCKED');
+  });
+  await expect(
+    dialog.getByText('Unlock the credential vault in Settings and try again.'),
+  ).toHaveCount(1);
+  await expect(download).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Download later' })).toBeFocused();
+});

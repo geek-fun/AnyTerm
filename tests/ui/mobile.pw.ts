@@ -432,6 +432,11 @@ test('the Chinese host editor explains unsupported authentication on a tablet', 
   await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
   await page.addInitScript(installDesktopFixture, { importedAuth: 'agent' });
   await page.goto('/');
+  expect((await page.locator('.sidebar-heading').boundingBox())!.height).toBe(48);
+  expect((await page.locator('.app-main-bar').boundingBox())!.height).toBe(48);
+  const toggleBox = (await page.locator('.sidebar-toggle').boundingBox())!;
+  expect(toggleBox.width).toBeGreaterThanOrEqual(40);
+  expect(toggleBox.height).toBeGreaterThanOrEqual(40);
   await button(page, '主机 Example host 的操作').tap();
   await page.getByRole('menuitem', { name: '编辑', exact: true }).tap();
   const dialog = page.getByRole('dialog', { name: '编辑主机' });
@@ -448,6 +453,8 @@ test('phone imports only the hosts selected from an explicit OpenSSH file', asyn
   await expect(page.getByRole('option', { name: 'OpenSSH · ~/.ssh/config' })).toHaveCount(0);
   await page.getByRole('option', { name: 'OpenSSH config file' }).tap();
   await dialog.getByRole('button', { name: 'Choose file…' }).tap();
+  const selectAllLabel = dialog.locator('label', { hasText: 'Select all' });
+  expect((await selectAllLabel.boundingBox())!.height).toBeGreaterThanOrEqual(42);
   await dialog.getByText('Node 2', { exact: true }).tap();
   await expect(dialog.getByText('1 of 5 selected')).toBeVisible();
   await dialog.getByRole('button', { name: 'Import hosts' }).tap();
