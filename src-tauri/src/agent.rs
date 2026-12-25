@@ -987,7 +987,7 @@ impl TerminalAgentExecutor<'_> {
             let current = ai_permissions::effective_policy_for_target(app, &self.connection_id)
                 .map_err(ToolExecutionError::Denied)?
                 .2;
-            if current != self.permissions || !crate::account::check_current(app) {
+            if current != self.permissions {
                 return Err(ToolExecutionError::Denied(
                     "POLICY_DENIED[host_policy]: Access changed during this turn.".into(),
                 ));
@@ -1739,7 +1739,6 @@ pub(crate) async fn run_agent_loop(
     }
     let _reservation = runtime.reserve(&thread_id, Some(&session_id))?;
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
 
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let config = agent_provider::load_config(&app).await?;
@@ -1930,7 +1929,6 @@ pub(crate) async fn get_agent_context_usage(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| session_id.clone());
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let settings = load_agent_context_settings(&app, provider_id, model, is_local).await?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
@@ -1960,7 +1958,6 @@ pub(crate) async fn compact_agent_session(
         .unwrap_or_else(|| session_id.clone());
     let _reservation = runtime.reserve(&target_thread, Some(&session_id))?;
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let config = agent_provider::load_config(&app).await?;
     let system_prompt =
@@ -1984,9 +1981,6 @@ pub(crate) async fn compact_agent_session(
         return Err("ASSISTANT_HOST_ACCESS_DENIED".into());
     }
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    if !crate::account::check_current(&app) {
-        return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
-    }
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     runtime
         .cancel
@@ -2262,7 +2256,6 @@ pub(crate) async fn run_assistant_command_direct(
     args: DirectRunArgs,
 ) -> Result<DirectRunResult, String> {
     verify_terminal_output(&app, &args.connection_id, &args.session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = args.connection_id == LOCAL_CONNECTION_ID;
     let config = agent_provider::load_config(&app).await?;
     let (host_name, _, permissions) =
@@ -2421,9 +2414,8 @@ pub(crate) async fn run_assistant_command_direct(
     }
     let (_tx, cancel_rx) = watch::channel(false);
     let still_allowed = || {
-        crate::account::check_current(&app)
-            && ai_permissions::effective_policy_for_target(&app, &args.connection_id)
-                .is_ok_and(|(_, _, p)| p == permissions)
+        ai_permissions::effective_policy_for_target(&app, &args.connection_id)
+            .is_ok_and(|(_, _, p)| p == permissions)
             && policy.validate(&args.command).is_ok()
     };
     let started = Instant::now();

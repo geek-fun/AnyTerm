@@ -616,9 +616,6 @@
         <p v-if="activeTerminal?.recordingError" class="page-notice" role="alert">
           {{ $t(activeTerminal.recordingError) }}
         </p>
-        <p v-if="activeSession?.routeSkipped" class="page-notice" role="status">
-          {{ $t('sshRoute.skipped') }}
-        </p>
         <p
           v-if="activeSession && isTerminalSession(activeSession) && activeSession.error"
           class="page-notice"
@@ -1006,12 +1003,7 @@
                   {{ $t('agents.open') }}
                 </RouterLink>
               </Button>
-              <Button v-if="!accountStatus?.ultimate" as-child variant="ghost" size="sm">
-                <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
-                  {{ $t('account.manageAccess') }}
-                </RouterLink>
-              </Button>
-              <Button v-else-if="!assistantProvider" as-child variant="ghost" size="sm">
+              <Button v-if="!assistantProvider" as-child variant="ghost" size="sm">
                 <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
                   {{ $t('assistant.configure') }}
                 </RouterLink>
@@ -1094,12 +1086,7 @@
                 {{ $t('agents.open') }}
               </RouterLink>
             </Button>
-            <Button v-if="!accountStatus?.ultimate" as-child variant="ghost" size="sm">
-              <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
-                {{ $t('account.manageAccess') }}
-              </RouterLink>
-            </Button>
-            <Button v-else-if="!assistantProvider" as-child variant="ghost" size="sm">
+            <Button v-if="!assistantProvider" as-child variant="ghost" size="sm">
               <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
                 {{ $t('assistant.configure') }}
               </RouterLink>
@@ -1373,7 +1360,6 @@ import {
   loadAssistantProvider,
   stageTerminalSelection,
 } from '@/common/assistant';
-import { accountStatus, refreshAccount } from '@/common/account';
 import { mcpState, refreshMcp, setTerminalSharing } from '@/common/mcp';
 
 defineOptions({ name: 'TerminalView' });
@@ -1824,14 +1810,13 @@ const sessionTools = [
   { id: 'assistant', label: 'agents.assistant' },
   { id: 'activity', label: 'agents.activity' },
 ] as const;
-const assistantAvailable = computed(() => assistantProvider.value && accountStatus.value?.ultimate);
 const tools = computed(() =>
-  sessionTools.filter(item => item.id === 'activity' || assistantAvailable.value),
+  sessionTools.filter(item => item.id === 'activity' || assistantProvider.value),
 );
 const toolOptions = computed(() =>
   tools.value.map(item => ({ id: item.id, label: t(item.label) })),
 );
-const activeTool = computed(() => (assistantAvailable.value ? tool.value : 'activity'));
+const activeTool = computed(() => (assistantProvider.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
 type TerminalPane = InstanceType<typeof TerminalPaneView>;
 type DesktopPane = InstanceType<typeof RemoteDesktop>;
@@ -2521,11 +2506,8 @@ const restorePreviousLayout = async () => {
     hostStore.fetchConnections().catch(() => {}),
     secretStore.loadSecrets().catch(() => {}),
     refreshLocalShells().catch(() => {}),
-    refreshAccount().catch(() => {}),
   ]);
-  sessionStore.restoreLayout(hostStore.hostRecords, localShells.value, {
-    desktopEntitled: Boolean(accountStatus.value?.ultimate),
-  });
+  sessionStore.restoreLayout(hostStore.hostRecords, localShells.value);
 };
 
 const restoreSkippedNotice = computed(() => {
@@ -2586,7 +2568,6 @@ onActivated(() => {
   if (beforePaletteOpen) beforePaletteOpen.value = () => library.value?.closeForFocusChange();
   void loadTerminalSchemes().catch(() => {});
   void loadAssistantProvider().catch(() => {});
-  void refreshAccount().catch(() => {});
   void refreshMcp().catch(() => {});
   void hostStore.fetchConnections().catch(() => {});
 });

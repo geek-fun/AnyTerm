@@ -26,7 +26,6 @@ export const accountErrorKey = (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   const keys: Record<string, string> = {
     ACCOUNT_SIGN_IN_REQUIRED: 'account.signInRequired',
-    ACCOUNT_ULTIMATE_REQUIRED: 'account.ultimateRequired',
     ACCOUNT_DEVICE_LIMIT: 'account.deviceLimit',
     ACCOUNT_BROWSER_UNAVAILABLE: 'account.browserUnavailable',
   };

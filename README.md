@@ -53,6 +53,8 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 
 ## Key Features
 
+All supported features are available without signing in to GEEKFUN or purchasing a subscription. Account management is optional under **Settings → Account**. Your remote hosts and model providers may require their own credentials.
+
 ### Hosts & Connections
 
 - **One machine, multiple connections** — save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host)
@@ -73,11 +75,10 @@ Open **Session activity** in an SSH pane to review command output, attach to a r
 
 ### Remote desktop
 
-Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **Sessions → + → Remote desktop** with **Ultimate**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
+Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **Sessions → + → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
 
 ### Assistant and MCP
 
-- Sign in with GEEKFUN under **Settings → Account** and check that Ultimate is active. Regular SSH connections work without signing in.
 - Configure a model in **Settings → Assistant**. Open a connected terminal to chat with the assistant. You can preview redacted terminal output before attaching it. A proposed command can be copied or inserted into a shell with bracketed paste.
 - **Compact context** summarizes earlier messages for the model. The token count in the assistant panel shows the current context usage.
 - Add blocked command patterns in **Settings → Assistant → Command safety**. They apply to assistant suggestions and MCP command requests.

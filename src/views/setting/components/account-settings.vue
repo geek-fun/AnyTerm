@@ -3,7 +3,7 @@
     <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
     <p v-if="!accountStatus && busy" role="status">{{ $t('account.checking') }}</p>
     <template v-else-if="accountStatus?.signedIn">
-      <p role="status">{{ $t(accountStatus.ultimate ? 'account.active' : 'account.inactive') }}</p>
+      <p role="status">{{ $t(accountStatus.ultimate ? 'account.active' : 'account.signedIn') }}</p>
       <p v-if="accountStatus.ultimate && accountStatus.expiresAt">
         {{
           $t('account.expires', { date: new Date(accountStatus.expiresAt).toLocaleDateString() })

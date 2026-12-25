@@ -30,7 +30,6 @@ mod ai_permissions;
 mod desktop;
 #[cfg(desktop)]
 mod device_identity;
-mod entitlement;
 mod host_transfer;
 mod hosts;
 mod jobs;
@@ -290,7 +289,6 @@ struct ConnectedHost {
 async fn connect_host(
     app: AppHandle,
     hops: Vec<hosts::HostCredentials>,
-    allowed: FeatureSet,
     close: Option<ShellClose>,
     on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<ConnectedHost, String> {
@@ -315,7 +313,7 @@ async fn connect_host(
         proxy,
         hops: hops[..hops.len() - 1].iter().map(to_endpoint).collect(),
     };
-    let plan = plan_route(jump_route, allowed);
+    let plan = plan_route(jump_route, FeatureSet::ALL);
     let mut route = plan.active;
     let proxy_enabled = route.proxy.is_some();
     route
@@ -377,10 +375,8 @@ async fn ssh_test_connection(
     connection_id: Option<String>,
     on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<(), String> {
-    let allowed = entitlement::gate(&app).await;
-    let hops =
-        hosts::authentication(&app, connection_id, args.normalized(), allowed.ssh_jumps).await?;
-    let connection = connect_host(app, hops, allowed, None, on_auth).await?;
+    let hops = hosts::authentication(&app, connection_id, args.normalized()).await?;
+    let connection = connect_host(app, hops, None, on_auth).await?;
     connection.chain.disconnect().await;
     Ok(())
 }
@@ -392,7 +388,6 @@ async fn ssh_connect(
     args: ConnectArgs,
     on_event: Channel<String>,
     on_auth: Channel<ssh_auth::Challenge>,
-    on_route: Channel<bool>,
 ) -> Result<String, String> {
     let ConnectArgs {
         tmux,
@@ -403,18 +398,11 @@ async fn ssh_connect(
         cols,
         rows,
     } = args;
-    let allowed = entitlement::gate(&app).await;
     let hops = if let Some(target) = quick_target {
-        hosts::authentication(&app, None, target.normalized(), allowed.ssh_jumps).await?
+        hosts::authentication(&app, None, target.normalized()).await?
     } else {
-        hosts::saved_session(&app, connection_id.clone(), allowed.ssh_jumps).await?
+        hosts::saved_session(&app, connection_id.clone()).await?
     };
-    if let Some((identity, _)) = hops.last() {
-        let target = identity.target();
-        let route_skipped = (!allowed.ssh_jumps && !target.route_hops.is_empty())
-            || (!allowed.proxy && target.use_system_proxy);
-        let _ = on_route.send(route_skipped);
-    }
     let close = ShellClose {
         app: app.clone(),
         session_id: session_id.clone(),
@@ -425,7 +413,7 @@ async fn ssh_connect(
         username,
         chain,
         proxy_enabled,
-    } = connect_host(app.clone(), hops, allowed, Some(close.clone()), on_auth).await?;
+    } = connect_host(app.clone(), hops, Some(close.clone()), on_auth).await?;
     let handle = chain.session();
     let target = host_identity.label();
     let output = terminal_context::Output::default();
@@ -907,7 +895,6 @@ pub fn run() {
             host_transfer::import_hosts,
             host_transfer::import_host_records,
             host_transfer::export_hosts,
-            entitlement::ssh_route_allowed,
             storage::save_host,
             storage::remove_host,
             storage::list_keychains,
@@ -1051,15 +1038,18 @@ pub fn run() {
             ) {
                 storage::lock_on_screen_event(app);
                 account::invalidate(app);
+                app.state::<agent::Runtime>().cancel_all();
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(desktop)]
                 {
                     app.state::<desktop::Sessions>().shutdown();
+                    app.state::<desktop::Folders>().clear();
                     app.state::<local_terminal::Sessions>().shutdown();
                     app.state::<terminal_clipboard::TerminalClipboard>()
                         .shutdown();
                 }
+                app.state::<agent::Runtime>().cancel_all();
                 mcp_bridge::stop(app);
             }
         });

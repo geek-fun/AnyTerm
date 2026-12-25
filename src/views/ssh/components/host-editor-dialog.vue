@@ -171,11 +171,6 @@
                 >
                   <component :is="protocolIcons[protocol]" :size="15" aria-hidden="true" />
                   {{ protocol.toUpperCase() }} · {{ $t(descriptions[protocol]) }}
-                  <span
-                    v-if="protocol !== 'ssh' && !accountStatus?.ultimate"
-                    class="ms-auto text-xs text-muted-foreground"
-                    >Ultimate</span
-                  >
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -503,13 +498,6 @@
                       </div>
                     </TabsContent>
                     <TabsContent value="route" class="grid gap-2">
-                      <p
-                        v-if="!routeAllowed && (conn.routeHops.length || conn.useSystemProxy)"
-                        class="text-xs text-muted-foreground"
-                        role="status"
-                      >
-                        {{ $t('sshRoute.skipped') }}
-                      </p>
                       <label class="flex items-center gap-2 text-xs">
                         <input
                           v-model="conn.useSystemProxy"
@@ -928,21 +916,6 @@
               $t('home.undoRemove', { name: removalName(lastRemoved.conn) })
             }}</span>
           </Button>
-          <div
-            v-if="showDesktopNotice"
-            class="mt-2 flex items-baseline justify-between gap-3 text-xs text-muted-foreground"
-          >
-            <span>{{ $t('home.desktopPlan') }}</span>
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              class="h-auto px-0 text-xs"
-              :disabled="busy"
-              @click="openAccount"
-              >{{ $t('account.title') }}</Button
-            >
-          </div>
         </section>
       </div>
       <p
@@ -1007,14 +980,6 @@
     @close-auto-focus="returnFromKeychain"
   />
   <DestructiveConfirmDialog
-    :open="confirmLeave"
-    :title="$t('home.leaveTitle')"
-    :message="$t('home.leaveMessage')"
-    :confirm-label="$t('home.leaveAction')"
-    @cancel="confirmLeave = false"
-    @confirm="goToAccount"
-  />
-  <DestructiveConfirmDialog
     :open="Boolean(unpinTargetConn)"
     :title="$t('sshRoute.clearKey')"
     :message="
@@ -1049,8 +1014,6 @@ import {
 } from 'lucide-vue-next';
 import { ulid } from 'ulidx';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
-import { accountStatus } from '@/common/account';
 import {
   assistantConfig,
   loadAssistantProvider,
@@ -1130,7 +1093,6 @@ const phone = usePhoneLayout();
 const phoneForwarding = ref<InstanceType<typeof ForwardingDialog>>();
 const keyDialog = ref<InstanceType<typeof KeychainDialog>>();
 const { t } = useI18n();
-const router = useRouter();
 const connectionStore = useConnectionStore();
 const secretStore = useSecretStore();
 
@@ -1185,7 +1147,6 @@ const lastRemoved = ref<{ conn: ConnectionRecord; index: number } | null>(null);
 const pendingKeychainConnId = ref<string | null>(null);
 const agentKeysByConn = reactive<Record<string, AgentIdentity[]>>({});
 const loadingAgentKeys = ref<string | null>(null);
-const routeAllowed = ref(true);
 
 const isUnsupportedMobileAuth = (conn: ConnectionRecord) =>
   touchTerminal &&
@@ -1245,9 +1206,6 @@ const visibleConnections = computed(() =>
 );
 const activeSsh = computed(() =>
   visibleConnections.value.find(c => c.id === expandedId.value && c.protocol === 'ssh'),
-);
-const showDesktopNotice = computed(
-  () => !accountStatus.value?.ultimate && visibleConnections.value.some(c => c.protocol !== 'ssh'),
 );
 const organizationSummary = computed(() => {
   const environment = draft.value.environment;
@@ -1717,12 +1675,6 @@ const save = async () => {
   }
 };
 
-const confirmLeave = ref(false);
-const goToAccount = () => {
-  confirmLeave.value = false;
-  show.value = false;
-  void router.push({ name: 'Settings', query: { section: 'account' } });
-};
 const hostDirty = computed(() => {
   const original = originalHost.value ?? blankHost();
   return (
@@ -1734,12 +1686,6 @@ const hostDirty = computed(() => {
     confirmedRepairs.value.length > 0
   );
 });
-const openAccount = () => {
-  if (hostDirty.value) {
-    confirmLeave.value = true;
-  } else goToAccount();
-};
-
 const focusName = (event: Event) => {
   event.preventDefault();
   if (!phone.value) nextTick(() => document.getElementById('conn-name')?.focus());
@@ -1766,7 +1712,6 @@ const open = (
   saveError.value = '';
   testStatus.value = '';
   confirmedRepairs.value = [];
-  confirmLeave.value = false;
   addedFromMenu = undefined;
   panelFocus.value = undefined;
   sshSubTab.value = 'login';
@@ -1814,9 +1759,6 @@ const open = (
     addConnection(options.addProtocol);
   }
   void loadAssistantProvider().catch(() => {});
-  void invoke<boolean>('ssh_route_allowed')
-    .then(allowed => (routeAllowed.value = allowed))
-    .catch(() => (routeAllowed.value = true));
   show.value = true;
 };
 

@@ -376,12 +376,6 @@ async fn tools(
     if !is_authenticated(&state.inner.lock().unwrap(), &headers) {
         return Err(StatusCode::FORBIDDEN);
     }
-    crate::account::require(&app)
-        .await
-        .map_err(|_| StatusCode::FORBIDDEN)?;
-    if !is_authenticated(&state.inner.lock().unwrap(), &headers) {
-        return Err(StatusCode::FORBIDDEN);
-    }
     Ok(Json(json!({"tools": catalog(), "connections": []})))
 }
 
@@ -422,13 +416,7 @@ async fn invoke(
     };
     let still_authorized = is_authenticated(&state.inner.lock().unwrap(), &headers);
     let response = if still_authorized {
-        match crate::account::require(&app).await {
-            Ok(()) => dispatch(&app, &state, &headers, &input, &client, &audit).await,
-            Err(_) => Response::error(
-                403,
-                "AnyTerm MCP access requires an active Ultimate subscription.",
-            ),
-        }
+        dispatch(&app, &state, &headers, &input, &client, &audit).await
     } else {
         Response::error(403, "AnyTerm client access changed during the request.")
     };
@@ -773,12 +761,6 @@ async fn dispatch(
         Ok(approved_id) => approved_id,
         Err(response) => return response,
     };
-    if crate::account::require(app).await.is_err() {
-        return Response::error(
-            403,
-            "AnyTerm MCP access requires an active Ultimate subscription.",
-        );
-    }
     if !is_granted() || !still_same_host() {
         return Response::error(403, "Host access changed during review.");
     }
@@ -795,7 +777,7 @@ async fn dispatch(
                     .get(&approved_id)
                     .is_some_and(&is_target)
                 {
-                    return is_granted() && still_same_host() && crate::account::check_current(app);
+                    return is_granted() && still_same_host();
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -832,7 +814,7 @@ async fn dispatch(
             &target,
             &approved_id,
             write,
-            &|| is_granted() && still_same_host() && crate::account::check_current(app),
+            &|| is_granted() && still_same_host(),
         )
         .await
         {
@@ -843,12 +825,8 @@ async fn dispatch(
     let Some(command) = command else {
         return Response::error(400, "A command is required.");
     };
-    let is_allowed = || {
-        is_granted()
-            && still_same_host()
-            && command_policy.validate(command).is_ok()
-            && crate::account::check_current(app)
-    };
+    let is_allowed =
+        || is_granted() && still_same_host() && command_policy.validate(command).is_ok();
     if let Some(owner) = owner {
         let auth = headers.clone();
         let host = connection_id.to_owned();
@@ -1033,15 +1011,12 @@ pub(crate) fn restore(app: AppHandle) {
             return;
         }
         access.hosts = grants;
-        let mut server = if access.enabled && crate::account::require(&app).await.is_ok() {
+        let server = if access.enabled {
             start(&app).await.ok()
         } else {
             None
         };
         let mut inner = state.inner.lock().unwrap();
-        if let Some(started) = server.take_if(|_| !crate::account::check_current(&app)) {
-            discard_server(&app, started);
-        }
         inner.access = Access {
             enabled: server.is_some(),
             ..access
@@ -1050,15 +1025,6 @@ pub(crate) fn restore(app: AppHandle) {
         drop(inner);
         changed(&app);
     });
-}
-
-pub(crate) fn is_running(app: &AppHandle) -> bool {
-    app.state::<Runtime>()
-        .inner
-        .lock()
-        .unwrap()
-        .server
-        .is_some()
 }
 
 pub(crate) fn stop(app: &AppHandle) {
@@ -1089,9 +1055,6 @@ pub(crate) async fn save_mcp_access(
     if access.hosts.len() > 1000 {
         return Err("MCP_ACCESS_INVALID".into());
     }
-    if access.enabled {
-        crate::account::require(&app).await.map_err(str::to_owned)?;
-    }
     let is_running = runtime.inner.lock().unwrap().server.is_some();
     let started = if access.enabled && !is_running {
         Some(start(&app).await?)
@@ -1100,9 +1063,6 @@ pub(crate) async fn save_mcp_access(
     };
     let previous = runtime.inner.lock().unwrap().access.clone();
     let save = (|| {
-        if access.enabled && !crate::account::check_current(&app) {
-            return Err("ACCOUNT_ULTIMATE_REQUIRED");
-        }
         if previous.enabled != access.enabled {
             save_enabled(&app, access.enabled)?;
         }
@@ -1122,12 +1082,6 @@ pub(crate) async fn save_mcp_access(
     };
     {
         let mut inner = runtime.inner.lock().unwrap();
-        if access.enabled && !crate::account::check_current(&app) {
-            if let Some(server) = started {
-                discard_server(&app, server);
-            }
-            return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
-        }
         if let Some(server) = started {
             inner.server = Some(server);
         }
@@ -1241,9 +1195,6 @@ pub(crate) async fn resolve_mcp_request(
     id: String,
     approved_session_id: Option<String>,
 ) -> Result<(), String> {
-    if approved_session_id.is_some() {
-        crate::account::require(&app).await.map_err(str::to_owned)?;
-    }
     let pending = {
         let mut inner = runtime.inner.lock().unwrap();
         let pending = inner.pending.get(&id).ok_or("MCP_REQUEST_EXPIRED")?;
@@ -1562,6 +1513,35 @@ mod tests {
         }
         inner.replace_access(Access::default());
         assert!(inner.shared.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_client_auth_requires_opt_in_and_does_not_grant_host_access() {
+        let mut inner = Inner {
+            server: Some(Server {
+                port: 9122,
+                token: "fixture".into(),
+                task: tokio::spawn(std::future::pending()),
+            }),
+            ..Inner::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:9122".parse().unwrap());
+        headers.insert(header::AUTHORIZATION, "Bearer fixture".parse().unwrap());
+        assert!(!is_authenticated(&inner, &headers));
+        inner.access.enabled = true;
+        assert!(is_authenticated(&inner, &headers));
+        assert!(!grants_request(
+            &inner,
+            &headers,
+            READ,
+            "host-a",
+            Some("tab")
+        ));
+        assert!(!inner.access.allows(OPEN, "host-a"));
+        headers.remove(header::AUTHORIZATION);
+        assert!(!is_authenticated(&inner, &headers));
+        inner.server.take().unwrap().task.abort();
     }
 
     #[tokio::test]

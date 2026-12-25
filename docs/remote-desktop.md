@@ -1,6 +1,6 @@
 # Remote desktop
 
-Both VNC and RDP require **Ultimate**. Check **Settings → Account** before connecting. The desktop app checks access in Rust before resolving a saved password or opening the connection. It rechecks during the session and closes desktops on sign-out. A failed entitlement refresh can disconnect a session.
+Use VNC and RDP without a GEEKFUN account or subscription. Authenticate to the remote host and verify its identity before granting access. Signing out of GEEKFUN leaves active desktops connected.
 
 ## Connect
 
@@ -32,7 +32,7 @@ Classic VNC provides no verifiable server certificate and no transport encryptio
 - **View only** can be enabled before connecting or toggled live from the desktop toolbar. View-only is enforced natively at the Rust session boundary across all attached windows: remote keys, pointer events, wheel, Ctrl+Alt+Delete, clipboard sharing, microphone capture, and file transfers are blocked, and active sharing stops immediately when switching to view-only. The restriction persists across window moves and reconnects.
 - **Window modes & multi-display**: Use the window menu to open a compact always-on-top **Mini window**, **Move to window** (independent native window), open a **Separate display window** per monitor when layout data is available, **Return to workspace**, or **Recover off-screen windows** if an external display disconnects — all without dropping the desktop session.
 - **Diagnostics & same-host shortcuts**: The footer displays measured latency, transfer rate, and frame rate (or explicitly marks them **Unavailable**). Saved hosts expose **SSH** (or **Add SSH** in place), **Files**, and **Monitoring** shortcuts directly on the toolbar without interrupting the running desktop.
-- **Safe termination & takeover**: AnyTerm distinguishes transient network loss from `localTakeover` (another person signed in locally), `serverEnded`, `tunnelLost`, `permissionRevoked`, and `entitlementExpired`. On local takeover, the local user keeps control and AnyTerm requires a deliberate reconnect action.
+- **Safe termination & takeover**: AnyTerm distinguishes transient network loss from `localTakeover` (another person signed in locally), `serverEnded`, `tunnelLost`, and `permissionRevoked`. On local takeover, the local user keeps control and AnyTerm requires a deliberate reconnect action.
 - Disconnect to return to the same form. A manual password must be reentered. Closing the desktop leaves the SSH terminal running. Before closing a shared SSH session, AnyTerm lists affected tunneled desktops, port forwards, Files panes, and MCP shares. Ending the SSH connection interrupts only its dependent tunneled desktops.
 
 ## RDP devices and displays
@@ -77,6 +77,6 @@ For the extended RDP fixture, set `ANYTERM_TEST_RDP_MEDIA=1`. The server must re
 
 ### Release checks
 
-The local RDP server exercises protocol integration. Windows interoperability remains a release check. Use an authorized Windows desktop and Windows Server with NLA enabled to verify local and domain sign-in, invalid credentials, certificate rotation, graphics after lock and unlock, keyboard layouts, clipboard policy, direct and SSH connections, reconnect and long-running sessions. Repeat native input, scaling and focus checks in packaged macOS, Windows and Linux builds. Verify with an active Ultimate account, a signed-out account and an expired subscription.
+The local RDP server exercises protocol integration. Windows interoperability remains a release check. Use an authorized Windows desktop and Windows Server with NLA enabled to verify local and domain sign-in, invalid credentials, certificate rotation, graphics after lock and unlock, keyboard layouts, clipboard policy, direct and SSH connections, reconnect and long-running sessions. Repeat native input, scaling and focus checks in packaged macOS, Windows and Linux builds. Test while signed out and with the account service unavailable. Sign out during an active session and verify the desktop stays connected.
 
 Confirm the RSA-AES security methods with deployed VNC server versions. Exercise two dissimilar physical monitors, microphone permission denial and restart, audio quality, read/write/delete inside an isolated shared folder, file clipboard policies in both directions, and recovery after a network interruption. Check that the remote computer loses microphone and drive access on disconnect.

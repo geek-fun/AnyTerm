@@ -13,7 +13,6 @@ import {
 } from 'lucide-vue-next';
 import { useLang } from '@/lang';
 import { SecretType, useConnectionStore, useSessionStore, useSecretStore } from '@/store';
-import { accountStatus, accountErrorKey, refreshAccount } from '@/common/account';
 import { vaultErrorKey } from '@/common/vault';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -132,7 +131,7 @@ const pick = async () => {
   picking.value = true;
   try {
     const grant = await invoke<typeof folder.value>('desktop_pick_folder');
-    if (disposed || !accountStatus.value?.ultimate) releaseFolder(grant?.token);
+    if (disposed) releaseFolder(grant?.token);
     else if (grant) {
       folder.value = grant;
       problem.value = '';
@@ -188,7 +187,6 @@ const normalize = (): Profile => ({
 const feedback = computed(() => {
   if (problem.value) return t(problem.value);
   if (!props.error || trust.value) return '';
-  if (props.error.startsWith('ACCOUNT_')) return t(accountErrorKey(props.error));
   if (rsa.value && props.error === 'VNC_CHANGED') return t('desktop.changedKey');
   const key = 'desktop.errors.' + props.error;
   return t(vaultErrorKey(props.error, te(key) ? key : 'desktop.errors.VNC_CLOSED'));
@@ -233,12 +231,6 @@ watch(() => draft.value.keychainId, clearPassword);
 watch(
   () => draft.value.preferences.viewOnly,
   enabled => emit('update:view-only', Boolean(enabled)),
-);
-watch(
-  () => accountStatus.value?.ultimate,
-  enabled => {
-    if (!enabled) clearAccess();
-  },
 );
 watch(
   [route, () => draft.value.host, () => draft.value.port, () => draft.value.protocol],
@@ -299,8 +291,7 @@ const saveToHosts = async () => {
 };
 
 const connect = () => {
-  if (disabled.value || missingSession.value || missingKey.value || !accountStatus.value?.ultimate)
-    return;
+  if (disabled.value || missingSession.value || missingKey.value) return;
   problem.value = '';
   if (rdp.value && !draft.value.keychainId && !password.value) {
     problem.value = 'desktop.errors.RDP_PASSWORD';
@@ -346,24 +337,6 @@ const connect = () => {
         >
           <AlertTriangle :size="15" aria-hidden="true" class="shrink-0 mt-0.5" />
           <span>{{ terminationText }}</span>
-        </div>
-        <div
-          v-if="!accountStatus?.ultimate"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3"
-        >
-          <p class="text-xs">{{ t('desktop.ultimate') }}</p>
-          <Button as-child variant="outline" size="sm"
-            ><RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">{{
-              t('account.title')
-            }}</RouterLink></Button
-          >
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            @click="refreshAccount(true).catch(() => (problem = 'account.unavailable'))"
-            >{{ t('account.refresh') }}</Button
-          >
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p v-if="!lockedTarget" class="text-xs text-muted-foreground">
@@ -570,7 +543,7 @@ const connect = () => {
                 >{{ t('desktop.mic')
                 }}<Switch
                   v-model:checked="microphone"
-                  :disabled="disabled || !accountStatus?.ultimate || draft.preferences.viewOnly"
+                  :disabled="disabled || draft.preferences.viewOnly"
                   :aria-label="t('desktop.mic')"
               /></label>
               <div class="flex min-w-0 items-center gap-2">
@@ -580,7 +553,7 @@ const connect = () => {
                   variant="outline"
                   :pending="picking"
                   :pending-label="t('desktop.choosing')"
-                  :disabled="disabled || !accountStatus?.ultimate || draft.preferences.viewOnly"
+                  :disabled="disabled || draft.preferences.viewOnly"
                   @click="pick"
                   ><span class="inline-flex items-center gap-1.5"
                     ><FolderOpen aria-hidden="true" :size="14" />{{
@@ -648,7 +621,7 @@ const connect = () => {
         }}</Button>
         <Button
           type="submit"
-          :disabled="disabled || missingSession || missingKey || !accountStatus?.ultimate"
+          :disabled="disabled || missingSession || missingKey"
           :pending="pending"
           :pending-label="t('desktop.connecting')"
           >{{

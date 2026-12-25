@@ -1,7 +1,6 @@
 import type { McpTools } from './mcp';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { computed, ref } from 'vue';
-import { accountErrorKey } from './account';
 import { vaultErrorKey } from './vault';
 
 export type ProviderPresetGroup = 'cloud' | 'local' | 'custom';
@@ -1073,7 +1072,6 @@ export const errorCategoryKey = (category?: ErrorCategory | string | null) => {
 
 export const assistantErrorKey = (error: unknown) => {
   const code = error instanceof Error ? error.message : String(error);
-  if (code.startsWith('ACCOUNT_')) return accountErrorKey(error);
   if (code === 'VAULT_SECRET_MISSING') return 'assistant.keyRequired';
   if (code.startsWith('VAULT_') || code.startsWith('STORAGE_')) {
     return vaultErrorKey(error, 'vault.unavailable');

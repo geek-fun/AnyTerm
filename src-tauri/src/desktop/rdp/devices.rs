@@ -45,7 +45,6 @@ const LAYOUT: &str = "RDP_LAYOUT";
 pub(crate) async fn desktop_pick_folder(
     app: AppHandle,
 ) -> std::result::Result<Option<Grant>, String> {
-    crate::account::require(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(file) = crate::host_transfer::file_dialog(&app).blocking_pick_folder() else {
             return Ok(None);

@@ -210,6 +210,7 @@ const sections: readonly {
   {
     id: 'account',
     title: 'account.title',
+    showDescription: true,
     description: touchTerminal ? 'account.mobileDescription' : 'account.description',
     icon: UserRound,
   },

@@ -39,7 +39,6 @@ onMounted(async () => {
       void refreshAccount().catch(() => {});
     });
     if (disposed) stopAccount();
-    else await refreshAccount();
   } catch {
     // Account Settings can retry.
   }

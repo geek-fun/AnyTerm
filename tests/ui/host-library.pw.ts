@@ -338,7 +338,9 @@ test('empty previews cannot be imported and closing clears the selected source',
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('import_hosts');
 });
 
-test('adding RDP keeps the main form short and protects an unsaved host', async ({ page }) => {
+test('adding RDP keeps the form short and works without sign-in or an upgrade', async ({
+  page,
+}) => {
   await page.addInitScript(installDesktopFixture, { ultimate: false });
   await page.goto('/');
   await page.locator('#home-add-item').click();
@@ -357,12 +359,13 @@ test('adding RDP keeps the main form short and protects an unsaved host', async 
   await page.mouse.up();
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem')).toHaveCount(3);
+  await expect(menu).not.toContainText('Ultimate');
   await expect(menu.getByRole('menuitem', { name: /SSH · Terminal/ })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: /VNC · Screen sharing/ })).toBeVisible();
   await menu.getByRole('menuitem', { name: /RDP · Remote desktop/ }).click();
   await expect(editor.locator('.connection-entry')).toHaveCount(1);
   await expect(editor).not.toContainText(/SSH|VNC/);
-  await expect(editor).toContainText('Ultimate');
+  await expect(editor).not.toContainText(/Ultimate|Sign in with GEEKFUN/);
   await expect(editor.getByLabel('Windows account')).toBeFocused();
   await expect(editor.getByLabel('Port', { exact: true })).toHaveValue('3389');
   await expect(editor.getByRole('combobox', { name: 'Password' })).toHaveText(
@@ -380,10 +383,7 @@ test('adding RDP keeps the main form short and protects an unsaved host', async 
   await expect(address).toHaveAccessibleDescription('Enter an IP address or hostname.');
   await address.fill('192.0.2.10');
   await editor.getByLabel('Windows account').fill('designer');
-  await editor.getByRole('button', { name: 'Account', exact: true }).click();
-  const prompt = page.getByRole('alertdialog');
-  await expect(prompt).toContainText('Discard changes to this host?');
-  await prompt.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor.getByRole('button', { name: 'Account', exact: true })).toHaveCount(0);
   await expect(editor.getByLabel('Windows account')).toHaveValue('designer');
   const more = editor.getByRole('button', { name: 'More settings' });
   await more.press('Space');

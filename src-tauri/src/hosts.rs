@@ -38,14 +38,13 @@ pub(crate) type HostCredentials = (HostIdentity, SshCredentials);
 pub(crate) async fn saved_session(
     app: &AppHandle,
     id: String,
-    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
         let host = storage.host(&id)?;
         if host.details.repair_issue.is_some() {
             return Err("CONNECTION_NEEDS_REPAIR");
         }
-        resolve_chain(storage, Some(&id), host.target, allow_jumps)
+        resolve_chain(storage, Some(&id), host.target)
     })
     .await
 }
@@ -54,14 +53,9 @@ fn resolve_chain(
     storage: &mut storage::Storage,
     id: Option<&str>,
     target: HostTarget,
-    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, &'static str> {
     storage.require_unlocked()?;
-    let mut chain = if allow_jumps {
-        storage.jump_targets(id, &target.route_hops)?
-    } else {
-        Vec::new()
-    };
+    let mut chain = storage.jump_targets(id, &target.route_hops)?;
     chain.push(target);
     let mut hops: Vec<HostCredentials> = chain
         .into_iter()
@@ -157,7 +151,6 @@ pub(crate) async fn authentication(
     app: &AppHandle,
     id: Option<String>,
     target: HostTarget,
-    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
         if let Some(id) = id.as_deref() {
@@ -167,7 +160,7 @@ pub(crate) async fn authentication(
                 _ => {}
             }
         }
-        resolve_chain(storage, id.as_deref(), target, allow_jumps)
+        resolve_chain(storage, id.as_deref(), target)
     })
     .await
 }

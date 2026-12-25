@@ -4,7 +4,6 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ulid } from 'ulidx';
 import { AppWindow, RotateCcw } from 'lucide-vue-next';
-import { accountStatus, refreshAccount } from '@/common/account';
 import { useSessionStore, type DesktopSession, type DesktopWindowMode } from '@/store';
 import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
@@ -309,7 +308,6 @@ const connect = (target: Target, label: string) => {
       if (current !== id) return;
       const code = err instanceof Error ? err.message : String(err);
       current = '';
-      if (code.startsWith('ACCOUNT_')) void refreshAccount().catch(() => {});
       stop(code);
     });
 };
@@ -362,15 +360,14 @@ const tunnelStatus = computed(() => {
     )?.status ?? 'disconnected'
   );
 });
-watch([ready, tunnelStatus, () => accountStatus.value?.ultimate], ([mounted, status, allowed]) => {
+watch([ready, tunnelStatus], ([mounted, status]) => {
   const rec = props.sessionRecord;
   if (
     !mounted ||
     !rec ||
     !autoConnect.value ||
     rec.restoreKind === 'takeover_paused' ||
-    status === 'connecting' ||
-    allowed == null
+    status === 'connecting'
   )
     return;
   // Consume the intent once, including on failure. A later status update must not retry.
@@ -380,10 +377,7 @@ watch([ready, tunnelStatus, () => accountStatus.value?.ultimate], ([mounted, sta
     return;
   }
   const profile = rec.profile;
-  if (
-    !allowed ||
-    (!profile.keychainId && !(profile.protocol === 'vnc' && profile.preferences.rsa === 'off'))
-  ) {
+  if (!profile.keychainId && !(profile.protocol === 'vnc' && profile.preferences.rsa === 'off')) {
     syncStoreStatus('disconnected');
     return;
   }
