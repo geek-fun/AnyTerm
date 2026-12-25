@@ -165,6 +165,7 @@ test('import preview, pending recovery, editing, and export use the Home actions
 
 test('compact Simplified Chinese import exposes the PuTTY sources and restores focus', async ({
   page,
+  browserName,
 }) => {
   await page.setViewportSize({ width: 400, height: 620 });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -181,7 +182,12 @@ test('compact Simplified Chinese import exposes the PuTTY sources and restores f
   await page.getByRole('option', { name: 'PuTTY 注册表导出文件 (.reg)' }).click();
   await dialog.getByRole('button', { name: '选择文件…' }).click();
   const all = dialog.getByRole('checkbox', { name: '全选' });
-  await page.keyboard.press('Tab');
+  await expect(all).toBeVisible();
+  await expect(dialog.locator('#host-import-preview')).toBeFocused();
+  // macOS WebKit uses Option+Tab to include non-text controls in keyboard traversal.
+  await page.keyboard.press(
+    browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab',
+  );
   await expect(all).toBeFocused();
   await expect(all).toHaveCSS('outline-width', '2px');
   await page.keyboard.press('Space');
