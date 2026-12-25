@@ -25,7 +25,7 @@ pub(crate) mod vault_files;
 
 pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 13;
+const DB_VERSION: u32 = 14;
 #[cfg(test)]
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
@@ -242,6 +242,8 @@ pub(crate) struct HostDetails {
     pub label: Option<String>,
     #[serde(default)]
     pub environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operating_system: Option<String>,
     #[serde(default)]
     pub repair_issue: Option<String>,
 }
@@ -339,7 +341,7 @@ fn open_db(path: &Path) -> Result<Connection> {
         )
         .map_err(|_| DB_ERROR)?;
     if tables == 0 {
-        tx.execute_batch(unified::SCHEMA_V13)
+        tx.execute_batch(unified::SCHEMA_V14)
             .map_err(|_| DB_ERROR)?;
         tx.execute_batch(terminal_data::SCHEMA)
             .map_err(|_| DB_ERROR)?;
@@ -432,6 +434,10 @@ fn open_db(path: &Path) -> Result<Connection> {
         }
         if version < 13 {
             unified::migrate_v12_to_v13(&tx)?;
+        }
+        if version < 14 {
+            tx.execute_batch("ALTER TABLE host_records ADD COLUMN operating_system TEXT")
+                .map_err(|_| DB_ERROR)?;
         }
     }
     if tables == 0 || version < DB_VERSION {
@@ -598,12 +604,13 @@ impl Storage {
             .filter(|s| !s.is_empty());
 
         tx.execute(
-            "INSERT INTO host_records (id, name, address, environment, group_id, color, icon)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO host_records (id, name, address, environment, group_id, color, icon, operating_system)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (id) DO UPDATE SET
                 name = excluded.name,
                 address = excluded.address,
                 environment = COALESCE(excluded.environment, host_records.environment),
+                operating_system = COALESCE(excluded.operating_system, host_records.operating_system),
                 group_id = excluded.group_id,
                 color = excluded.color,
                 icon = excluded.icon,
@@ -617,6 +624,7 @@ impl Storage {
                 group,
                 details.color,
                 details.icon,
+                details.operating_system.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             ],
         )
         .map_err(|_| DB_ERROR)?;
@@ -1548,6 +1556,27 @@ mod tests {
     const FIXTURE: &str = "plain-schema-regression-fixture";
 
     #[test]
+    fn upgrading_v13_preserves_host_metadata_without_guessing_a_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let db = open_db(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE host_records DROP COLUMN operating_system;
+             UPDATE schema_version SET version = 13;
+             INSERT INTO host_records (id, name, address, icon, favorite, revision)
+             VALUES ('h', 'Windows proxy', 'proxy.example.test', 'cloud', 1, 7);",
+        )
+        .unwrap();
+        drop(db);
+        let db = open_db(&path).unwrap();
+        let row: (String, bool, i64, Option<String>) = db.query_row(
+            "SELECT icon, favorite, revision, operating_system FROM host_records WHERE id = 'h'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        ).unwrap();
+        assert_eq!(row, ("cloud".to_owned(), true, 7, None));
+    }
+
+    #[test]
     fn upgrading_desktop_profiles_keeps_existing_hosts_and_disables_new_devices() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DB_FILENAME);
@@ -1830,6 +1859,7 @@ mod tests {
             tags: vec!["app".to_owned(), "linux".to_owned(), "app".to_owned()],
             color: Some("teal".to_owned()),
             icon: Some("cloud".to_owned()),
+            operating_system: Some("Ubuntu 24.04".into()),
             ssh_options: vec!["FutureDirective preserved".to_owned()],
             ai_prompt: Some("Ubuntu 24.04 web node".to_owned()),
             ai_permissions: Some(
@@ -1873,6 +1903,10 @@ mod tests {
         assert_eq!(target.details.tags, ["app", "linux"]);
         assert_eq!(target.details.color.as_deref(), Some("teal"));
         assert_eq!(target.details.icon.as_deref(), Some("cloud"));
+        assert_eq!(
+            target.details.operating_system.as_deref(),
+            Some("Ubuntu 24.04")
+        );
         assert_eq!(target.details.ssh_options, ["FutureDirective preserved"]);
         assert_eq!(
             target.details.ai_prompt.as_deref(),

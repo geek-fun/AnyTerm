@@ -175,6 +175,7 @@ export const installDesktopFixture = ({
     name: string;
     address: string;
     environment?: string | null;
+    operatingSystem?: string | null;
     group?: string | null;
     tags: string[];
     color?: string | null;
@@ -193,6 +194,7 @@ export const installDesktopFixture = ({
       name: String(raw.name ?? hostAddr),
       address: hostAddr,
       environment: (raw.environment as string | null) ?? null,
+      operatingSystem: (raw.operatingSystem as string | null) ?? null,
       group: (raw.group as string | null) ?? null,
       tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
       color: (raw.color as string | null) ?? null,
@@ -258,6 +260,7 @@ export const installDesktopFixture = ({
           routeHops: [...conn.routeHops],
           useSystemProxy: conn.useSystemProxy,
           keepaliveSeconds: conn.keepaliveSeconds ?? null,
+          operatingSystem: record.operatingSystem ?? null,
           group: record.group ?? null,
           tags: [...record.tags],
           color: record.color ?? null,

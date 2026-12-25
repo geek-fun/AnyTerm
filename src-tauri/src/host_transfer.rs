@@ -251,6 +251,7 @@ impl PortableHost {
                 host_name: None,
                 label: None,
                 environment: host.environment,
+                operating_system: host.operating_system,
                 repair_issue: None,
             },
         }
@@ -526,6 +527,7 @@ impl Archive {
                 name: host.name,
                 address: host.host,
                 environment: host.details.environment,
+                operating_system: host.details.operating_system,
                 group: host.details.group,
                 tags: host.details.tags,
                 color: host.details.color,

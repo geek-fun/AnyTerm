@@ -45,6 +45,7 @@ export type HostRecord = {
   name: string;
   address: string;
   environment?: string | null;
+  operatingSystem?: string | null;
   group?: string | null;
   tags: string[];
   color?: string | null;
@@ -176,6 +177,7 @@ export const connectionToSshConnection = (host: HostRecord, conn: ConnectionReco
     hostName: host.name,
     label: conn.label || undefined,
     environment: host.environment ?? null,
+    operatingSystem: host.operatingSystem ?? null,
     repairIssue: conn.repairIssue ?? null,
     name: conn.label.trim() ? `${host.name} (${conn.label.trim()})` : host.name,
     host: effective,
@@ -207,6 +209,7 @@ export const legacyConnectionToHostRecord = (conn: Connection): HostRecord => {
     name: conn.hostName ?? conn.name,
     address: conn.host,
     environment: conn.environment ?? null,
+    operatingSystem: conn.operatingSystem ?? null,
     group: conn.group ?? null,
     tags: [...(conn.tags ?? [])],
     color: conn.color ?? null,
