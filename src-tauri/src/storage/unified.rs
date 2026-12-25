@@ -1643,7 +1643,47 @@ impl Storage {
         Ok(())
     }
 
-    pub(crate) fn save_host_record(&mut self, mut host: HostRecord) -> Result<HostRecord> {
+    fn save_host_record(
+        &mut self,
+        host: HostRecord,
+        confirmed_repairs: &[String],
+    ) -> Result<HostRecord> {
+        let id = host.id.clone();
+        self.persist_host_records(vec![host], confirmed_repairs)?;
+        self.host_record(&id)
+    }
+
+    fn persist_host_records(
+        &self,
+        hosts: Vec<HostRecord>,
+        confirmed_repairs: &[String],
+    ) -> Result<()> {
+        let ssh_ids = hosts
+            .iter()
+            .flat_map(|host| &host.connections)
+            .filter(|conn| conn.protocol == ConnectionProtocol::Ssh)
+            .map(|conn| conn.id.clone())
+            .collect::<HashSet<_>>();
+        // Validation reads through this same connection and sees all writes in the batch.
+        let tx = self.db.unchecked_transaction().map_err(|_| DB_ERROR)?;
+        if hosts.len() > 1 {
+            // A desktop may precede its SSH tunnel in an archive. Enforce the FK at commit.
+            tx.pragma_update(None, "defer_foreign_keys", true)
+                .map_err(|_| DB_ERROR)?;
+        }
+        for host in hosts {
+            self.persist_host(&tx, host, &ssh_ids, confirmed_repairs)?;
+        }
+        tx.commit().map_err(|_| DB_ERROR)
+    }
+
+    fn persist_host(
+        &self,
+        tx: &Transaction<'_>,
+        mut host: HostRecord,
+        batch_ssh_ids: &HashSet<String>,
+        confirmed_repairs: &[String],
+    ) -> Result<()> {
         if host.id.trim().is_empty()
             || host.name.trim().is_empty()
             || host.name.chars().any(char::is_control)
@@ -1666,18 +1706,35 @@ impl Storage {
         }
 
         let mut seen_ids = HashSet::new();
-        let mut batch_ssh_ids = HashSet::new();
         for conn in &mut host.connections {
             if conn.id.trim().is_empty() || !seen_ids.insert(conn.id.clone()) {
                 return Err("SSH_HOST_INVALID");
             }
             conn.host_id = host.id.clone();
-            if conn.protocol == ConnectionProtocol::Ssh {
-                batch_ssh_ids.insert(conn.id.clone());
+            // Only a deliberate acknowledgement of the persisted issue may remove the block.
+            let existing: Option<(String, Option<String>, i64)> = tx
+                .query_row(
+                    "SELECT host_id, repair_issue, revision FROM connections WHERE id = ?1",
+                    [&conn.id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(|_| DB_ERROR)?;
+            if let Some((owner, issue, revision)) = existing {
+                if owner != host.id {
+                    return Err("SSH_HOST_INVALID");
+                }
+                if confirmed_repairs.contains(&conn.id) {
+                    if issue.is_none() || issue != conn.repair_issue || revision != conn.revision {
+                        return Err("CONNECTION_NEEDS_REPAIR");
+                    }
+                    conn.repair_issue = None;
+                } else {
+                    conn.repair_issue = issue;
+                }
             }
         }
 
-        // Validate every connection before beginning the write transaction.
         for conn in &mut host.connections {
             let eff = effective_address(&host_address, conn.host_override.as_deref());
             conn.effective_host = eff.clone();
@@ -1739,12 +1796,9 @@ impl Storage {
                     conn.identity_file = target.identity_file;
                     conn.agent_socket = target.agent_socket;
                     conn.agent_identity = target.agent_identity;
-                    // Saving a validated SSH configuration clears any previous migration repair flag.
-                    conn.repair_issue = None;
                 }
                 ConnectionProtocol::Rdp | ConnectionProtocol::Vnc => {
-                    validate_desktop_connection(&self.db, conn, &eff, &batch_ssh_ids)?;
-                    conn.repair_issue = None;
+                    validate_desktop_connection(tx, conn, &eff, batch_ssh_ids)?;
                 }
             }
         }
@@ -1782,7 +1836,6 @@ impl Storage {
             }
         }
 
-        let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
         let group = host
             .group
             .as_deref()
@@ -1989,8 +2042,7 @@ impl Storage {
             .map_err(|_| DB_ERROR)?;
         }
 
-        tx.commit().map_err(|_| DB_ERROR)?;
-        self.host_record(&host.id)
+        Ok(())
     }
 
     pub(crate) fn remove_host_record(&mut self, id: &str) -> Result<()> {
@@ -2034,10 +2086,7 @@ impl Storage {
     }
 
     pub(crate) fn write_host_records(&mut self, hosts: Vec<HostRecord>) -> Result<()> {
-        for host in hosts {
-            self.save_host_record(host)?;
-        }
-        Ok(())
+        self.persist_host_records(hosts, &[])
     }
 }
 
@@ -2052,6 +2101,7 @@ pub(crate) async fn list_host_records(
 pub(crate) async fn save_host_record(
     app: AppHandle,
     host: HostRecord,
+    confirmed_repairs: Option<Vec<String>>,
     changes: tauri::State<'_, crate::port_forwarding::RuleChanges>,
 ) -> std::result::Result<HostRecord, String> {
     // Check if any removed connection has running port forwards.
@@ -2073,7 +2123,10 @@ pub(crate) async fn save_host_record(
             }
         }
     }
-    let saved = blocking(app.clone(), move |storage| storage.save_host_record(host)).await?;
+    let saved = blocking(app.clone(), move |storage| {
+        storage.save_host_record(host, confirmed_repairs.as_deref().unwrap_or_default())
+    })
+    .await?;
     drop(forwards);
     crate::mcp_bridge::refresh_grants(&app).await;
     Ok(saved)
@@ -2254,7 +2307,7 @@ mod tests {
                 updated_at: 0,
             }],
         };
-        let saved_desktop = storage.save_host_record(desktop_only).unwrap();
+        let saved_desktop = storage.save_host_record(desktop_only, &[]).unwrap();
         assert_eq!(saved_desktop.connections.len(), 1);
         assert_eq!(
             saved_desktop.connections[0].effective_host,
@@ -2366,7 +2419,7 @@ mod tests {
                 },
             ],
         };
-        let saved = storage.save_host_record(mixed).unwrap();
+        let saved = storage.save_host_record(mixed, &[]).unwrap();
         assert_eq!(saved.connections.len(), 3);
 
         // Preview editing host address: only inheriting connections (conn-ssh-ops) are affected.
@@ -2397,7 +2450,7 @@ mod tests {
             1
         );
         assert_eq!(
-            storage.save_host_record(bad_remove),
+            storage.save_host_record(bad_remove, &[]),
             Err("DESKTOP_HOST_IN_USE")
         );
 
@@ -2517,7 +2570,7 @@ mod tests {
         drop(db);
 
         let keychain = MemoryKeychain::default();
-        let storage = make_storage(&dir, &keychain);
+        let mut storage = make_storage(&dir, &keychain);
         let ssh = storage.connection_record("broken-ssh").unwrap();
         let issue = ssh.repair_issue.as_deref().unwrap();
         assert!(issue.contains("MISSING_JUMP_HOP:missing-jump"));
@@ -2532,6 +2585,94 @@ mod tests {
         let rdp_issue = rdp.repair_issue.as_deref().unwrap();
         assert!(rdp_issue.contains("MISSING_SSH_ROUTE:missing-tunnel-ssh"));
         assert!(rdp_issue.contains("MISSING_CREDENTIAL:missing-pw"));
+
+        for conn in [&ssh, &rdp] {
+            let mut host = storage.host_record(&conn.host_id).unwrap();
+            host.name.push_str(" renamed");
+            host.connections[0].repair_issue = None;
+            let saved = storage.save_host_record(host, &[]).unwrap();
+            assert_eq!(saved.connections[0].repair_issue, conn.repair_issue);
+            assert!(!resolve_mcp_grants(&storage, &BTreeMap::new())
+                .unwrap()
+                .contains_key(&conn.id));
+            let mut stale = saved.clone();
+            stale.connections[0].revision -= 1;
+            let confirmed = std::slice::from_ref(&conn.id);
+            assert_eq!(
+                storage.save_host_record(stale, confirmed),
+                Err("CONNECTION_NEEDS_REPAIR")
+            );
+            let repaired = storage.save_host_record(saved, confirmed).unwrap();
+            assert!(repaired.connections[0].repair_issue.is_none());
+        }
+    }
+
+    fn archive_records(value: serde_json::Value) -> Vec<HostRecord> {
+        serde_json::from_value::<crate::host_transfer::Archive>(value)
+            .unwrap()
+            .into_saved_records()
+            .unwrap()
+    }
+
+    #[test]
+    fn import_validates_forward_references_and_rolls_back_the_whole_batch() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = make_storage(&dir, &MemoryKeychain::default());
+        let records = archive_records(json!({"version":1,"hosts":[
+            {"id":"first","name":"First","host":"first.example","username":"ops","authMethod":"agent","port":22},
+            {"id":"app","name":"App","host":"app.example","username":"ops","authMethod":"agent","port":22,"routeHops":["relay"]},
+            {"id":"relay","name":"Relay","host":"relay.example","username":"ops","authMethod":"agent","port":22}
+        ]}));
+        let mut invalid = records.clone();
+        invalid[2].address = "invalid address".into();
+        assert_eq!(storage.write_host_records(invalid), Err("SSH_HOST_INVALID"));
+        assert!(storage.host_records().unwrap().is_empty());
+        let app = records[1].connections[0].id.clone();
+        let relay = records[2].connections[0].id.clone();
+        storage.write_host_records(records).unwrap();
+        assert_eq!(storage.connection_record(&app).unwrap().route_hops, [relay]);
+        let mixed = archive_records(json!({"version":2,"hosts":[
+            {"id":"1","name":"Display","host":"127.0.0.1","username":"ops","authMethod":"password","port":3389,
+             "connections":[{"id":"c1","protocol":"rdp","username":"ops","port":3389,"desktopTls":true,"desktopSshConnectionId":"c2"}]},
+            {"id":"2","name":"Relay","host":"relay.example","username":"ops","authMethod":"agent","port":22,
+             "connections":[{"id":"c2","protocol":"ssh","username":"ops","port":22}]}
+        ]}));
+        let display = mixed[0].connections[0].id.clone();
+        let relay = mixed[1].connections[0].id.clone();
+        storage.write_host_records(mixed).unwrap();
+        assert_eq!(
+            storage
+                .connection_record(&display)
+                .unwrap()
+                .desktop_ssh_connection_id,
+            Some(relay)
+        );
+    }
+
+    #[test]
+    fn archives_never_grant_mcp_access_over_local_defaults() {
+        use crate::terminal_context::{AiAccessLevel, AiPermissionPolicy};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = make_storage(&dir, &MemoryKeychain::default());
+        let mut config = storage.get_assistant_config().unwrap();
+        config.permission_defaults = AiPermissionPolicy::from_level(AiAccessLevel::NoAccess);
+        storage.save_assistant_config(config).unwrap();
+        let policy = r#"{"accessLevel":"read_only"}"#;
+        for version in [1, 2] {
+            let mut host = json!({"id":"1","name":"App","host":"app.example","port":22,"username":"ops","authMethod":"agent","aiPermissions":policy});
+            if version == 2 {
+                host["connections"] = json!([{"id":"c1","protocol":"ssh","port":22,"username":"ops","aiPermissions":policy}]);
+            }
+            storage
+                .write_host_records(archive_records(json!({"version":version,"hosts":[host]})))
+                .unwrap();
+        }
+        assert_eq!(storage.host_records().unwrap().len(), 2);
+        assert!(resolve_mcp_grants(&storage, &BTreeMap::new())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2635,7 +2776,7 @@ mod tests {
         // Removing c-rdp leaves shared keychain and c-ssh intact.
         let mut trimmed = moved_host.clone();
         trimmed.connections.retain(|c| c.id != "c-rdp");
-        storage.save_host_record(trimmed).unwrap();
+        storage.save_host_record(trimmed, &[]).unwrap();
         assert!(storage.connection_record("c-ssh").is_ok());
         assert!(storage.keychain("shared-pw").is_ok());
     }

@@ -353,6 +353,8 @@ fn view_only_blocks_remote_input_clipboard_files_and_mic_while_allowing_control_
     assert!(!Input::Microphone { enabled: false }.blocked_in_view_only());
     assert!(!Input::Sharing { enabled: false }.blocked_in_view_only());
     assert!(!Input::ViewOnly { enabled: false }.blocked_in_view_only());
+    // The public input path must never accept the internal mode switch.
+    assert!(serde_json::from_str::<Input>(r#"{"kind":"viewOnly","enabled":false}"#).is_err());
 }
 
 #[test]
@@ -383,6 +385,18 @@ fn rdp_termination_distinguishes_local_takeover_server_ended_and_revoked_permiss
     let user = rdp::classify_termination(&GracefulDisconnectReason::UserInitiated, None);
     assert_eq!(user.reason, TerminationReason::UserDisconnect);
     assert!(!user.retryable);
+}
+
+#[test]
+fn detached_views_receive_the_protocol_and_security_of_the_live_session() {
+    assert_eq!(
+        windows::window_path("screen&1", WindowMode::Window, Protocol::Rdp, "sshTls", Some(2)),
+        "index.html?session=screen%261&mode=window&protocol=rdp&security=sshTls&display=2#/desktop-window"
+    );
+    assert_eq!(
+        windows::window_path("studio", WindowMode::Mini, Protocol::Vnc, "rsa", None),
+        "index.html?session=studio&mode=mini&protocol=vnc&security=rsa#/desktop-window"
+    );
 }
 
 #[test]
@@ -442,6 +456,7 @@ fn ssh_disconnect_terminates_only_dependent_tunneled_desktops() {
             "desk-tunneled".into(),
             Session {
                 protocol: Protocol::Rdp,
+                security: "sshTls",
                 connection_id: "conn-rdp".into(),
                 ssh_session: Some("ssh-1".into()),
                 view_only: Arc::new(AtomicBool::new(false)),
@@ -455,6 +470,7 @@ fn ssh_disconnect_terminates_only_dependent_tunneled_desktops() {
             "desk-direct".into(),
             Session {
                 protocol: Protocol::Vnc,
+                security: "tls",
                 connection_id: "conn-vnc".into(),
                 ssh_session: None,
                 view_only: Arc::new(AtomicBool::new(true)),

@@ -5,7 +5,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ulid } from 'ulidx';
 import { AppWindow, RotateCcw } from 'lucide-vue-next';
 import { accountStatus, refreshAccount } from '@/common/account';
-import { completeLaunchRequest } from '@/common/sessionLauncher';
 import { useSessionStore, type DesktopSession, type DesktopWindowMode } from '@/store';
 import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
@@ -27,6 +26,7 @@ const sessionStore = useSessionStore();
 const setup = useTemplateRef('setup');
 const screen = useTemplateRef('screen');
 const pending = ref(false);
+const autoConnect = ref(Boolean(props.sessionRecord?.autoConnect));
 const connected = ref(false);
 const endpoint = ref(props.sessionRecord?.effectiveEndpoint ?? '');
 const security = ref('');
@@ -70,6 +70,7 @@ const syncStoreStatus = (
 
 const stop = (reason = '', termInfo?: DesktopTerminationInfo) => {
   const id = current;
+  autoConnect.value = false;
   current = '';
   queue = [];
   sending = pending.value = connected.value = false;
@@ -122,15 +123,13 @@ const input = async (events: InputEvent[]) => {
 };
 
 const toggleViewOnly = async () => {
-  const next = !viewOnly.value;
-  viewOnly.value = next;
-  if (props.sessionRecord) sessionStore.setDesktopViewOnly(props.sessionRecord.id, next);
-  if (connected.value && current) {
-    try {
-      await invoke('desktop_set_view_only', { id: current, enabled: next });
-    } catch {
-      // Fall back to keeping local view-only guard enforced.
-    }
+  const id = current;
+  if (!connected.value || !id) return;
+  try {
+    // Packet 10 confirms the change to every attached view after native cleanup.
+    await invoke('desktop_set_view_only', { id, enabled: !viewOnly.value });
+  } catch {
+    if (id === current) stop('VNC_CLOSED');
   }
 };
 
@@ -195,17 +194,6 @@ const receive = async (id: string, data: ArrayBuffer) => {
         termination.value = undefined;
         setup.value?.clearPassword();
         setup.value?.clearAccess();
-        if (
-          props.sessionRecord?.requestId &&
-          (await completeLaunchRequest(
-            props.sessionRecord.requestId,
-            id,
-            rdp.value ? 'rdp' : 'vnc',
-          ))
-        ) {
-          stop();
-          return;
-        }
         syncStoreStatus('connected');
         await nextTick();
         if (id === current && props.active && windowMode.value === 'embedded') {
@@ -254,6 +242,10 @@ const receive = async (id: string, data: ArrayBuffer) => {
           viewOnly: boolean;
         };
         viewOnly.value = Boolean(state.viewOnly);
+        if (viewOnly.value) {
+          resources.value.folder = false;
+          resources.value.microphone = false;
+        }
         if (props.sessionRecord) {
           sessionStore.setDesktopViewOnly(props.sessionRecord.id, viewOnly.value);
         }
@@ -318,14 +310,6 @@ const connect = (target: Target, label: string) => {
       const code = err instanceof Error ? err.message : String(err);
       current = '';
       if (code.startsWith('ACCOUNT_')) void refreshAccount().catch(() => {});
-      if (props.sessionRecord?.requestId) {
-        void completeLaunchRequest(
-          props.sessionRecord.requestId,
-          id,
-          rdp.value ? 'rdp' : 'vnc',
-          code,
-        );
-      }
       stop(code);
     });
 };
@@ -364,34 +348,57 @@ onMounted(async () => {
     }).catch(() => undefined);
   }
 
-  // Auto-connect saved desktop connections launched from Hosts or restored layout
-  // unless paused by a server-side local takeover/termination.
+  ready.value = true;
+});
+
+// A freshly launched or restored tunnel is usable only after SSH authentication.
+const ready = ref(false);
+const tunnelStatus = computed(() => {
+  const rec = props.sessionRecord;
+  if (!rec?.profile.sshHostId) return 'connected';
+  return (
+    sessionStore.sshSessions.find(
+      s => s.id === rec.parentSshSessionId && s.connection.id === rec.profile.sshHostId,
+    )?.status ?? 'disconnected'
+  );
+});
+watch([ready, tunnelStatus, () => accountStatus.value?.ultimate], ([mounted, status, allowed]) => {
   const rec = props.sessionRecord;
   if (
-    rec &&
-    rec.autoConnect &&
-    rec.restoreKind !== 'takeover_paused' &&
-    accountStatus.value?.ultimate
-  ) {
-    const profile = rec.profile;
-    const canAutoConnect =
-      Boolean(profile.keychainId) ||
-      (profile.protocol === 'vnc' && profile.preferences.rsa === 'off');
-    if (canAutoConnect) {
-      connect(
-        {
-          ...profile,
-          sshSession: rec.parentSshSessionId ?? null,
-          password: '',
-          trust: null,
-          microphone: false,
-          folder: null,
-          viewOnly: rec.viewOnly,
-        },
-        rec.effectiveEndpoint,
-      );
-    }
+    !mounted ||
+    !rec ||
+    !autoConnect.value ||
+    rec.restoreKind === 'takeover_paused' ||
+    status === 'connecting' ||
+    allowed == null
+  )
+    return;
+  // Consume the intent once, including on failure. A later status update must not retry.
+  autoConnect.value = false;
+  if (status !== 'connected') {
+    stop('VNC_SSH');
+    return;
   }
+  const profile = rec.profile;
+  if (
+    !allowed ||
+    (!profile.keychainId && !(profile.protocol === 'vnc' && profile.preferences.rsa === 'off'))
+  ) {
+    syncStoreStatus('disconnected');
+    return;
+  }
+  connect(
+    {
+      ...profile,
+      sshSession: rec.parentSshSessionId ?? null,
+      password: '',
+      trust: null,
+      microphone: false,
+      folder: null,
+      viewOnly: rec.viewOnly,
+    },
+    rec.effectiveEndpoint,
+  );
 });
 
 defineExpose({
@@ -419,7 +426,7 @@ defineExpose({
       :initial-view-only="viewOnly"
       :locked-target="Boolean(sessionRecord && !sessionRecord.quickConnect)"
       :termination="termination"
-      :pending="pending"
+      :pending="pending || (autoConnect && tunnelStatus === 'connecting')"
       :error="error"
       @clear="error = ''"
       @cancel="stop()"

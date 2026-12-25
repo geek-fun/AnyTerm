@@ -28,10 +28,12 @@ const displayId = computed(() => {
 
 const viewId = ref('');
 const connected = ref(false);
-const viewOnly = ref(false);
-const rdp = ref(false);
+const attaching = ref(true);
+// Keep input blocked until the native session has replayed its current mode.
+const viewOnly = ref(true);
+const rdp = route.query.protocol === 'rdp';
 const endpoint = ref('');
-const security = ref('tls');
+const security = String(route.query.security ?? (rdp ? 'tls' : 'plain'));
 const pin = ref('');
 const diagnostics = ref<DesktopDiagnostics>();
 const termination = ref<DesktopTerminationInfo>();
@@ -117,10 +119,11 @@ const sendInput = async (events: InputEvent[]) => {
 };
 
 const toggleViewOnly = async () => {
-  const next = !viewOnly.value;
-  viewOnly.value = next;
-  if (sessionId.value) {
-    await invoke('desktop_set_view_only', { id: sessionId.value, enabled: next }).catch(() => {});
+  if (!sessionId.value || !connected.value) return;
+  try {
+    await invoke('desktop_set_view_only', { id: sessionId.value, enabled: !viewOnly.value });
+  } catch {
+    connected.value = false;
   }
 };
 
@@ -164,15 +167,15 @@ onMounted(async () => {
       (await getCurrentWindow()
         .title()
         .catch(() => '')) || sessionId.value;
-    rdp.value = route.query.protocol === 'rdp';
     await invoke('desktop_attach_view', {
       id: sessionId.value,
       viewId: assignedViewId,
       output,
     });
-    connected.value = true;
   } catch {
     connected.value = false;
+  } finally {
+    attaching.value = false;
   }
 });
 
@@ -188,8 +191,8 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="desktop-window-shell">
+    <!-- The native attach command replays cached packets before it resolves. -->
     <DesktopScreen
-      v-if="connected"
       ref="screen"
       :active="true"
       :connected="connected"
@@ -210,7 +213,7 @@ onBeforeUnmount(() => {
       @open-window="switchMode"
       @return-to-workspace="returnToWorkspace"
     />
-    <section v-else class="desktop-window-ended">
+    <section v-if="!connected && !attaching" class="desktop-window-ended">
       <p>{{ terminationText || t('desktop.termination.unknown') }}</p>
       <Button type="button" size="sm" @click="returnToWorkspace">
         {{ t('desktop.returnToWorkspace') }}

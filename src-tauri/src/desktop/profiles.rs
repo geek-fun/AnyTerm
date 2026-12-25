@@ -170,7 +170,6 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
             desktop_resolution = excluded.desktop_resolution,
             desktop_ssh_connection_id = excluded.desktop_ssh_connection_id,
             desktop_preferences = excluded.desktop_preferences,
-            repair_issue = NULL,
             revision = connections.revision + 1,
             updated_at = unixepoch()",
         params![

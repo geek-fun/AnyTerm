@@ -146,6 +146,29 @@ pub(super) async fn download(
     fs::rename(stage, local).await.map_err(detail)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CommitMode {
+    Create,
+    Replace,
+}
+
+fn commit_mode(
+    expected: Option<&FileAttributes>,
+    current: Option<&FileAttributes>,
+) -> Result<CommitMode, String> {
+    match (expected, current) {
+        (None, None) => Ok(CommitMode::Create),
+        (Some(old), Some(now))
+            if now.is_regular()
+                && (old.size, old.mtime, old.permissions)
+                    == (now.size, now.mtime, now.permissions) =>
+        {
+            Ok(CommitMode::Replace)
+        }
+        _ => Err(DESTINATION_CHANGED.into()),
+    }
+}
+
 struct RemoteWriter {
     raw: RawSftpSession,
     posix_rename: bool,
@@ -190,15 +213,33 @@ impl RemoteWriter {
         Ok(handle.handle)
     }
 
-    async fn commit(&self, stage: &str, destination: &str) -> Result<(), String> {
-        let result = match self.raw.lstat(destination).await {
-            Ok(attrs) if !attrs.attrs.is_regular() => {
-                return Err("SFTP_REGULAR_FILE_REQUIRED".into())
-            }
-            Ok(_) if !self.posix_rename => return Err("SFTP_ATOMIC_UNSUPPORTED".into()),
-            Ok(_) => self.raw.posix_rename(stage, destination).await.map(|_| ()),
-            Err(error) if missing(&error) => self.raw.rename(stage, destination).await.map(|_| ()),
+    async fn commit(
+        &self,
+        stage: &str,
+        destination: &str,
+        expected: Option<&FileAttributes>,
+    ) -> Result<(), String> {
+        let current = match self.raw.lstat(destination).await {
+            Ok(attrs) => Some(attrs.attrs),
+            Err(error) if missing(&error) => None,
             Err(error) => return Err(detail(error)),
+        };
+        let result = match commit_mode(expected, current.as_ref())? {
+            // SFTP v3 RENAME must fail if another writer creates the file after lstat.
+            // Never upgrade a create to a replacing POSIX rename.
+            CommitMode::Create => {
+                let rename = self.raw.rename(stage, destination).await;
+                if matches!(rename, Err(russh_sftp::client::error::Error::Status(_)))
+                    && self.raw.lstat(destination).await.is_ok()
+                {
+                    return Err(DESTINATION_CHANGED.into());
+                }
+                rename.map(|_| ())
+            }
+            CommitMode::Replace if !self.posix_rename => {
+                return Err("SFTP_ATOMIC_UNSUPPORTED".into())
+            }
+            CommitMode::Replace => self.raw.posix_rename(stage, destination).await.map(|_| ()),
         };
         result.map_err(|error| match error {
             russh_sftp::client::error::Error::Status(_) => detail(error),
@@ -238,11 +279,7 @@ pub(super) async fn upload_file(
     let stage = remote_stage(remote, id)?;
     let sftp = connect(host).await?;
     let existing_dest = match sftp.symlink_metadata(remote).await {
-        Ok(attrs) if attrs.is_regular() => Some((
-            attrs.size,
-            attrs.mtime,
-            attrs.permissions.map(|p| p & 0o7777),
-        )),
+        Ok(attrs) if attrs.is_regular() => Some(attrs),
         Ok(_) => return Err("SFTP_REGULAR_FILE_REQUIRED".into()),
         Err(error) if missing(&error) => None,
         Err(error) => return Err(detail(error)),
@@ -306,7 +343,8 @@ pub(super) async fn upload_file(
             return Err(SOURCE_CHANGED.into());
         }
         // Preserve existing remote executable/file permissions on overwrite, or fail before replacing.
-        if let Some((_, _, Some(perms))) = existing_dest {
+        if let Some(attrs) = &existing_dest {
+            let perms = attrs.permissions.ok_or(METADATA_UNSUPPORTED)? & 0o7777;
             writer
                 .raw
                 .fsetstat(
@@ -347,16 +385,7 @@ pub(super) async fn upload_file(
     if cancelled() {
         return Err(PAUSED.into());
     }
-    // Check for concurrent remote modification before replacing the destination.
-    if let Some((orig_size, orig_mtime, _)) = existing_dest {
-        match sftp.symlink_metadata(remote).await {
-            Ok(now) if now.is_regular() && (now.size, now.mtime) == (orig_size, orig_mtime) => {}
-            Ok(_) => return Err(DESTINATION_CHANGED.into()),
-            Err(error) if missing(&error) => return Err(DESTINATION_CHANGED.into()),
-            Err(error) => return Err(detail(error)),
-        }
-    }
-    writer.commit(&stage, remote).await
+    writer.commit(&stage, remote, existing_dest.as_ref()).await
 }
 
 fn revision(text: &str, attrs: &FileAttributes) -> String {
@@ -471,7 +500,7 @@ pub(super) async fn save_document_checked(
         if !allowed() {
             return Err("SFTP_ACCESS_REVOKED".into());
         }
-        writer.commit(&stage, path).await?;
+        writer.commit(&stage, path, Some(&attrs)).await?;
         Ok(Document {
             revision: revision(&text, &written),
             text,
@@ -482,4 +511,44 @@ pub(super) async fn save_document_checked(
         let _ = sftp.remove_file(stage).await;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_cannot_switch_from_create_to_replace() {
+        let mut file = FileAttributes {
+            permissions: Some(0o100644),
+            size: Some(4),
+            mtime: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(commit_mode(None, None), Ok(CommitMode::Create));
+        assert_eq!(
+            commit_mode(None, Some(&file)),
+            Err(DESTINATION_CHANGED.into())
+        );
+        assert_eq!(
+            commit_mode(Some(&file), None),
+            Err(DESTINATION_CHANGED.into())
+        );
+        assert_eq!(
+            commit_mode(Some(&file), Some(&file)),
+            Ok(CommitMode::Replace)
+        );
+        let original = file.clone();
+        file.permissions = Some(0o100600);
+        assert_eq!(
+            commit_mode(Some(&original), Some(&file)),
+            Err(DESTINATION_CHANGED.into())
+        );
+        file.permissions = original.permissions;
+        file.size = Some(5);
+        assert_eq!(
+            commit_mode(Some(&original), Some(&file)),
+            Err(DESTINATION_CHANGED.into())
+        );
+    }
 }

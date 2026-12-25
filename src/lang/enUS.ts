@@ -599,6 +599,8 @@ export const enUS = {
     undoRemove: 'Removed “{name}”.',
     undo: 'Undo',
     needsRepair: 'Needs repair',
+    confirmRepair:
+      'I reviewed this connection. Use the route and credentials shown, discard missing references and enable access on save.',
     repairHelp: 'Resolve missing route or credential before connecting ({issue}).',
     moveConnection: 'Move connection to another host',
     moveTargetHost: 'Destination host',
@@ -690,6 +692,7 @@ export const enUS = {
     exported: 'Exported {count} hosts to AnyTerm JSON.',
     readFailed: 'Could not read the selected source. Check that it is accessible and try again.',
     importFailed: 'Could not add these hosts. Try again.',
+    exportRepair: 'Resolve connections marked Needs repair before exporting hosts.',
     exportFailed: 'Could not export the hosts. Choose a writable location and try again.',
     invalidFile: 'This source does not contain a valid host configuration.',
     unsupportedVersion: 'This file uses an unsupported AnyTerm export version.',

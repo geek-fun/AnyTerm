@@ -79,6 +79,39 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     let source = local.path().join("source");
     let data: Vec<_> = (0..112 * 1024 * 1024).map(|i| (i % 253) as u8).collect();
     fs::write(&source, &data).await.unwrap();
+    // Pause the upload after its initial stat and create the destination on
+    // another channel. Even a server supporting POSIX rename must preserve it.
+    let concurrent = format!("{prefix}/concurrent.bin");
+    let job = uuid::Uuid::new_v4();
+    let started = tokio::sync::Notify::new();
+    let small = local.path().join("small");
+    fs::write(&small, b"incoming data").await.unwrap();
+    let pending = copy::upload(
+        &host,
+        &small,
+        &concurrent,
+        job,
+        || false,
+        |_, _| started.notify_one(),
+    );
+    tokio::pin!(pending);
+    tokio::select! {
+        () = started.notified() => {}
+        result = &mut pending => panic!("unexpected upload completion: {result:?}"),
+    }
+    sftp.write(concurrent.as_str(), b"other writer")
+        .await
+        .unwrap();
+    assert_eq!(pending.await.unwrap_err(), "SFTP_DESTINATION_CHANGED");
+    assert_eq!(
+        sftp.read(concurrent.as_str()).await.unwrap(),
+        b"other writer"
+    );
+    sftp.remove_file(concurrent.as_str()).await.unwrap();
+    sftp.remove_file(copy::remote_stage(&concurrent, job).unwrap())
+        .await
+        .unwrap();
+
     let transferred = AtomicU64::new(0);
     let cutoff = 3 * 1024 * 1024;
     let record = |bytes, total| {

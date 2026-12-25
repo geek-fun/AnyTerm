@@ -825,6 +825,21 @@
                       </div>
                     </Transition>
                   </template>
+                  <div
+                    v-else-if="isFilesSession(pane.session) && pane.session.status !== 'connected'"
+                    class="grid flex-1 place-content-center gap-2 p-4 text-sm"
+                    :role="pane.session.error ? 'alert' : 'status'"
+                  >
+                    {{ pane.session.error || $t('sessions.status.connecting') }}
+                    <Button
+                      v-if="pane.session.error"
+                      variant="outline"
+                      size="sm"
+                      @click="sessionStore.update(pane.session.id, 'connecting')"
+                    >
+                      {{ $t('common.retry') }}
+                    </Button>
+                  </div>
                   <FileBrowser
                     v-else-if="isFilesSession(pane.session)"
                     :tab="{
@@ -953,6 +968,8 @@
               type="button"
               size="sm"
               variant="outline"
+              :disabled="revokingShare"
+              :pending="revokingShare"
               @click="revokeActiveSessionShare"
             >
               {{ $t('sessions.revokeGrant') }}
@@ -1039,6 +1056,8 @@
             type="button"
             size="sm"
             variant="outline"
+            :disabled="revokingShare"
+            :pending="revokingShare"
             @click="revokeActiveSessionShare"
           >
             {{ $t('sessions.revokeGrant') }}
@@ -1355,7 +1374,7 @@ import {
   stageTerminalSelection,
 } from '@/common/assistant';
 import { accountStatus, refreshAccount } from '@/common/account';
-import { applyMcpState, mcpState, refreshMcp, type McpStatus } from '@/common/mcp';
+import { mcpState, refreshMcp, setTerminalSharing } from '@/common/mcp';
 
 defineOptions({ name: 'TerminalView' });
 
@@ -1888,17 +1907,18 @@ const activeSessionMcpShared = computed(() =>
   Boolean(activeSshSession.value && mcpState.value.shared.includes(activeSshSession.value.id)),
 );
 
+const revokingSessions = reactive(new Set<string>());
+const revokingShare = computed(() => revokingSessions.has(activeSshSession.value?.id ?? ''));
 const revokeActiveSessionShare = async () => {
   const session = activeSshSession.value;
-  if (!session) return;
+  if (!session?.connection.id || revokingSessions.has(session.id)) return;
+  revokingSessions.add(session.id);
   try {
-    const next = await invoke<McpStatus>('mcp_set_shared_session', {
-      sessionId: session.id,
-      shared: false,
-    });
-    applyMcpState(next);
+    await setTerminalSharing(session.connection.id, session.id, false);
   } catch {
-    // Ignore if MCP is inactive.
+    toast.error(t('mcp.saveFailed'));
+  } finally {
+    revokingSessions.delete(session.id);
   }
 };
 
@@ -2113,6 +2133,43 @@ const paneSiblingId = (tabId: string, paneId: string) => {
 };
 
 const otherTabsFor = (tabId: string) => tabViews.value.filter(tab => tab.id !== tabId);
+
+// Restoring the layout creates new pane IDs. Bind each restored browser to
+// its authenticated parent before mounting FileBrowser (which lists on mount).
+const attachingFiles = new Set<string>();
+const attachRestoredFiles = async (files: FilesSession) => {
+  if (attachingFiles.has(files.id)) return;
+  const parent = byId.value.get(files.parentSshSessionId);
+  if (parent?.status === 'connecting') return;
+  attachingFiles.add(files.id);
+  try {
+    if (
+      parent?.kind !== 'ssh' ||
+      parent.status !== 'connected' ||
+      parent.connection.id !== files.connectionId
+    )
+      throw new Error('SFTP_SESSION_CLOSED');
+    await invoke('sftp_attach', { tab: files.id, sessionId: parent.id });
+    if (!byId.value.has(files.id)) {
+      await invoke('sftp_detach', { tab: files.id });
+      return;
+    }
+    files.effectiveEndpoint = parent.effectiveEndpoint || files.effectiveEndpoint;
+    files.routeSummary = parent.routeSummary || files.routeSummary;
+    sessionStore.update(files.id, 'connected');
+  } catch (error) {
+    sessionStore.update(files.id, 'error', {
+      error: sftpError(error, key => (te(key) ? t(key) : key)),
+    });
+  } finally {
+    attachingFiles.delete(files.id);
+  }
+};
+watchEffect(() => {
+  for (const files of sessionStore.filesSessions) {
+    if (files.restoreKind && files.status === 'connecting') void attachRestoredFiles(files);
+  }
+});
 
 const filesShellContext = (files: FilesSession): TargetContextMatch => {
   const parent = sessionStore.sshSessions.find(s => s.id === files.parentSshSessionId);
@@ -2371,22 +2428,20 @@ const inspectSshDependents = async (sshSessionsToClose: WorkspaceSession[]) => {
     files += sessionStore.filesSessions.filter(
       f => f.parentSshSessionId === s.id && !closingIds.has(f.id),
     ).length;
-    desktops += sessionStore.desktopSessions.filter(
+    const visibleDesktops = sessionStore.desktopSessions.filter(
       d => d.parentSshSessionId === s.id && d.status === 'connected' && !closingIds.has(d.id),
     ).length;
     if (mcpState.value.shared.includes(s.id)) mcpShared = true;
-    if (isTauri()) {
-      const nativeDeps = await invoke<{
-        desktopSessions?: { sessionId: string }[];
-        forwardingCount?: number;
-        mcpShared?: boolean;
-      }>('ssh_session_dependents', { sessionId: s.id }).catch(() => null);
-      if (nativeDeps) {
-        desktops = Math.max(desktops, nativeDeps.desktopSessions?.length ?? 0);
-        forwards += nativeDeps.forwardingCount ?? 0;
-        if (nativeDeps.mcpShared) mcpShared = true;
-      }
-    }
+    const nativeDeps = isTauri()
+      ? await invoke<{
+          tunneledDesktops: string[];
+          runningForwards: number;
+          sharedMcp: boolean;
+        }>('ssh_session_dependents', { sessionId: s.id }).catch(() => null)
+      : null;
+    desktops += Math.max(visibleDesktops, nativeDeps?.tunneledDesktops.length ?? 0);
+    forwards += nativeDeps?.runningForwards ?? 0;
+    if (nativeDeps?.sharedMcp) mcpShared = true;
   }
   return { desktops, forwards, files, mcpShared };
 };

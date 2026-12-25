@@ -160,6 +160,13 @@ pub(crate) async fn authentication(
     allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
+        if let Some(id) = id.as_deref() {
+            match storage.connection_record(id) {
+                Ok(c) if c.repair_issue.is_some() => return Err("CONNECTION_NEEDS_REPAIR"),
+                Err(e) if e != "SSH_HOST_NOT_FOUND" => return Err(e),
+                _ => {}
+            }
+        }
         resolve_chain(storage, id.as_deref(), target, allow_jumps)
     })
     .await

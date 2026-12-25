@@ -232,7 +232,7 @@ pub(crate) struct HostDetails {
     pub ssh_options: Vec<String>,
     #[serde(default)]
     pub ai_prompt: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_permissions: Option<String>,
     #[serde(default)]
     pub host_id: Option<String>,
@@ -641,7 +641,6 @@ impl Storage {
                 ssh_options = excluded.ssh_options,
                 ai_prompt = excluded.ai_prompt,
                 ai_permissions = excluded.ai_permissions,
-                repair_issue = NULL,
                 revision = connections.revision + 1,
                 updated_at = unixepoch()",
             params![

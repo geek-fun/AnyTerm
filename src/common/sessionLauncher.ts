@@ -1,6 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
-import { reactive } from 'vue';
-import { ulid } from 'ulidx';
 import {
   buildTargetSummary,
   connectionToDesktopProfile,
@@ -10,18 +7,6 @@ import {
 } from './hosts';
 import type { Secret } from '@/store/secretStore';
 import { useSessionStore, type SplitDirection } from '@/store/sessionStore';
-
-export type PendingLaunch = {
-  requestId: string;
-  targetKey: string;
-  hostId: string;
-  connectionId: string;
-  protocol: ConnectionRecord['protocol'];
-  label: string;
-  startedAt: number;
-  cancelled: boolean;
-  error?: string;
-};
 
 export type LaunchResult =
   | { kind: 'opened'; sessionId: string; requestId: string }
@@ -37,66 +22,6 @@ export type LaunchResult =
     }
   | { kind: 'limit_reached' };
 
-export const pendingLaunches = reactive<Record<string, PendingLaunch>>({});
-const cancelledRequests = new Set<string>();
-
-export const launchTargetKey = (connectionId: string, mode: 'focus' | 'new' | 'split' = 'focus') =>
-  `${connectionId}:${mode}`;
-
-export const isLaunchPending = (connectionId: string) =>
-  Object.values(pendingLaunches).some(
-    item => item.connectionId === connectionId && !item.cancelled,
-  );
-
-export const cancelLaunchRequest = async (requestId: string) => {
-  const entry = pendingLaunches[requestId];
-  if (!entry) return;
-  entry.cancelled = true;
-  cancelledRequests.add(requestId);
-  delete pendingLaunches[requestId];
-};
-
-export const wasLaunchCancelled = (requestId?: string) =>
-  Boolean(requestId && cancelledRequests.has(requestId));
-
-export const completeLaunchRequest = async (
-  requestId: string | undefined,
-  sessionId: string,
-  protocol: 'ssh' | 'rdp' | 'vnc',
-  error?: string,
-) => {
-  if (!requestId) return false;
-  const cancelled = cancelledRequests.has(requestId);
-  if (cancelled) {
-    cancelledRequests.delete(requestId);
-    delete pendingLaunches[requestId];
-    // Delayed success after cancellation must immediately release native resources.
-    if (!error) {
-      try {
-        if (protocol === 'ssh') await invoke('ssh_disconnect', { sessionId });
-        else await invoke('desktop_close', { id: sessionId });
-      } catch {
-        /* Session already released. */
-      }
-    }
-    return true;
-  }
-  const entry = pendingLaunches[requestId];
-  if (entry) {
-    if (error) entry.error = error;
-    else delete pendingLaunches[requestId];
-  }
-  return false;
-};
-
-export const clearLaunchError = (connectionId: string) => {
-  for (const [key, item] of Object.entries(pendingLaunches)) {
-    if (item.connectionId === connectionId && item.error) {
-      delete pendingLaunches[key];
-    }
-  }
-};
-
 export type LaunchOptions = {
   newSession?: boolean;
   splitFrom?: { paneId: string; direction: SplitDirection };
@@ -104,7 +29,7 @@ export type LaunchOptions = {
   secrets: readonly Secret[];
   sshSessionId?: string;
   viewOnly?: boolean;
-  autoConnectDesktop?: boolean;
+  allowPendingTunnel?: boolean;
 };
 
 export const launchSavedConnection = (
@@ -122,14 +47,15 @@ export const launchSavedConnection = (
   }
   const sessions = useSessionStore();
   const mode = options.splitFrom ? 'split' : options.newSession ? 'new' : 'focus';
-  const targetKey = launchTargetKey(conn.id, mode);
-
-  // Suppress accidental double launches while a request for the same target is still in flight.
-  const inFlight = Object.values(pendingLaunches).find(
-    item => item.targetKey === targetKey && !item.cancelled && !item.error,
+  // A request lives exactly as long as its connecting pane. Closing the pane
+  // releases its slot even when no native connection has started yet.
+  const launchKey = mode + ':' + conn.id;
+  const inFlight = sessions.sessions.find(
+    s => s.launchKey === launchKey && s.status === 'connecting',
   );
   if (inFlight) {
-    return { kind: 'duplicate', requestId: inFlight.requestId };
+    if (mode === 'focus') sessions.activate(inFlight.id);
+    return { kind: 'duplicate', requestId: inFlight.id };
   }
 
   const summary = buildTargetSummary(host, conn, options.allHosts, options.secrets);
@@ -143,7 +69,6 @@ export const launchSavedConnection = (
         return { kind: 'focused', sessionId: existing.id };
       }
     }
-    const requestId = ulid();
     const sshConn = connectionToSshConnection(host, conn);
     const meta = {
       hostId: host.id,
@@ -152,7 +77,7 @@ export const launchSavedConnection = (
       connectionLabel: conn.label,
       effectiveEndpoint: summary.effectiveEndpoint,
       routeSummary: summary.routeSummary,
-      requestId,
+      launchKey,
     };
     const openedId = options.splitFrom
       ? sessions.splitWithTarget(options.splitFrom.paneId, options.splitFrom.direction, {
@@ -162,17 +87,7 @@ export const launchSavedConnection = (
         })
       : sessions.openTabWithMeta({ kind: 'ssh', connection: sshConn, ...meta });
     if (!openedId) return { kind: 'limit_reached' };
-    pendingLaunches[requestId] = {
-      requestId,
-      targetKey,
-      hostId: host.id,
-      connectionId: conn.id,
-      protocol: 'ssh',
-      label: summary.hostName,
-      startedAt: Date.now(),
-      cancelled: false,
-    };
-    return { kind: 'opened', sessionId: openedId, requestId };
+    return { kind: 'opened', sessionId: openedId, requestId: openedId };
   }
 
   // RDP / VNC desktop launch
@@ -189,7 +104,8 @@ export const launchSavedConnection = (
     const liveSsh = sessions.sshSessions.find(
       s =>
         s.connection.id === conn.desktopSshConnectionId &&
-        s.status === 'connected' &&
+        (s.status === 'connected' ||
+          (options.allowPendingTunnel && parentSshSessionId && s.status === 'connecting')) &&
         (!parentSshSessionId || s.id === parentSshSessionId),
     );
     if (!liveSsh) {
@@ -214,7 +130,6 @@ export const launchSavedConnection = (
     parentSshSessionId = liveSsh.id;
   }
 
-  const requestId = ulid();
   const profile = connectionToDesktopProfile(host, conn);
   const desktopTarget = {
     kind: conn.protocol as 'rdp' | 'vnc',
@@ -232,23 +147,13 @@ export const launchSavedConnection = (
     windowMode: 'embedded' as const,
     detachedWindowLabel: null,
     displayWindows: [],
-    requestId,
-    autoConnect: options.autoConnectDesktop ?? Boolean(conn.secretId || !conn.desktopTls),
+    launchKey,
+    autoConnect: Boolean(conn.secretId || !conn.desktopTls),
   };
 
   const openedId = options.splitFrom
     ? sessions.splitWithTarget(options.splitFrom.paneId, options.splitFrom.direction, desktopTarget)
     : sessions.openTabWithMeta(desktopTarget);
   if (!openedId) return { kind: 'limit_reached' };
-  pendingLaunches[requestId] = {
-    requestId,
-    targetKey,
-    hostId: host.id,
-    connectionId: conn.id,
-    protocol: conn.protocol,
-    label: summary.hostName,
-    startedAt: Date.now(),
-    cancelled: false,
-  };
-  return { kind: 'opened', sessionId: openedId, requestId };
+  return { kind: 'opened', sessionId: openedId, requestId: openedId };
 };

@@ -47,6 +47,29 @@ pub(crate) fn window_label_for(session_id: &str, display_id: Option<u32>) -> Str
     }
 }
 
+pub(super) fn window_path(
+    session_id: &str,
+    mode: WindowMode,
+    protocol: super::Protocol,
+    security: &str,
+    display_id: Option<u32>,
+) -> String {
+    let mode = match mode {
+        WindowMode::Mini => "mini",
+        WindowMode::Window => "window",
+    };
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("session", session_id)
+        .append_pair("mode", mode)
+        .append_pair("protocol", protocol.name())
+        .append_pair("security", security);
+    if let Some(display) = display_id {
+        query.append_pair("display", &display.to_string());
+    }
+    format!("index.html?{}#/desktop-window", query.finish())
+}
+
 fn monitor_contains_rect(
     mx: i32,
     my: i32,
@@ -150,12 +173,11 @@ pub(crate) fn desktop_open_window(
     display_id: Option<u32>,
     bounds: Option<WindowBounds>,
 ) -> Result<String, String> {
-    {
+    let (protocol, security) = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
-        if !map.contains_key(&session_id) {
-            return Err(CLOSED.into());
-        }
-    }
+        let session = map.get(&session_id).ok_or(CLOSED)?;
+        (session.protocol, session.security)
+    };
     let label = window_label_for(&session_id, display_id);
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.set_always_on_top(mode == WindowMode::Mini);
@@ -166,15 +188,8 @@ pub(crate) fn desktop_open_window(
         return Ok(label);
     }
 
-    let mode_str = match mode {
-        WindowMode::Mini => "mini",
-        WindowMode::Window => "window",
-    };
-    let mut query = format!("session={session_id}&mode={mode_str}");
-    if let Some(display) = display_id {
-        query.push_str(&format!("&display={display}"));
-    }
-    let url = WebviewUrl::App(format!("index.html?{query}#/desktop-window").into());
+    let path = window_path(&session_id, mode, protocol, security, display_id);
+    let url = WebviewUrl::App(path.into());
     let (default_w, default_h, min_w, min_h) = match mode {
         WindowMode::Mini => (440.0, 290.0, 320.0, 220.0),
         WindowMode::Window => (1120.0, 720.0, 640.0, 420.0),

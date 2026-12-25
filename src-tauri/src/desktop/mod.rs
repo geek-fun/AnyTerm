@@ -456,6 +456,7 @@ pub(crate) enum Input {
     Sharing {
         enabled: bool,
     },
+    #[serde(skip)]
     ViewOnly {
         enabled: bool,
     },
@@ -505,6 +506,7 @@ impl Input {
 
 pub(crate) struct Session {
     pub(crate) protocol: Protocol,
+    security: &'static str,
     pub(crate) connection_id: String,
     pub(crate) ssh_session: Option<String>,
     pub(crate) view_only: Arc<AtomicBool>,
@@ -750,6 +752,18 @@ pub(crate) async fn desktop_open(
             id.clone(),
             Session {
                 protocol: target.profile.protocol,
+                security: match (
+                    target.profile.preferences.rsa,
+                    target.ssh_session.is_some(),
+                    target.profile.tls,
+                ) {
+                    (RsaMode::Encrypted, _, _) => "rsa",
+                    (RsaMode::LoginOnly, _, _) => "sshRsa",
+                    (_, true, true) => "sshTls",
+                    (_, true, false) => "ssh",
+                    (_, false, true) => "tls",
+                    (_, false, false) => "plain",
+                },
                 connection_id: target.profile.id.clone(),
                 ssh_session: target.ssh_session.clone(),
                 view_only: view_only.clone(),
@@ -766,6 +780,10 @@ pub(crate) async fn desktop_open(
         // Enforce entitlement natively before credential resolution or network access.
         crate::account::require(&app).await.map_err(Error::other)?;
         let mut target = target;
+        if initial_view_only {
+            target.folder = None;
+            target.microphone = false;
+        }
         if !target.profile.id.is_empty() {
             let conn_id = target.profile.id.clone();
             let needs_repair = storage::blocking(app.clone(), move |storage| {

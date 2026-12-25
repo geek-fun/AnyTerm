@@ -62,6 +62,7 @@ export const installDesktopFixture = ({
   routeAllowed = true,
   largeHostLibrary = false,
   importHostCount = 1,
+  importArchive = null as unknown,
   importWithJump = false,
   echoTerminalInput = false,
   localCursorReport = false,
@@ -746,6 +747,7 @@ export const installDesktopFixture = ({
     isTauri: true,
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: (callback: (_payload: unknown) => void) => {
         ++callbackId;
         callbacks.set(callbackId, callback);
@@ -820,7 +822,7 @@ export const installDesktopFixture = ({
         const deferredKey = deferred.has(byHost) ? byHost : command;
         const pending = deferred.get(deferredKey);
         deferred.delete(deferredKey);
-        if (pending && command !== 'local_open') await pending;
+        if (pending && command !== 'local_open' && command !== 'desktop_open') await pending;
 
         switch (command) {
           case 'desktop_release_folder':
@@ -867,7 +869,7 @@ export const installDesktopFixture = ({
                 output: (args as { output?: { onmessage: (_bytes: ArrayBuffer) => void } }).output,
               });
             }
-            return;
+            return pending;
           }
           case 'desktop_close':
             if (args.id) desktopRuntime.delete(args.id);
@@ -900,7 +902,16 @@ export const installDesktopFixture = ({
             }
             return next;
           }
-          case 'desktop_attach_view':
+          case 'plugin:window|title':
+            return 'Studio PC';
+          case 'desktop_attach_view': {
+            const { output } = args as { output: { onmessage: (_bytes: ArrayBuffer) => void } };
+            // Native attach replays cached packets before returning.
+            output.onmessage(new Uint8Array([1, 5, 0, 3, 32]).buffer);
+            const state = new TextEncoder().encode(JSON.stringify({ viewOnly: true }));
+            output.onmessage(new Uint8Array([10, ...state]).buffer);
+            return;
+          }
           case 'desktop_detach_view':
           case 'desktop_update_window_mode':
             return;
@@ -999,6 +1010,13 @@ export const installDesktopFixture = ({
             const rec = (args as { host?: FixtureHostRecord }).host;
             if (!rec) throw new Error('HOST_INVALID');
             const copy = cloneJson(rec);
+            const { confirmedRepairs = [] } = args as { confirmedRepairs?: string[] };
+            for (const connection of copy.connections) {
+              const saved = hostRecords.get(copy.id)?.connections.find(c => c.id === connection.id);
+              connection.repairIssue = confirmedRepairs.includes(connection.id)
+                ? null
+                : saved?.repairIssue;
+            }
             copy.revision = (hostRecords.get(copy.id)?.revision ?? 0) + 1;
             copy.updatedAt = Date.now();
             hostRecords.set(copy.id, copy);
@@ -1129,19 +1147,20 @@ export const installDesktopFixture = ({
           }
           case 'ssh_session_dependents': {
             const sid = String(args.sessionId ?? '');
-            const desktopSessions = Array.from(desktopRuntime.entries())
+            const tunneledDesktops = Array.from(desktopRuntime.entries())
               .filter(([, rt]) => rt.sshSession === sid)
-              .map(([sessionId]) => ({ sessionId, protocol: 'vnc' }));
+              .map(([sessionId]) => sessionId);
             const forwardingCount = Array.from(runningForwards.values()).filter(
               owner => owner === sid,
             ).length;
             return {
-              desktopSessions,
-              forwardingCount,
-              mcpShared: sharedMcpSessions.has(sid),
+              tunneledDesktops,
+              runningForwards: forwardingCount,
+              sharedMcp: sharedMcpSessions.has(sid),
             };
           }
-          case 'mcp_set_shared_session': {
+          case 'share_mcp_terminal': {
+            if (!args.connectionId) throw new Error('SSH_HOST_NOT_FOUND');
             const a = args as { sessionId?: string; shared?: boolean };
             if (a.sessionId) {
               if (a.shared) sharedMcpSessions.add(a.sessionId);
@@ -1166,6 +1185,7 @@ export const installDesktopFixture = ({
           case 'host_import_sources':
             return { puttyRegistry: true };
           case 'preview_host_import':
+            if (importArchive) return cloneJson(importArchive);
             return {
               version: 1,
               hosts: Array.from({ length: importHostCount }, (_, index) =>

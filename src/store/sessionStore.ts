@@ -2,10 +2,13 @@ import { touchTerminal } from '@/composables/usePlatform';
 import { useHostLibrary } from './hostLibrary';
 import { defineStore } from 'pinia';
 import { ulid } from 'ulidx';
-import type { Connection } from './connectionStore';
+import { useConnectionStore, type Connection } from './connectionStore';
+import { useSecretStore } from './secretStore';
 import type { LocalShell } from '@/common/localShells';
 import {
   buildTargetSummary,
+  sameSshTarget,
+  formatEndpoint,
   connectionToDesktopProfile,
   connectionToSshConnection,
   type HostRecord,
@@ -90,7 +93,7 @@ type SessionBase = {
   username?: string;
   error?: string;
   routeSkipped?: boolean;
-  requestId?: string;
+  launchKey?: string;
   termination?: DesktopTerminationInfo;
   restoreKind?: 'fresh' | 'tmux' | 'takeover_paused';
 };
@@ -302,6 +305,7 @@ export const useSessionStore = defineStore('terminalSessions', {
         return undefined;
       };
 
+      const secrets = useSecretStore().secrets;
       const ids = new Map<string, string>();
       const skippedItems: SkippedRestoreItem[] = [];
       const desktopAllowed = options?.desktopEntitled ?? true;
@@ -342,7 +346,7 @@ export const useSessionStore = defineStore('terminalSessions', {
             continue;
           }
           const found = findConnRecord(connId);
-          if (found) {
+          if (found?.conn.protocol === 'ssh') {
             if (found.conn.repairIssue) {
               skippedItems.push({
                 paneId: pane.id,
@@ -354,7 +358,7 @@ export const useSessionStore = defineStore('terminalSessions', {
             }
             const id = ulid();
             ids.set(pane.id, id);
-            const summary = buildTargetSummary(found.host, found.conn, hostRecords);
+            const summary = buildTargetSummary(found.host, found.conn, hostRecords, secrets);
             paneEntries.set(pane.id, {
               id,
               tabId: '',
@@ -456,7 +460,13 @@ export const useSessionStore = defineStore('terminalSessions', {
             continue;
           }
           const parentSsh = pane.parentPaneId ? ids.get(pane.parentPaneId) : undefined;
-          if (found.conn.desktopSshConnectionId && !parentSsh) {
+          const parent = pane.parentPaneId ? paneEntries.get(pane.parentPaneId) : undefined;
+          if (
+            found.conn.desktopSshConnectionId &&
+            (!parentSsh ||
+              parent?.kind !== 'ssh' ||
+              parent.connection.id !== found.conn.desktopSshConnectionId)
+          ) {
             skippedItems.push({
               paneId: pane.id,
               kind: pane.kind,
@@ -467,7 +477,7 @@ export const useSessionStore = defineStore('terminalSessions', {
           }
           const id = ulid();
           ids.set(pane.id, id);
-          const summary = buildTargetSummary(found.host, found.conn, hostRecords);
+          const summary = buildTargetSummary(found.host, found.conn, hostRecords, secrets);
           const blockedAutoReconnect =
             pane.lastTermination === 'localTakeover' ||
             pane.lastTermination === 'serverEnded' ||
@@ -504,7 +514,13 @@ export const useSessionStore = defineStore('terminalSessions', {
         } else if (pane.kind === 'files') {
           const parentSsh = pane.parentPaneId ? ids.get(pane.parentPaneId) : undefined;
           const found = findConnRecord(connId);
-          if (!parentSsh || !found) {
+          const parent = pane.parentPaneId ? paneEntries.get(pane.parentPaneId) : undefined;
+          if (
+            !parentSsh ||
+            found?.conn.protocol !== 'ssh' ||
+            parent?.kind !== 'ssh' ||
+            parent.connection.id !== found.conn.id
+          ) {
             skippedItems.push({
               paneId: pane.id,
               kind: 'files',
@@ -515,7 +531,7 @@ export const useSessionStore = defineStore('terminalSessions', {
           }
           const id = ulid();
           ids.set(pane.id, id);
-          const summary = buildTargetSummary(found.host, found.conn, hostRecords);
+          const summary = buildTargetSummary(found.host, found.conn, hostRecords, secrets);
           paneEntries.set(pane.id, {
             id,
             tabId: '',
@@ -785,22 +801,46 @@ export const useSessionStore = defineStore('terminalSessions', {
       const replacement = ulid();
       const tree = replacePane(tab.tree, id, replacement);
       if (!tree) return;
-      const target: SshTarget | LocalTarget =
-        session.kind === 'ssh'
-          ? {
-              kind: 'ssh',
-              connection: { ...(connection ?? session.connection) },
-              hostId: session.hostId,
-              hostName: session.hostName,
-              environment: session.environment,
-              connectionLabel: session.connectionLabel,
-              effectiveEndpoint: session.effectiveEndpoint,
-              routeSummary: session.routeSummary,
-              tmux: mode === 'plain' ? undefined : session.tmux,
-              retried: mode === 'retry',
-              lastVerifiedCwd: session.lastVerifiedCwd,
-            }
-          : { kind: 'local', shell: session.shell };
+      let target: SshTarget | LocalTarget;
+      if (session.kind === 'ssh') {
+        const hosts = useConnectionStore();
+        const saved = hosts.findConnectionById(session.connection.id);
+        if (saved && (saved.connection.repairIssue || saved.connection.protocol !== 'ssh')) return;
+        const next = saved
+          ? connectionToSshConnection(saved.host, saved.connection)
+          : (connection ?? session.connection);
+        const summary = saved
+          ? buildTargetSummary(
+              saved.host,
+              saved.connection,
+              hosts.hostRecords,
+              useSecretStore().secrets,
+            )
+          : undefined;
+        const unchanged =
+          sameSshTarget(session.connection, next) &&
+          (!session.username || !summary?.account || session.username === summary.account) &&
+          (!session.routeSummary || !summary || session.routeSummary === summary.routeSummary) &&
+          (session.environment ?? null) === (next.environment ?? null);
+        if (!unchanged && mode === 'retry') return;
+        target = {
+          kind: 'ssh',
+          connection: { ...next },
+          hostId: next.hostId,
+          hostName: next.hostName ?? next.name,
+          environment: next.environment ?? null,
+          connectionLabel: next.label,
+          effectiveEndpoint:
+            summary?.effectiveEndpoint ??
+            (next.username ? next.username + '@' : '') + formatEndpoint(next.host, next.port),
+          routeSummary: summary?.routeSummary ?? (unchanged ? session.routeSummary : undefined),
+          tmux: unchanged && mode !== 'plain' ? session.tmux : undefined,
+          retried: mode === 'retry',
+          lastVerifiedCwd: unchanged ? session.lastVerifiedCwd : undefined,
+        };
+      } else {
+        target = { kind: 'local', shell: session.shell };
+      }
       this.sessions[index] = { ...target, id: replacement, tabId: tab.id, status: 'connecting' };
       tab.tree = tree;
       tab.broadcast = false;
@@ -890,7 +930,15 @@ export const useSessionStore = defineStore('terminalSessions', {
         useHostLibrary().connected(session.connection.id);
       }
       session.status = status;
-      if (details?.username) session.username = details.username;
+      if (details?.username) {
+        session.username = details.username;
+        if (session.kind === 'ssh') {
+          session.effectiveEndpoint =
+            details.username +
+            '@' +
+            formatEndpoint(session.connection.host, session.connection.port);
+        }
+      }
       session.error = details?.error;
       if (details?.termination !== undefined) session.termination = details.termination;
       if (status === 'disconnected' || status === 'error') {
