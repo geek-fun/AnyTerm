@@ -1,6 +1,4 @@
-use crate::{
-    connect_host, entitlement, hosts, ssh_auth, ConnectedHost, ForwardingHandler, SshSessions,
-};
+use crate::{connect_host, hosts, ssh_auth, ConnectedHost, ForwardingHandler, SshSessions};
 use data_studio_agent::net::russh;
 use russh::{client, Channel, ChannelMsg, Sig};
 use serde::Deserialize;
@@ -321,8 +319,7 @@ async fn resolve_handle(
             .ok_or_else(|| "MONITOR_DISCONNECTED".to_string());
     }
 
-    let allowed = entitlement::gate(app).await;
-    let hops = hosts::saved_session(app, target.connection_id.clone(), allowed.ssh_jumps).await?;
+    let hops = hosts::saved_session(app, target.connection_id.clone()).await?;
     let identity = &hops.last().ok_or("SSH_HOST_NOT_FOUND")?.0;
     let live = sessions
         .0
@@ -332,7 +329,7 @@ async fn resolve_handle(
         .find(|session| {
             session.connection_id == target.connection_id
                 && &session.host_identity == identity
-                && session.proxy_enabled == (allowed.proxy && identity.target().use_system_proxy)
+                && session.proxy_enabled == identity.target().use_system_proxy
                 && !session.handle.is_closed()
         })
         .map(|session| Arc::clone(&session.handle));
@@ -343,13 +340,13 @@ async fn resolve_handle(
 
     if let Some(connection) = state.connection.as_ref().filter(|connection| {
         &connection.identity == identity
-            && connection.proxy_enabled == (allowed.proxy && identity.target().use_system_proxy)
+            && connection.proxy_enabled == identity.target().use_system_proxy
             && !connection.chain.session().is_closed()
     }) {
         return Ok(connection.chain.session());
     }
     state.disconnect().await;
-    let connection = connect_host(app.clone(), hops, allowed, None, on_auth).await?;
+    let connection = connect_host(app.clone(), hops, None, on_auth).await?;
     let handle = connection.chain.session();
     state.connection = Some(connection);
     Ok(handle)

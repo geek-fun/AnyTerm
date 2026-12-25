@@ -473,7 +473,7 @@ onBeforeUnmount(() => {
         <div class="grid min-w-0">
           <strong class="break-all">{{ profile?.email || accountStatus?.email }}</strong>
           <span class="text-xs text-muted-foreground">{{
-            t(accountStatus?.ultimate ? 'account.active' : 'account.inactive')
+            t(accountStatus?.ultimate ? 'account.active' : 'account.signedIn')
           }}</span>
         </div>
         <Button variant="outline" size="sm" :disabled="busy" @click="refresh">

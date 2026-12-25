@@ -28,7 +28,7 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, {
-    ultimate: true,
+    ultimate: false,
     assistant: true,
     initialHostRecords: [
       {
@@ -306,7 +306,7 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, {
-    ultimate: true,
+    ultimate: false,
     initialHostRecords: [
       {
         id: 'host-broken',
@@ -494,7 +494,7 @@ test('regression 3: view-only desktop beside terminal blocks all remote input, c
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, {
-    ultimate: true,
+    ultimate: false,
     initialHostRecords: [
       {
         id: 'host-mixed',
@@ -606,7 +606,7 @@ test('regression 4: local user takeover keeps local user in control across wait 
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, {
-    ultimate: true,
+    ultimate: false,
     initialHostRecords: [
       {
         id: 'host-rdp-only',
@@ -688,7 +688,7 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, {
-    ultimate: true,
+    ultimate: false,
     initialHostRecords: [
       {
         id: 'host-diag',

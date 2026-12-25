@@ -479,7 +479,8 @@ const onVisibility = () => {
   document.documentElement.toggleAttribute('data-private', document.hidden);
   if (!document.hidden && isTauri()) {
     void vault.refresh();
-    void refreshAccount(true).catch(() => {});
+    if (route.name === 'Settings' && route.query.section === 'account')
+      void refreshAccount(true).catch(() => {});
   }
 };
 if (touchTerminal) {

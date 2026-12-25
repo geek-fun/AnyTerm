@@ -54,13 +54,13 @@ export const installDesktopFixture = ({
   hasRecovery = false,
   recoveryDownloaded = hasRecovery,
   keychainCleanupPending = false,
-  ultimate = true,
+  ultimate = false,
+  signedIn = ultimate,
   mobileProfile = false,
   importedAuth = undefined as 'keyFile' | 'agent' | undefined,
   mobileGoogle = false,
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | 'hostKey' | undefined,
   jumpHost = false,
-  routeAllowed = true,
   largeHostLibrary = false,
   importHostCount = 1,
   importArchive = null as unknown,
@@ -815,7 +815,6 @@ export const installDesktopFixture = ({
           access?: typeof access;
           onEvent?: { id: number };
           onAuth?: { id: number };
-          onRoute?: { id: number };
           answer?: AuthAnswer | null;
           data?: string;
           text?: string;
@@ -1332,8 +1331,6 @@ export const installDesktopFixture = ({
             vault = { ...vault, locked: false, autoUnlockError: null };
             announceVault();
             return vault;
-          case 'ssh_route_allowed':
-            return routeAllowed;
           case 'ssh_host_fingerprint':
             return fingerprint;
           case 'unpin_ssh_host':
@@ -1384,7 +1381,6 @@ export const installDesktopFixture = ({
             const rule = args.ruleId!;
             const owner = runningForwards.get(rule);
             if (args.running) {
-              if (!routeAllowed) throw new Error('ACCOUNT_ULTIMATE_REQUIRED');
               if (owner && owner !== args.sessionId && !args.transfer)
                 throw new Error(`FORWARD_RULE_RUNNING_ELSEWHERE: ${owner}`);
               runningForwards.set(rule, args.sessionId!);
@@ -1401,7 +1397,7 @@ export const installDesktopFixture = ({
             const next = Array.from(sshTabs).find(([, id]) => id === host)?.[0];
             for (const [rule, owner] of runningForwards) {
               if (owner !== tab) continue;
-              if (next && forwardingRules.get(rule)?.rule.autoStart && routeAllowed)
+              if (next && forwardingRules.get(rule)?.rule.autoStart)
                 runningForwards.set(rule, next);
               else runningForwards.delete(rule);
             }
@@ -1539,12 +1535,6 @@ export const installDesktopFixture = ({
             }
             return args.handler;
           case 'ssh_connect': {
-            const host = hosts.get(args.args?.connectionId ?? '') as
-              { routeHops?: string[]; useSystemProxy?: boolean } | undefined;
-            if (args.onRoute) {
-              const skipped = !routeAllowed && !!(host?.routeHops?.length || host?.useSystemProxy);
-              callbacks.get(args.onRoute.id)?.({ index: 0, message: skipped });
-            }
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
@@ -1555,7 +1545,6 @@ export const installDesktopFixture = ({
             }
             for (const { connectionId, rule } of forwardingRules.values()) {
               if (
-                routeAllowed &&
                 rule.autoStart &&
                 args.args?.connectionId === connectionId &&
                 !runningForwards.has(rule.id)
@@ -1868,7 +1857,7 @@ export const installDesktopFixture = ({
                 handle: 'mobile-handle',
               };
             return {
-              signedIn: hasUltimate,
+              signedIn,
               signingIn,
               ultimate: hasUltimate,
               expiresAt: null,
@@ -1879,6 +1868,7 @@ export const installDesktopFixture = ({
             return;
           case 'sign_out_anyterm':
             mobileProfile = false;
+            signedIn = false;
             hasUltimate = false;
             signingIn = false;
             return;

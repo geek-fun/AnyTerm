@@ -23,23 +23,65 @@ const events = (page: Page) =>
       .filter(([key]) => key === 'desktop_input')
       .flatMap(([, args]) => (args as { events: unknown[] }).events),
   );
-const standalone = async (page: Page, ultimate = true) => {
+const standalone = async (page: Page, ultimate = false) => {
   await page.addInitScript(installDesktopFixture, { ultimate });
   await page.goto('/');
   await page.getByRole('link', { name: 'Sessions', exact: true }).click();
   await page.getByRole('button', { name: 'Remote desktop', exact: true }).click();
 };
 
-test('gates both desktop protocols with the same Ultimate account', async ({ page }) => {
-  await standalone(page, false);
-  await expect(page.getByText(/VNC and RDP require/)).toBeVisible();
-  const connect = page.getByRole('button', { name: 'Connect', exact: true });
-  await expect(connect).toBeDisabled();
-  await page.getByRole('button', { name: 'RDP', exact: true }).click();
-  await expect(connect).toBeDisabled();
-  expect(await calls(page, 'desktop_open')).toHaveLength(0);
-  await page.getByRole('link', { name: 'Account', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+for (const protocol of ['VNC', 'RDP']) {
+  test(`opens ${protocol} without any account lookup and still verifies the remote identity`, async ({
+    page,
+  }) => {
+    await standalone(page);
+    await page.getByRole('button', { name: protocol, exact: true }).click();
+    await expect(page.locator('.setup')).not.toContainText(/Ultimate|Sign in with GEEKFUN/);
+    await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
+    if (protocol === 'RDP') await page.getByLabel('Windows account').fill('demo');
+    await page.getByLabel('Password', { exact: true }).fill('fixture');
+    await defer(page);
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+    expect((await calls(page, 'desktop_open'))[0]).toMatchObject({
+      target: { protocol: protocol.toLowerCase(), host: 'workstation.example.test' },
+    });
+    const pin = 'CD'.repeat(32);
+    await reject(page, 'VNC_TRUST:' + pin);
+    await expect(page.getByText('SHA-256 ' + pin)).toBeVisible();
+    expect(await calls(page, 'get_anyterm_account')).toHaveLength(0);
+    expect(await calls(page, 'start_anyterm_sign_in')).toHaveLength(0);
+  });
+}
+
+test('signing out leaves an open desktop connected without a subscription', async ({ page }) => {
+  await page.addInitScript(installDesktopFixture, { signedIn: true, ultimate: false });
+  await page.goto('/');
+  const account = async () => {
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).click();
+    await expect(page.getByText('Signed in with GEEKFUN.', { exact: true })).toBeVisible();
+  };
+  await account();
+  const sessions = page.getByRole('link', { name: 'Sessions', exact: true });
+  await sessions.click();
+  await page.getByRole('button', { name: 'Remote desktop', exact: true }).click();
+  await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await packet(page, [1, 5, 0, 3, 32]);
+  const screen = page.locator('canvas[data-desktop-input]');
+  await expect(screen).toBeVisible();
+  await account();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign in with GEEKFUN' })).toBeVisible();
+  await sessions.click();
+  await expect(screen).toBeVisible();
+  expect(await calls(page, 'desktop_close')).toHaveLength(0);
+  expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  expect(await calls(page, 'start_anyterm_sign_in')).toHaveLength(0);
 });
 
 test('checks the certificate before connecting and preserves account, profile and recovery state', async ({

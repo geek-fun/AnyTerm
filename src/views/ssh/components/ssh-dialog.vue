@@ -413,7 +413,6 @@
           </div>
         </TabsContent>
         <div class="grid gap-3">
-          <p v-if="routeSkipped" role="status" class="text-sm">{{ $t('sshRoute.skipped') }}</p>
           <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
           <p v-if="testSucceeded" role="status" class="status" data-tone="success">
             {{ $t('ssh.testSuccess') }}
@@ -546,7 +545,6 @@ const activeTab = ref('connection');
 const selectedJump = ref<string>();
 const dragIndex = ref<number>();
 const savedHost = shallowRef<Connection>();
-const routeAllowed = ref(true);
 const jumpHosts = computed(() =>
   store.connections.filter(host => host.id && host.id !== form.value.id),
 );
@@ -555,9 +553,6 @@ const availableJumps = computed(() =>
 );
 const selectedRoute = computed(() => jumpHosts.value.find(host => host.id === selectedJump.value));
 const hostName = (id: string) => jumpHosts.value.find(host => host.id === id)?.name ?? id;
-const routeSkipped = computed(
-  () => !routeAllowed.value && !!(form.value.useSystemProxy || form.value.routeHops?.length),
-);
 const routePreview = computed(() =>
   [
     ...(form.value.useSystemProxy ? [t('sshRoute.systemProxy')] : []),
@@ -756,9 +751,6 @@ const open = (connection?: Connection) => {
   }
   activeTab.value = 'connection';
   selectedJump.value = undefined;
-  void invoke<boolean>('ssh_route_allowed')
-    .then(result => (routeAllowed.value = result !== false))
-    .catch(() => {});
   identities.value = [];
   agentStatus.value = '';
   error.value = '';

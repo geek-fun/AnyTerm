@@ -92,7 +92,6 @@ type SessionBase = {
   status: SessionStatus;
   username?: string;
   error?: string;
-  routeSkipped?: boolean;
   launchKey?: string;
   termination?: DesktopTerminationInfo;
   restoreKind?: 'fresh' | 'tmux' | 'takeover_paused';
@@ -197,7 +196,7 @@ export type SkippedRestoreItem = {
   paneId: string;
   kind: SavedLayoutPane['kind'];
   connectionId?: string;
-  reason: 'missing' | 'repair_required' | 'entitlement_required' | 'parent_missing' | 'unsupported';
+  reason: 'missing' | 'repair_required' | 'parent_missing' | 'unsupported';
 };
 
 export type RestoreReport = {
@@ -281,11 +280,7 @@ export const useSessionStore = defineStore('terminalSessions', {
         /* Storage can be disabled by the webview. */
       }
     },
-    restoreLayout(
-      hostsOrRecords: (Connection | HostRecord)[],
-      shells: readonly LocalShell[],
-      options?: { desktopEntitled?: boolean },
-    ) {
+    restoreLayout(hostsOrRecords: (Connection | HostRecord)[], shells: readonly LocalShell[]) {
       const snapshot = this.previousLayout;
       if (!snapshot || this.sessions.length) return 0;
 
@@ -308,7 +303,6 @@ export const useSessionStore = defineStore('terminalSessions', {
       const secrets = useSecretStore().secrets;
       const ids = new Map<string, string>();
       const skippedItems: SkippedRestoreItem[] = [];
-      const desktopAllowed = options?.desktopEntitled ?? true;
       let remaining = MAX_WORKSPACE_SESSIONS * 2;
 
       // First pass: restore SSH & local panes so parentSshSessionId links resolve cleanly.
@@ -447,15 +441,6 @@ export const useSessionStore = defineStore('terminalSessions', {
               kind: pane.kind,
               connectionId: connId,
               reason: 'repair_required',
-            });
-            continue;
-          }
-          if (!desktopAllowed) {
-            skippedItems.push({
-              paneId: pane.id,
-              kind: pane.kind,
-              connectionId: connId,
-              reason: 'entitlement_required',
             });
             continue;
           }
@@ -869,10 +854,6 @@ export const useSessionStore = defineStore('terminalSessions', {
           item.created === current.created,
       );
       if (match) session.tmux = match;
-    },
-    setRouteSkipped(id: string, skipped: boolean) {
-      const session = this.sessions.find(entry => entry.id === id);
-      if (session) session.routeSkipped = skipped;
     },
     setDesktopViewOnly(id: string, viewOnly: boolean) {
       const session = this.sessions.find(entry => entry.id === id);

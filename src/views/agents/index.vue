@@ -168,15 +168,7 @@
         </span>
       </div>
       <p>{{ $t('agents.accessDescription') }}</p>
-      <div v-if="loaded && !accountStatus?.ultimate && !mcpState.access.enabled">
-        <p>{{ $t('account.ultimateRequired') }}</p>
-        <Button as-child variant="outline" size="sm">
-          <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
-            {{ $t('account.title') }}
-          </RouterLink>
-        </Button>
-      </div>
-      <label v-else class="access-toggle">
+      <label class="access-toggle">
         <input
           type="checkbox"
           :checked="mcpState.access.enabled"
@@ -253,7 +245,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useRouteActive } from '@/composables';
-import { accountStatus, refreshAccount } from '@/common/account';
 import {
   assistantConfig,
   exportAiAuditLog,
@@ -502,7 +493,7 @@ const exportAudit = async (format: 'json' | 'csv') => {
 onMounted(async () => {
   if (!isTauri()) return;
   try {
-    await Promise.all([refreshMcp(), refreshAccount(), hostStore.fetchConnections(), loadAudit()]);
+    await Promise.all([refreshMcp(), hostStore.fetchConnections(), loadAudit()]);
     loaded.value = true;
   } catch {
     error.value = 'mcp.loadFailed';

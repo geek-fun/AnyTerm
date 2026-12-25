@@ -176,7 +176,6 @@ pub(crate) async fn desktop_offer(
     id: String,
     picker: bool,
 ) -> std::result::Result<bool, String> {
-    crate::account::require(&app).await?;
     let tx = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
         let session = map

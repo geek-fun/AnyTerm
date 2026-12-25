@@ -1040,10 +1040,6 @@ onMounted(async () => {
           }
         : undefined;
       authentication = createSshAuthentication();
-      const onRoute = new Channel<boolean>();
-      onRoute.onmessage = skipped => {
-        if (!disposed) store.setRouteSkipped(sessionId, skipped);
-      };
       connect = invoke<string>('ssh_connect', {
         args: {
           ...dimensions,
@@ -1057,7 +1053,6 @@ onMounted(async () => {
         },
         onEvent: channel,
         onAuth: authentication.onAuth,
-        onRoute,
       });
     }
     started = true;

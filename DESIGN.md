@@ -20,6 +20,12 @@ AnyTerm uses **Hosts** as the landing page for saved machines (with independent 
 - Start Add host and Edit host with the name and default address fields. Keep import actions in **Import hosts**. Read the local SSH configuration only when the user selects that source and requests a preview.
 - Start import previews with no hosts selected. Show each host's name and endpoint, the selected count and a mixed state for partial selection. Select all applies to the current search results. Require explicit selection of any jump hosts needed by a route. Keep credentials in Keychains and use the native file picker for imports and exports. Show whether an import added hosts and whether an export completed.
 
+## Account-independent access
+
+- Make every supported workspace feature available without signing in to GEEKFUN or buying a plan. Keep optional sign-in and plan information in **Settings → Account**. Omit paid badges, upgrade messages and sign-in links from connection and tool workflows.
+- Start and restore the workspace without an account lookup. An unavailable account service, a plan change or signing out must leave local sessions and permission decisions intact. Always honor configured jump hosts and proxies.
+- Explain the actual prerequisite when a feature needs setup. Point the Assistant to provider settings, keep MCP off until explicitly enabled and require host grants, session sharing and operation approvals as applicable. Preserve vault locks, host verification and per-session device consent.
+
 ## Touch layouts
 
 - Reuse the same host editor, keychains, SSH session tabs, file browser, Assistant and settings on all sizes. Keep the sidebar on tablets. Use the same five destinations along the bottom on compact screens.
@@ -97,14 +103,14 @@ Apply the compact layout on iOS and Android at widths up to 790 px or heights up
 
 - Open saved RDP and VNC connections directly from **Hosts**, **Sessions → +**, the command palette, or beside an active SSH pane. Keep the desktop, terminals, and SFTP file panes mounted inside one unified flat session grid so resizing, swapping, moving between tabs, maximizing, and returning to separate tabs preserve live connections without duplicating input handlers.
 - Enforce **View only** natively at the session boundary across every window, paired with a persistent visible indicator and an explicit **Take control** / **Switch to view only** toggle. Entering view-only blocks remote key, pointer, wheel, special-key, clipboard, microphone, and file input and preserves the restriction across window moves and reconnects.
-- Distinguish server termination causes (`localTakeover`, `serverEnded`, `tunnelLost`, `permissionRevoked`, `entitlementExpired`, transient network loss). When a local user takes over the console, keep them in control and require a deliberate reconnect action.
+- Distinguish server termination causes (`localTakeover`, `serverEnded`, `tunnelLost`, `permissionRevoked`, transient network loss). When a local user takes over the console, keep them in control and require a deliberate reconnect action.
 - Support **Mini window** (always-on-top compact window), **Move to window**, **Separate display windows** when layout data is available, **Return to workspace**, and **Recover off-screen windows** without disconnecting the live session.
 - Show lightweight diagnostics (`Latency`, `Transfer`, `FPS`, explicitly marked `Unavailable` when missing) and same-host shortcuts (`SSH` or `Add SSH`, `Files`, `Monitoring`) on the desktop toolbar without interrupting the running desktop.
 - Keep **Broadcast** strictly opt-in and limited to eligible SSH/local terminal panes; never broadcast to desktops, Files panes, or assistant inputs. Keep the Assistant dock bound to the active terminal session without transferring grants on focus change, and show an explicit unavailable notice when focused on Desktop or Files panes.
 - Always show the **Actual file target** (`account@endpoint · route`) in SFTP Files and the Remote file editor. When shell hints indicate a gateway/container mismatch, pause directory auto-follow, offer to add a connection for the hinted host, and require explicit destination confirmation before writes. Surface uncertain transfer results and concurrent edits explicitly before retrying.
 - Show the protocol, endpoint, connection protection and dimensions alongside the displayed desktop. Keep disconnect, fit, 1:1, pan, text sharing and the secure attention shortcut reachable by keyboard. Keep the keyboard release shortcut visible while the canvas captures keys.
 - Release held keys and pointer buttons when focus leaves the desktop. Pause clipboard exchange on window blur or a tab change. Start every connection with sharing off.
-- Show the Ultimate requirement and a route to Account beside the connection controls. Display the certificate fingerprint and endpoint together before asking for trust. Require a separate, confirmed action to forget a pin.
+- Display the certificate fingerprint and endpoint together before asking for trust. Require a separate, confirmed action to forget a pin.
 - Keep desktop display choices and area selection next to scaling. Never forward the selection drag to the remote machine. Keep full-screen controls accessible by pointer and keyboard and restore the previous window when leaving the tab.
 - Save sound, display, and default view-only preferences only. Ask again for microphone and folder access on each connection, show their state during the session and release the microphone when the tab or app loses focus. Make file and image clipboard actions explicit and keep progress, cancellation and failure feedback in that desktop tab.
 

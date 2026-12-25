@@ -120,12 +120,9 @@ test('compact Chinese editor asks for explicit non-loopback consent', async ({ p
   });
 });
 
-test('a restricted policy keeps saved rules and warns before a direct connection', async ({
-  page,
-}) => {
+test('signed-out users can start forwarding and keep their SSH jump route', async ({ page }) => {
   await page.addInitScript(installDesktopFixture, {
     ultimate: false,
-    routeAllowed: false,
     jumpHost: true,
   });
   await page.goto('/');
@@ -136,15 +133,15 @@ test('a restricted policy keeps saved rules and warns before a direct connection
 
   await page.getByRole('button', { name: 'Port forwarding' }).click();
   const dialog = page.getByRole('dialog', { name: 'Port forwarding' });
-  await expect(
-    dialog.getByText('Starting forwarding rules requires an active Ultimate subscription.'),
-  ).toBeVisible();
+  await expect(dialog).not.toContainText(/Ultimate|Sign in with GEEKFUN/);
   await dialog.getByRole('button', { name: 'Add rule' }).click();
   await dialog.getByLabel('Target host').fill('127.0.0.1');
   await dialog.locator('#forwarding-target-port').fill('5432');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Close Example host' }).click();
   await page.getByRole('link', { name: 'Browse hosts' }).click();
@@ -157,11 +154,19 @@ test('a restricted policy keeps saved rules and warns before a direct connection
   await page.getByRole('option', { name: 'Fixture jump' }).click();
   await editor.getByRole('button', { name: 'Add', exact: true }).click();
   await editor.getByRole('button', { name: 'Test SSH' }).click();
-  await expect(editor.getByText(/saved route is skipped/)).toBeVisible();
+  await expect(editor.getByText(/saved route is skipped/)).toHaveCount(0);
   await expect(editor.getByText('Connection test succeeded.')).toBeVisible();
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await connect.click();
-  await expect(page.getByText(/saved route is skipped/)).toBeVisible();
+  await expect(page.getByText(/saved route is skipped/)).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'ssh_test_connection')?.[1],
+    ),
+  ).toMatchObject({ args: { routeHops: ['jump-1'] } });
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'get_anyterm_account',
+  );
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 });
 

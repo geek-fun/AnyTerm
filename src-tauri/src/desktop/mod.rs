@@ -19,7 +19,6 @@ pub(crate) enum TerminationReason {
     LocalTakeover,
     ServerEnded,
     TunnelLost,
-    EntitlementExpired,
     PermissionRevoked,
     NetworkLoss,
     AuthFailed,
@@ -33,7 +32,6 @@ impl TerminationReason {
             Self::LocalTakeover => "localTakeover",
             Self::ServerEnded => "serverEnded",
             Self::TunnelLost => "tunnelLost",
-            Self::EntitlementExpired => "entitlementExpired",
             Self::PermissionRevoked => "permissionRevoked",
             Self::NetworkLoss => "networkLoss",
             Self::AuthFailed => "authFailed",
@@ -777,8 +775,6 @@ pub(crate) async fn desktop_open(
     let views_for_conn = views.clone();
     let view_only_for_conn = view_only.clone();
     let connection = async {
-        // Enforce entitlement natively before credential resolution or network access.
-        crate::account::require(&app).await.map_err(Error::other)?;
         let mut target = target;
         if initial_view_only {
             target.folder = None;
@@ -851,14 +847,6 @@ pub(crate) async fn desktop_open(
             }
         }
     };
-    let expiry = async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            if let Err(code) = crate::account::require(&app).await {
-                break Error::other(code);
-            }
-        }
-    };
     let result = tokio::select! {
         result = connection => result,
         reason = cancelled => {
@@ -873,14 +861,6 @@ pub(crate) async fn desktop_open(
             } else {
                 Err(Error::other(format!("DESKTOP_TERMINATED:{}", reason.as_str())))
             }
-        }
-        error = expiry => {
-            emit_termination(&views, &TerminationInfo {
-                reason: TerminationReason::EntitlementExpired,
-                retryable: false,
-                detail: error.to_string(),
-            });
-            Err(error)
         }
     };
     sessions.0.lock().map_err(|_| CLOSED)?.remove(&id);

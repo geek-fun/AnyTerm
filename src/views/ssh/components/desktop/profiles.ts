@@ -5,7 +5,6 @@ export type DesktopTerminationReason =
   | 'localTakeover'
   | 'serverEnded'
   | 'tunnelLost'
-  | 'entitlementExpired'
   | 'permissionRevoked'
   | 'networkLoss'
   | 'authFailed'

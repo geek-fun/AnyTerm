@@ -831,7 +831,6 @@ import {
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
 import { useElementSize, useMediaQuery } from '@vueuse/core';
-import { accountStatus } from '@/common/account';
 import { hostIcon } from '@/common/hostMarkers';
 import {
   connectionAccount,
@@ -1014,11 +1013,10 @@ const restoreLayout = async () => {
         return;
       }
     }
-    const skipped = sessionStore.restoreLayout(
-      hostRecords.value,
-      [defaultLocalShell, ...localShells.value],
-      { desktopEntitled: Boolean(accountStatus.value?.ultimate) },
-    );
+    const skipped = sessionStore.restoreLayout(hostRecords.value, [
+      defaultLocalShell,
+      ...localShells.value,
+    ]);
     if (skipped) toast.warning(t('continuity.skipped', { count: skipped }));
     if (sessionStore.activeId) await router.push({ name: 'Terminal' });
   } finally {
