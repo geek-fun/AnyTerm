@@ -62,6 +62,7 @@ export const installDesktopFixture = ({
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | 'hostKey' | undefined,
   jumpHost = false,
   largeHostLibrary = false,
+  testedSystem = null as string | null,
   importHostCount = 1,
   importArchive = null as unknown,
   importWithJump = false,
@@ -717,6 +718,20 @@ export const installDesktopFixture = ({
       output?.onmessage(new Uint8Array(bytes).buffer);
     },
     emitEvent: (event, payload) => {
+      if (event === 'host-system-detected') {
+        const update = payload as {
+          hostId: string;
+          operatingSystem: string;
+          revision: number;
+          updatedAt: number;
+        };
+        const record = hostRecords.get(update.hostId);
+        if (record && record.revision < update.revision) {
+          record.operatingSystem = update.operatingSystem;
+          record.revision = update.revision;
+          record.updatedAt = update.updatedAt;
+        }
+      }
       listeners.get(event)?.forEach(id => callbacks.get(id)?.({ payload }));
     },
     setMcpShared: sessionIds => {
@@ -1343,7 +1358,7 @@ export const installDesktopFixture = ({
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
-            return;
+            return testedSystem;
           case 'ssh_auth_answer': {
             const receive = sshAnswers.get(args.id!);
             if (!receive) throw new Error('SSH_AUTH_EXPIRED');

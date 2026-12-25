@@ -58,7 +58,7 @@ All supported features are available without signing in to GEEKFUN or purchasing
 ### Hosts & Connections
 
 - **One machine, multiple connections** — save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host)
-- **Host cards** show the address, operating system, environment, tags and current session status. Choose **Set system** to enter an OS or version. Search finds hosts by system and tags, including labels hidden behind a count.
+- **Host cards** show the address, operating system, environment, tags and current session status. AnyTerm detects the system and available version on successful SSH connections and tests using a separate channel for read-only queries. RDP can report the platform during sign-in. VNC shares the host’s existing system information. The system logo replaces the fallback icon when recognized. Search finds hosts by system and tags, including labels hidden behind a count.
 - **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
 - **Unified Sessions & mixed splits** — work across SSH, local shells, SFTP Files, RDP, and VNC in one tab strip and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`) with swap, move between tabs, maximize, and detach without disconnecting
 

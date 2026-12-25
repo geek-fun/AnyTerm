@@ -1870,7 +1870,10 @@ impl Storage {
                 name = excluded.name,
                 address = excluded.address,
                 environment = excluded.environment,
-                operating_system = excluded.operating_system,
+                operating_system = CASE
+                    WHEN host_records.address = excluded.address AND host_records.revision > ?11
+                    THEN COALESCE(host_records.operating_system, excluded.operating_system)
+                    ELSE excluded.operating_system END,
                 group_id = excluded.group_id,
                 color = excluded.color,
                 icon = excluded.icon,
@@ -1889,6 +1892,7 @@ impl Storage {
                 host.favorite,
                 host.managed_device_id,
                 host.operating_system.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                host.revision,
             ],
         )
         .map_err(|_| DB_ERROR)?;
@@ -2238,6 +2242,55 @@ mod tests {
             broker: keychain.open_broker(dir.path(), false),
             legacy_provider_absent: false,
         }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn system_observations_follow_the_saved_target_and_keep_more_specific_results() {
+        use crate::host_system::Target;
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = make_storage(&dir, &MemoryKeychain::default());
+        storage.db.execute_batch(
+            "INSERT INTO host_records(id, name, address) VALUES('host', 'Example', 'example.test');
+             INSERT INTO connections(id, host_id, protocol, port, username, desktop_tls) VALUES
+              ('ssh', 'host', 'ssh', 22, 'ops', 0), ('rdp', 'host', 'rdp', 3389, 'ops', 1);",
+        ).unwrap();
+        let target = storage.host("ssh").unwrap().target;
+        let ssh = || Target::ssh("ssh".into(), &target);
+        let rdp = || Target::rdp("rdp".into(), "example.test".into(), 3389, None);
+        let system = |store: &Storage| store.host_record("host").unwrap().operating_system;
+        assert!(rdp()
+            .apply(&mut storage, "Windows".into())
+            .unwrap()
+            .is_some());
+        let mut draft = storage.host_record("host").unwrap();
+        assert_eq!(draft.operating_system.as_deref(), Some("Windows"));
+        let detail = "Windows 10.0.22631";
+        assert!(ssh().apply(&mut storage, detail.into()).unwrap().is_some());
+        assert!(rdp()
+            .apply(&mut storage, "Windows".into())
+            .unwrap()
+            .is_none());
+        assert!(ssh().apply(&mut storage, detail.into()).unwrap().is_none());
+        assert_eq!(
+            storage.host_record("host").unwrap().revision,
+            draft.revision + 1
+        );
+        draft.tags.push("staging".into());
+        let mut saved = storage.save_host_record(draft, &[]).unwrap();
+        assert_eq!(saved.operating_system.as_deref(), Some(detail));
+        saved.address = "other.example".into();
+        saved.operating_system = None;
+        storage.save_host_record(saved, &[]).unwrap();
+        assert!(ssh()
+            .apply(&mut storage, "Debian 12".into())
+            .unwrap()
+            .is_none());
+        assert!(rdp()
+            .apply(&mut storage, "Windows".into())
+            .unwrap()
+            .is_none());
+        assert_eq!(system(&storage), None);
     }
 
     fn v12_base_sql() -> &'static str {

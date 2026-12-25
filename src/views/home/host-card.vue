@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Monitor, Star } from 'lucide-vue-next';
+import { systemLogo } from './system-logo';
+import { Star } from 'lucide-vue-next';
 import { hostIcon } from '@/common/hostMarkers';
 import { formatEndpoint, type HostRecord } from '@/common/hosts';
 import { sessionStatusTone, type SessionStatus } from '@/store';
@@ -22,6 +23,7 @@ const address = computed(() => {
     props.host.address.trim() || (first ? formatEndpoint(first.effectiveHost, first.port) : '')
   );
 });
+const logo = computed(() => systemLogo(props.host.operatingSystem));
 const repair = computed(() => props.host.connections.some(c => c.repairIssue));
 const statusText = computed(() => {
   if (props.connected > 1) return t('hostLibrary.connectedCount', { count: props.connected });
@@ -32,9 +34,7 @@ const tags = computed(() => {
   return props.host.tags.slice(0, available);
 });
 const metadata = computed(() =>
-  [props.host.operatingSystem || t('hostLibrary.setSystem'), props.environment, ...props.host.tags]
-    .filter(Boolean)
-    .join(' · '),
+  [props.environment, ...props.host.tags].filter(Boolean).join(' · '),
 );
 </script>
 
@@ -55,7 +55,17 @@ const metadata = computed(() =>
         @click="$emit('edit', `host-detail-${host.id}`, false)"
       >
         <span class="host-marker" :data-host-color="host.color" aria-hidden="true">
-          <component :is="hostIcon(host.icon)" :size="19" />
+          <svg
+            v-if="logo"
+            :data-system-logo="logo.slug"
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="currentColor"
+          >
+            <path :d="logo.path" />
+          </svg>
+          <component :is="hostIcon(host.icon)" v-else :size="19" />
         </span>
         <span class="min-w-0">
           <span class="flex items-center gap-1.5">
@@ -75,45 +85,37 @@ const metadata = computed(() =>
     </div>
 
     <div class="card-metadata">
+      <div class="system-status">
+        <span
+          v-if="host.operatingSystem"
+          class="host-system truncate"
+          :title="host.operatingSystem"
+          >{{ host.operatingSystem }}</span
+        >
+        <span
+          class="host-status"
+          :data-status="status || 'idle'"
+          :data-tone="sessionStatusTone(status)"
+          >{{ statusText }}</span
+        >
+      </div>
       <button
+        v-if="repair || environment || tags.length"
         :id="`host-metadata-${host.id}`"
         type="button"
-        class="host-metadata ui-pressable"
+        class="host-tags ui-pressable"
         :aria-label="$t('hostLibrary.editMetadata', { name: host.name })"
         :aria-description="metadata"
         :title="metadata"
         @click="$emit('edit', `host-metadata-${host.id}`, true)"
       >
-        <span class="host-system">
-          <svg
-            v-if="/^windows\b/i.test(host.operatingSystem || '')"
-            width="12"
-            height="12"
-            viewBox="0 0 13 13"
-            fill="currentColor"
-            aria-hidden="true"
-          >
-            <path d="M0 0h6v6H0zM7 0h6v6H7zM0 7h6v6H0zM7 7h6v6H7z" />
-          </svg>
-          <Monitor v-else :size="14" aria-hidden="true" />
-          <span class="truncate">{{ host.operatingSystem || $t('hostLibrary.setSystem') }}</span>
-        </span>
-        <span v-if="repair || environment || tags.length" class="host-tags">
-          <span v-if="repair" class="host-tag repair">{{ $t('home.needsRepair') }}</span>
-          <span v-if="environment" class="host-tag environment">{{ environment }}</span>
-          <span v-for="tag in tags" :key="tag" class="host-tag">{{ tag }}</span>
-          <span v-if="tags.length < host.tags.length" class="more-tags"
-            >+{{ host.tags.length - tags.length }}</span
-          >
-        </span>
+        <span v-if="repair" class="host-tag repair">{{ $t('home.needsRepair') }}</span>
+        <span v-if="environment" class="host-tag environment">{{ environment }}</span>
+        <span v-for="tag in tags" :key="tag" class="host-tag">{{ tag }}</span>
+        <span v-if="tags.length < host.tags.length" class="more-tags"
+          >+{{ host.tags.length - tags.length }}</span
+        >
       </button>
-      <span
-        class="host-status"
-        :data-status="status || 'idle'"
-        :data-tone="sessionStatusTone(status)"
-      >
-        {{ statusText }}
-      </span>
     </div>
     <slot />
   </article>
@@ -137,7 +139,7 @@ const metadata = computed(() =>
 }
 .card-heading,
 .card-identity,
-.host-system,
+.system-status,
 .host-status,
 .host-tags {
   display: flex;
@@ -147,7 +149,7 @@ const metadata = computed(() =>
   gap: 8px;
 }
 .card-identity,
-.host-metadata {
+.host-tags {
   text-align: start;
   border-radius: 5px;
   min-width: 0;
@@ -163,7 +165,7 @@ const metadata = computed(() =>
   font-weight: 600;
 }
 .card-identity:hover strong,
-.host-metadata:hover .host-system {
+.host-tags:hover .host-tag {
   color: hsl(var(--primary-text));
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -183,32 +185,20 @@ const metadata = computed(() =>
   color: hsl(var(--muted-foreground));
 }
 .card-metadata {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: 8px;
-}
-.host-metadata {
-  display: grid;
-  grid-column: 1/-1;
-  grid-row: 1;
-  grid-template-columns: subgrid;
-  row-gap: 6px;
-}
-.host-system,
-.host-status {
-  gap: 6px;
   min-width: 0;
-  height: 20px;
-  white-space: nowrap;
+  display: grid;
+  gap: 6px;
 }
-.host-system svg {
-  flex-shrink: 0;
+.system-status {
+  gap: 8px;
+  height: 20px;
+  min-width: 0;
+  justify-content: space-between;
 }
 .host-status {
-  grid-row: 1;
-  grid-column: 2;
-  position: relative;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  gap: 6px;
   color: hsl(var(--muted-foreground));
 }
 .host-status::before {
@@ -231,7 +221,6 @@ const metadata = computed(() =>
   background: currentColor;
 }
 .host-tags {
-  grid-column: 1/-1;
   gap: 5px;
   min-width: 0;
 }
@@ -259,7 +248,10 @@ const metadata = computed(() =>
   font-variant-numeric: tabular-nums;
 }
 .host-card.touch .card-identity,
-.host-card.touch .host-metadata {
+.host-card.touch .host-tags {
   min-height: 44px;
+}
+.host-card.touch .card-metadata {
+  gap: 0;
 }
 </style>

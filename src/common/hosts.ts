@@ -40,6 +40,13 @@ export type ConnectionRecord = {
   updatedAt: number;
 };
 
+export type HostSystemUpdate = {
+  hostId: string;
+  operatingSystem: string;
+  revision: number;
+  updatedAt: number;
+};
+
 export type HostRecord = {
   id: string;
   name: string;

@@ -521,6 +521,11 @@ mod tests {
                 .unwrap()
             };
 
+            let system = crate::host_system::detect(&handle).await.unwrap();
+            assert!(!system.is_empty());
+            if let Ok(expected) = std::env::var("ANYTERM_TEST_SSH_SYSTEM") {
+                assert_eq!(system, expected);
+            }
             let mut shell = handle.channel_open_session().await.unwrap();
             // This fixture sends input directly and has no emulator to answer terminal queries.
             shell

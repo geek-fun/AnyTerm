@@ -110,7 +110,12 @@ import {
   useSecretStore,
   useSessionStore,
 } from '@/store';
-import { buildTargetSummary, type ConnectionRecord, type HostRecord } from '@/common/hosts';
+import {
+  buildTargetSummary,
+  type ConnectionRecord,
+  type HostRecord,
+  type HostSystemUpdate,
+} from '@/common/hosts';
 import { launchSavedConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
@@ -504,10 +509,19 @@ if (touchTerminal) {
 }
 const viewingVault = computed(() => route.name === 'Settings' && route.query.section === 'vault');
 let unlistenVault: UnlistenFn | undefined;
+let unlistenSystem: UnlistenFn | undefined;
 let disposed = false;
 
 onMounted(async () => {
   if (!isTauri()) return;
+  const system = await listen<HostSystemUpdate>('host-system-detected', ({ payload }) =>
+    hostStore.applyHostSystem(payload),
+  ).catch(() => undefined);
+  if (disposed) {
+    system?.();
+    return;
+  }
+  unlistenSystem = system;
   const stop = await listen<VaultStatus>('credential-vault-status', ({ payload }) =>
     vault.apply(payload),
   ).catch(() => undefined);
@@ -551,6 +565,7 @@ onBeforeUnmount(() => {
   clearClosePaneTimer();
   if (resetTransitionFrame !== undefined) cancelAnimationFrame(resetTransitionFrame);
   unlistenVault?.();
+  unlistenSystem?.();
   routeFade?.cancel();
   window.removeEventListener('keydown', onShortcut, true);
   document.removeEventListener('focusin', syncAfterFocus);

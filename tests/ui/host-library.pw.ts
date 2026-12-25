@@ -139,7 +139,7 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await expect(editor.getByLabel('SSH keepalive interval (seconds)')).toHaveValue('45');
   await editor.getByText('Unapplied source options').click();
   await expect(editor.getByText('FutureDirective preserved')).toBeVisible();
-  await editor.getByRole('button', { name: 'System, group and tags' }).click();
+  await editor.getByRole('button', { name: 'Group, tags and environment' }).click();
   await editor.getByLabel('Group', { exact: true }).fill('Build');
   await editor.getByLabel('Tags', { exact: true }).fill('automation, queue');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
@@ -487,14 +487,28 @@ test('a compact host keeps the selected accounts and focuses errors in collapsed
   await expect(editor).toBeHidden();
 });
 
-test('a host card edits system and tags without connecting and restores keyboard focus', async ({
+test('a host card edits tags without connecting or losing the detected system', async ({
   page,
 }) => {
-  await page.addInitScript(installDesktopFixture, {});
+  await page.addInitScript(installDesktopFixture, {
+    initialHostRecords: [
+      {
+        id: 'host-1',
+        name: 'Example host',
+        address: 'example.test',
+        tags: ['backend'],
+        favorite: false,
+        operatingSystem: 'Debian 12',
+        connections: [],
+        revision: 1,
+        updatedAt: 0,
+      },
+    ],
+  });
   await page.goto('/');
   const card = page.getByRole('article', { name: 'Example host' });
-  const metadata = card.getByRole('button', { name: 'Edit system and tags for Example host' });
-  await expect(metadata).toContainText('Set system');
+  const metadata = card.getByRole('button', { name: 'Edit group and tags for Example host' });
+  await expect(card.locator('[data-system-logo="debian"]')).toBeVisible();
   await expect(card.locator('.host-status')).toHaveText('Not connected');
   await metadata.hover();
   const resting = await metadata.boundingBox();
@@ -506,9 +520,9 @@ test('a host card edits system and tags without connecting and restores keyboard
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.mouse.up();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
-  const system = editor.getByLabel('Operating system', { exact: true });
-  await expect(system).toBeFocused();
-  await system.fill('  Debian 12  ');
+  const tags = editor.getByLabel('Tags', { exact: true });
+  await expect(tags).toBeFocused();
+  await expect(editor.getByLabel('Operating system')).toHaveCount(0);
   await editor.getByLabel('Tags', { exact: true }).fill('backend, cache, staging, inventory, eu');
   const save = editor.getByRole('button', { name: 'Save', exact: true });
   await page.evaluate(() => window.anytermFixture.defer('save_host_record'));
@@ -518,10 +532,10 @@ test('a host card edits system and tags without connecting and restores keyboard
   await expect(saving).toBeDisabled();
   expect(await saving.boundingBox()).toEqual(bounds);
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-host-id="host-1"] .host-system')).toContainText('Set system');
+  await expect(page.locator('[data-host-id="host-1"] .host-system')).toHaveText('Debian 12');
   await page.evaluate(() => window.anytermFixture.settle('save_host_record', 'STORAGE_ERROR'));
   await expect(editor.getByRole('alert')).toBeVisible();
-  await expect(system).toHaveValue('  Debian 12  ');
+  await expect(tags).toHaveValue('backend, cache, staging, inventory, eu');
   await expect(save).toBeEnabled();
   await save.press('Enter');
   await expect(editor).toBeHidden();
@@ -536,8 +550,7 @@ test('a host card edits system and tags without connecting and restores keyboard
   await expect(card).toHaveCount(0);
   await search.fill('');
   await metadata.press('Enter');
-  await expect(system).toBeFocused();
-  await expect(system).toHaveValue('Debian 12');
+  await expect(tags).toBeFocused();
   await expect(editor.getByLabel('Tags', { exact: true })).toHaveValue(
     'backend, cache, staging, inventory, eu',
   );
@@ -646,10 +659,10 @@ test('compact Chinese touch cards keep long metadata and 44px actions inside the
     expect(target.width).toBeGreaterThanOrEqual(44);
     expect(target.x + target.width).toBeLessThanOrEqual(box.x + box.width);
   }
+  await expect(card.locator('.host-marker [data-system-logo="redhat"]')).toBeVisible();
   await card.locator('.more-tags').tap();
-  await expect(page.getByLabel('操作系统', { exact: true })).toHaveValue(
-    'Red Hat Enterprise Linux 9.6',
-  );
+  await expect(page.getByLabel('标签', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('操作系统')).toHaveCount(0);
   await page.close();
 });
 
@@ -674,4 +687,69 @@ test('a failed SSH tab remains available for retry without appearing as connecte
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await expect(card.locator('.host-status')).toHaveText('Connected');
+});
+
+test('live system detection replaces the fallback marker and rejects outdated results', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  const card = page.getByRole('article', { name: 'Example host' });
+  await expect(card.locator('.host-marker .lucide-server')).toBeVisible();
+  await expect(card).not.toContainText('Set system');
+  await expect(card.locator('.host-system')).toHaveCount(0);
+  const announce = (operatingSystem: string, revision: number) =>
+    page.evaluate(
+      ({ operatingSystem, revision }) => {
+        window.anytermFixture.emitEvent('host-system-detected', {
+          hostId: 'host-1',
+          operatingSystem,
+          revision,
+          updatedAt: 100,
+        });
+      },
+      { operatingSystem, revision },
+    );
+  await announce('Windows', 2);
+  await expect(card.locator('.host-marker [data-system-logo="windows"]')).toBeVisible();
+  await announce('Ubuntu 24.04', 3);
+  await announce('Windows', 2);
+  await expect(card.locator('.host-system')).toHaveText('Ubuntu 24.04');
+  await expect(card.locator('.host-marker [data-system-logo="ubuntu"]')).toBeVisible();
+  await expect(card.locator('.host-system svg')).toHaveCount(0);
+  await page.getByRole('searchbox').fill('ubuntu');
+  await expect(card).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      window.anytermFixture.calls.filter(c => c === 'ssh_connect' || c === 'desktop_open'),
+    ),
+  ).toHaveLength(0);
+});
+
+test('testing an unsaved SSH endpoint fills in the system without a manual field and drops stale results', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { testedSystem: 'macOS 15.6' });
+  await page.goto('/');
+  for (const changeTarget of [false, true]) {
+    const name = changeTarget ? 'Retargeted' : 'Mac studio';
+    await page.locator('#home-add-item').click();
+    await page.getByRole('menuitem', { name: 'Add host' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add host' });
+    await dialog.getByLabel('Display name', { exact: true }).fill(name);
+    await dialog.getByLabel('Host address', { exact: true }).fill('original.example.test');
+    await dialog.getByRole('button', { name: 'Add connection' }).click();
+    await page.getByRole('menuitem', { name: /SSH/ }).click();
+    await dialog.getByLabel('Username', { exact: true }).fill('ops');
+    await dialog.getByRole('button', { name: 'Test SSH' }).click();
+    await expect(dialog.getByRole('status')).toContainText('macOS 15.6');
+    if (changeTarget)
+      await dialog.getByLabel('Host address', { exact: true }).fill('other.example.test');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const card = page.getByRole('article', { name });
+    await expect(card).toBeVisible();
+    await expect(card.locator('[data-system-logo="apple"]')).toHaveCount(changeTarget ? 0 : 1);
+    await expect(card.locator('.host-system')).toHaveCount(changeTarget ? 0 : 1);
+  }
 });
