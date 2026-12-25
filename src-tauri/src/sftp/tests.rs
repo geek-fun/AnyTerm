@@ -49,20 +49,27 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     .await
     .unwrap();
     let transport = Arc::new(Transport(Arc::new(chain)));
-    let mut shell = transport.0.session().channel_open_session().await.unwrap();
+    // OpenSSH may adjust its channel window before confirming the shell request.
+    let (mut read, shell) = transport
+        .0
+        .session()
+        .channel_open_session()
+        .await
+        .unwrap()
+        .split();
+    let events = tauri::ipc::Channel::new(|_| Ok(()));
+    let output = crate::terminal_context::Output::default();
     shell
         .request_pty(true, "xterm", 80, 24, 0, 0, &[])
         .await
         .unwrap();
-    assert!(matches!(
-        shell.wait().await,
-        Some(russh::ChannelMsg::Success)
-    ));
+    crate::expect_reply(&mut read, "pty", &events, &output)
+        .await
+        .unwrap();
     shell.request_shell(true).await.unwrap();
-    assert!(matches!(
-        shell.wait().await,
-        Some(russh::ChannelMsg::Success)
-    ));
+    crate::expect_reply(&mut read, "shell", &events, &output)
+        .await
+        .unwrap();
     let host = Host {
         id: "fixture".into(),
         label: "fixture".into(),
@@ -135,6 +142,7 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     // The transport lease held by the operation outlives the original PTY.
     shell.close().await.unwrap();
     drop(shell);
+    drop(read);
     drop(transport);
     copy::upload(&host, &source, &path, upload, || false, resume)
         .await
