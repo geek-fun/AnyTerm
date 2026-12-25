@@ -88,15 +88,13 @@ const receive = async (data: ArrayBuffer) => {
         const state = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))) as {
           viewOnly: boolean;
         };
+        const gainedControl = viewOnly.value && !state.viewOnly;
         viewOnly.value = Boolean(state.viewOnly);
+        if (gainedControl && document.hasFocus()) screen.value.focus();
         return;
       }
     }
-    if (sessionId.value) {
-      await invoke('desktop_input', { id: sessionId.value, events: [{ kind: 'ack' }] }).catch(
-        () => {},
-      );
-    }
+    // Only the workspace acknowledges packets. Attached views receive cached replays too.
   } catch {
     connected.value = false;
   }
@@ -111,8 +109,9 @@ const sendInput = async (events: InputEvent[]) => {
     while (queue.length) {
       await invoke('desktop_input', { id: sessionId.value, events: queue.splice(0, 128) });
     }
-  } catch {
-    connected.value = false;
+  } catch (error) {
+    queue = [];
+    if (String(error) !== 'DESKTOP_VIEW_ONLY') connected.value = false;
   } finally {
     sending = false;
   }
@@ -195,6 +194,7 @@ onBeforeUnmount(() => {
     <DesktopScreen
       ref="screen"
       :active="true"
+      :focused-pane="true"
       :connected="connected"
       :rdp="rdp"
       :session="sessionId"

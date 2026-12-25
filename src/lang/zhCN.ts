@@ -201,7 +201,7 @@ export const zhCN = {
     },
   },
   desktop: {
-    toolbar: '显示桌面控制栏',
+    toolbar: '桌面操作',
     changedKey: '已拒绝连接。服务器 RSA 密钥已更改，请向管理员核实新指纹。',
     authMethod: 'VNC 安全方式',
     standard: '标准 VNC',
@@ -333,6 +333,8 @@ export const zhCN = {
       DESKTOP_INVALID: '请检查配置名称、地址及端口。',
       VNC_PASSWORD: 'VNC 密码最多可包含八个字节。',
       VNC_SIZE: '桌面尺寸超出支持范围。',
+      DESKTOP_NETWORK_PERMISSION:
+        '无法连接远程桌面。请检查地址和端口。如果是局域网主机，请同时在系统设置中检查 AnyTerm 的本地网络权限。',
       VNC_CONNECT: '无法连接桌面服务器，请检查地址和端口。',
       VNC_CLOSED: '桌面连接已断开，请检查连接后重试。',
       VNC_PROTOCOL: '服务器发送了无效或不受支持的桌面更新。',

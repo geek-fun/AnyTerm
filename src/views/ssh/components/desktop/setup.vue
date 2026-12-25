@@ -13,6 +13,7 @@ import {
 } from 'lucide-vue-next';
 import { useLang } from '@/lang';
 import { SecretType, useConnectionStore, useSessionStore, useSecretStore } from '@/store';
+import { formatEndpoint } from '@/common/hosts';
 import { vaultErrorKey } from '@/common/vault';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,6 +35,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   connect: [target: Target, label: string];
   cancel: [];
+  protocol: [protocol: Target['protocol']];
   clear: [];
   'update:view-only': [enabled: boolean];
 }>();
@@ -157,8 +159,8 @@ const missingKey = computed(
   () => !!draft.value.keychainId && !passwords.value.some(key => key.id === draft.value.keychainId),
 );
 const disabled = computed(() => props.pending || saving.value || picking.value);
-const endpoint = computed(
-  () => (ssh.value?.connection.name ?? draft.value.host) + ':' + draft.value.port,
+const endpoint = computed(() =>
+  formatEndpoint(ssh.value?.connection.name ?? draft.value.host.trim(), Number(draft.value.port)),
 );
 const terminationText = computed(() => {
   if (!props.termination) return '';
@@ -203,15 +205,14 @@ const clearPassword = () => {
 const focus = async () => {
   await nextTick();
   if (!props.active) return;
-  form.value
-    ?.querySelector<HTMLElement>(
-      trust.value
-        ? 'button[type=submit]'
-        : props.error.endsWith('_AUTH')
-          ? 'input[type=password]'
-          : 'input[name=address]:enabled, input[name=port]',
-    )
-    ?.focus();
+  const field = props.error.endsWith('_AUTH')
+    ? draft.value.keychainId
+      ? 'select[name=credential]:enabled'
+      : 'input[type=password]:enabled'
+    : 'input[name=address]:enabled, input[name=port]:enabled';
+  const submit = form.value?.querySelector<HTMLElement>('button[type=submit]:enabled');
+  const target = trust.value ? submit : form.value?.querySelector<HTMLElement>(field);
+  (target ?? submit)?.focus();
   if (trust.value || feedback.value)
     form.value
       ?.querySelector<HTMLElement>(trust.value ? 'code' : '[role=alert]')
@@ -228,6 +229,10 @@ watch(
 );
 watch([draft, route], clear, { deep: true, flush: 'sync' });
 watch(() => draft.value.keychainId, clearPassword);
+watch(
+  () => draft.value.protocol,
+  protocol => emit('protocol', protocol),
+);
 watch(
   () => draft.value.preferences.viewOnly,
   enabled => emit('update:view-only', Boolean(enabled)),
@@ -456,7 +461,7 @@ const connect = () => {
           <div class="pair">
             <label
               >{{ t('desktop.credential')
-              }}<select v-model="draft.keychainId" class="ui-field">
+              }}<select v-model="draft.keychainId" name="credential" class="ui-field">
                 <option :value="null">{{ t('desktop.manual') }}</option>
                 <option v-if="missingKey" :value="draft.keychainId" disabled>
                   {{ t('desktop.missing') }}

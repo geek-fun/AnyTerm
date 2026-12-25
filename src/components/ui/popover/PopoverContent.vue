@@ -6,6 +6,7 @@ import { computed } from 'vue';
 import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { cn } from '@/lib/utils';
 
+defineOptions({ inheritAttrs: false });
 const phone = usePhoneLayout();
 const props = withDefaults(
   defineProps<PopoverContentProps & { class?: HTMLAttributes['class'] }>(),
@@ -28,7 +29,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
 <template>
   <PopoverPortal>
     <PopoverContent
-      v-bind="forwarded"
+      v-bind="{ ...forwarded, ...$attrs }"
       :data-mobile-surface="phone ? 'sheet' : undefined"
       :class="
         cn(

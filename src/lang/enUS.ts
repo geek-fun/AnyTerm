@@ -209,7 +209,7 @@ export const enUS = {
     },
   },
   desktop: {
-    toolbar: 'Show desktop controls',
+    toolbar: 'Desktop controls',
     changedKey:
       'Connection refused. The server RSA key changed. Verify the new fingerprint with the administrator.',
     authMethod: 'VNC security',
@@ -353,6 +353,8 @@ export const enUS = {
       DESKTOP_INVALID: 'Check the profile name, address and port.',
       VNC_PASSWORD: 'VNC passwords can contain up to eight bytes.',
       VNC_SIZE: 'This desktop exceeds the supported dimensions.',
+      DESKTOP_NETWORK_PERMISSION:
+        'Cannot reach the desktop. Check the address and port. For a local server, also check Local Network access for AnyTerm in System Settings.',
       VNC_CONNECT: 'Cannot reach the desktop server. Check the address and port.',
       VNC_CLOSED: 'The desktop disconnected. Check the connection and try again.',
       VNC_PROTOCOL: 'The server sent an invalid or unsupported desktop update.',

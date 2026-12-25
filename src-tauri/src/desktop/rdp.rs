@@ -307,6 +307,7 @@ pub(super) fn classify_termination(
 pub(super) async fn run(
     app: AppHandle,
     stream: Stream,
+    observer: Option<std::net::TcpStream>,
     endpoint: String,
     target: Target,
     views: std::sync::Arc<std::sync::Mutex<super::ViewHub>>,
@@ -323,7 +324,10 @@ pub(super) async fn run(
     )
     .await
     .map_err(|_| Error::other("VNC_TIMEOUT"))??;
-    drive(framed, session, pin, devices, views, view_only, ack, input).await
+    drive(
+        framed, session, pin, devices, views, view_only, ack, input, observer,
+    )
+    .await
 }
 
 async fn drive(
@@ -335,6 +339,7 @@ async fn drive(
     view_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ack: Arc<Notify>,
     mut input: mpsc::Receiver<Vec<Input>>,
+    observer: Option<std::net::TcpStream>,
 ) -> Result<()> {
     use std::sync::atomic::Ordering;
     let mut pixels = image(session.desktop_size)?;
@@ -399,7 +404,8 @@ async fn drive(
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
             _ = tick.tick() => {
-                if let Some(stats) = diag.poll() {
+                if let Some(mut stats) = diag.poll() {
+                    stats.latency_ms = observer.as_ref().and_then(super::rtt::milliseconds);
                     send(super::packet(9, &stats)?)?;
                     super::await_consumer(&ack).await?;
                 }
@@ -414,6 +420,7 @@ async fn drive(
             }
             Some(events) = input.recv() => {
                 let mut ops = Vec::new();
+                let mut release = false;
                 for event in events {
                     let locked = view_only.load(Ordering::Acquire);
                     match event {
@@ -426,8 +433,9 @@ async fn drive(
                                 devices.set_mic(false);
                                 clipboard::update(&mut stage, Input::Sharing { enabled: false });
                                 clipboard::update(&mut stage, Input::CancelTransfer);
-                                // Release any held mouse buttons on entering view-only.
-                                operations(Input::Pointer { mask: 0, x: 0, y: 0 }, &mut buttons, &mut ops);
+                                // A native lock can precede the webview's key-up and pointer-up events.
+                                release = true;
+                                buttons = 0;
                             }
                             let _ = send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?);
                         }
@@ -442,7 +450,8 @@ async fn drive(
                                 let start = usize::from(row) * pixels.stride();
                                 full.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
                             }
-                            let _ = send(full);
+                            send(full)?;
+                            super::await_consumer(&ack).await?;
                         }
                         other if locked && other.blocked_in_view_only() => continue,
                         Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
@@ -453,7 +462,8 @@ async fn drive(
                         other => operations(other, &mut buttons, &mut ops),
                     }
                 }
-                stage.process_fastpath_input(&mut pixels, &state.apply(ops))
+                let events = if release { state.release_all() } else { state.apply(ops) };
+                stage.process_fastpath_input(&mut pixels, &events)
             }
         }
         .map_err(|_| protocol_error())?;
@@ -478,7 +488,8 @@ async fn drive(
                         let start = usize::from(row) * pixels.stride() + usize::from(rect.left) * 4;
                         bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
                     }
-                    diag.record_frame(bytes.len());
+                    // The encoded PDU was already counted. RGBA is local rendering traffic.
+                    diag.record_frame(0);
                     send(bytes)?;
                     super::await_consumer(&ack).await?;
                 }
@@ -597,6 +608,41 @@ mod tests {
     }
 
     #[test]
+    fn pointer_edges_survive_coalescing_and_held_input_can_be_released() {
+        let mut buttons = 0;
+        let mut state = Database::new();
+        let mut ops = Vec::new();
+        for mask in [1, 1, 0, 1, 0, 4] {
+            operations(
+                Input::Pointer {
+                    mask,
+                    x: 120,
+                    y: 45,
+                },
+                &mut buttons,
+                &mut ops,
+            );
+        }
+        operations(
+            Input::Key {
+                down: true,
+                keysym: 0xffe3,
+                scan: Some(29),
+            },
+            &mut buttons,
+            &mut ops,
+        );
+        let events = state.apply(ops);
+        // A move, two left clicks, a right press and Control down.
+        assert_eq!(events.len(), 7);
+        assert!(state.is_mouse_button_pressed(MouseButton::Right));
+        assert!(state.is_key_pressed(Scancode::from_u16(29)));
+        assert_eq!(state.release_all().len(), 2);
+        assert!(!state.is_mouse_button_pressed(MouseButton::Right));
+        assert!(!state.is_key_pressed(Scancode::from_u16(29)));
+    }
+
+    #[test]
     fn requires_nla_and_never_offers_tls_only_or_legacy_security() {
         let mut target = fixture();
         target.profile.username = r"DOMAIN\user".into();
@@ -672,6 +718,7 @@ mod tests {
             view_only,
             ack.clone(),
             input,
+            None,
         );
         let verify = async {
             assert_eq!(rx.recv().await.unwrap()[0], 1);

@@ -1,6 +1,6 @@
 <template>
   <section class="terminal-page">
-    <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
+    <Teleport v-if="isPageActive && !desktopActive" to="#app-main-bar-actions" defer>
       <div class="terminal-bar-actions flex items-center justify-end gap-1">
         <DropdownMenu v-if="compactTools && activeSshSession">
           <DropdownMenuTrigger as-child>
@@ -171,15 +171,47 @@
               type="button"
               :aria-pressed="activeTab?.id === tab.id"
               :aria-label="tab.ariaLabel"
-              :title="tab.ariaLabel ?? tab.name"
+              :title="
+                tab.desktop
+                  ? [tab.icon.toUpperCase(), tab.name, tab.address].filter(Boolean).join(' · ')
+                  : (tab.ariaLabel ?? tab.name)
+              "
               class="session-tab-select ui-pressable"
-              :class="{ 'files-tab-select': tab.icon !== 'none' }"
+              :data-session-kind="tab.icon"
               @click="selectPane(tab.focusedId)"
             >
               <Folder v-if="tab.icon === 'files'" :size="13" aria-hidden="true" />
-              <Monitor v-else-if="tab.icon === 'desktop'" :size="13" aria-hidden="true" />
-              <span>{{ tab.name }}</span>
+              <svg
+                v-else-if="tab.icon === 'rdp'"
+                width="13"
+                height="13"
+                viewBox="0 0 13 13"
+                fill="currentColor"
+                class="text-primary-text"
+                aria-hidden="true"
+              >
+                <path d="M0 0h6v6H0zM7 0h6v6H7zM0 7h6v6H0zM7 7h6v6H7z" />
+              </svg>
+              <ScreenShare v-else-if="tab.icon === 'vnc'" :size="14" aria-hidden="true" />
+              <SquareTerminal v-else-if="tab.icon === 'ssh'" :size="14" aria-hidden="true" />
+              <Terminal v-else :size="14" aria-hidden="true" />
+              <span class="truncate">{{ tab.name }}</span>
+              <Eye
+                v-if="
+                  tab.desktop?.status === 'connected' &&
+                  tab.desktop.viewOnly &&
+                  activeTab?.id !== tab.id
+                "
+                :size="13"
+                role="img"
+                :aria-label="$t('desktop.viewOnly')"
+              />
             </button>
+            <div
+              v-if="tab.desktop"
+              :id="'desktop-mode-tab-' + tab.desktop.id"
+              class="desktop-mode"
+            />
             <button
               type="button"
               class="session-tab-close ui-pressable"
@@ -325,7 +357,7 @@
     <div
       v-else
       class="terminal-columns"
-      :data-single-column="!activeSession || !compactDock || !dockOpen"
+      :data-single-column="!activeSession || desktopActive || !compactDock || !dockOpen"
     >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
         <template
@@ -678,6 +710,11 @@
                     :aria-label="$t('terminalExperience.recording')"
                   ></span>
                   <div class="pane-header-actions">
+                    <div
+                      v-if="isDesktopSession(pane.session)"
+                      :id="'desktop-mode-pane-' + pane.session.id"
+                      class="desktop-mode"
+                    />
                     <DropdownMenu>
                       <DropdownMenuTrigger as-child>
                         <Button
@@ -865,7 +902,19 @@
                     :initial-session="pane.session.parentSshSessionId ?? ''"
                     :active="route.name === 'Terminal' && pane.visible"
                     :has-ssh-on-host="hostHasSsh(pane.session.hostId)"
-                    @title="name => updateDesktopTitle(pane.session.id, name)"
+                    :focused-pane="pane.session.id === activeId"
+                    :address="desktopAddress(pane.session)"
+                    :mode-target="
+                      isPageActive && pane.visible
+                        ? (pane.split ? '#desktop-mode-pane-' : '#desktop-mode-tab-') +
+                          pane.session.id
+                        : undefined
+                    "
+                    @protocol="kind => sessionStore.setQuickDesktopProtocol(pane.session.id, kind)"
+                    @title="
+                      (name, address) =>
+                        sessionStore.setQuickDesktopTitle(pane.session.id, name, address)
+                    "
                     @open-same-host="
                       kind => handleDesktopSameHost(pane.session as DesktopSession, kind)
                     "
@@ -904,7 +953,7 @@
 
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-show="isPageActive && !compactDock && activeSession && dockOpen"
+          v-show="isPageActive && !compactDock && activeSession && !desktopActive && dockOpen"
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
@@ -1015,7 +1064,7 @@
 
       <aside
         v-if="compactDock"
-        v-show="activeSession && dockOpen"
+        v-show="activeSession && !desktopActive && dockOpen"
         class="terminal-dock terminal-dock--compact"
         :aria-label="$t('sessions.tools')"
       >
@@ -1245,6 +1294,9 @@ import {
   ChevronUp,
   Circle,
   Ellipsis,
+  Eye,
+  ScreenShare,
+  SquareTerminal,
   ExternalLink,
   Folder,
   Keyboard,
@@ -1328,6 +1380,7 @@ import {
   defaultDesktopPreferences,
   describeRoute,
   evaluateShellTargetContext,
+  formatEndpoint,
   type ConnectionRecord,
   type HostRecord,
   type TargetContextMatch,
@@ -1373,6 +1426,7 @@ const activeSshSession = computed(() =>
   activeSession.value?.kind === 'ssh' ? activeSession.value : undefined,
 );
 const isPageActive = useRouteActive();
+const desktopActive = computed(() => isDesktopSession(activeSession.value));
 const compactTools = touchTerminal;
 const compactDock = useMediaQuery('(max-width: 820px)');
 const rightPane = useShellRightPane();
@@ -1482,7 +1536,9 @@ const askAiFromSelection = (sessionId: string, selectedText: string, prompt?: st
   stageTerminalSelection(sessionId, clean, prompt);
 };
 
-const showDockInRightPane = computed(() => !compactDock.value && Boolean(activeSession.value));
+const showDockInRightPane = computed(
+  () => !compactDock.value && !desktopActive.value && Boolean(activeSession.value),
+);
 const syncTerminalRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
   if (!showDockInRightPane.value) {
@@ -1907,11 +1963,10 @@ const revokeActiveSessionShare = async () => {
   }
 };
 
-const updateDesktopTitle = (sessionId: string, name: string) => {
-  const s = byId.value.get(sessionId);
-  if (isDesktopSession(s) && s.quickConnect) {
-    s.hostName = name;
-  }
+const desktopAddress = (session: DesktopSession) => {
+  if (session.quickConnect) return session.effectiveEndpoint;
+  const address = formatEndpoint(session.profile.host, session.profile.port);
+  return session.profile.sshHostId ? address + ' · SSH' : address;
 };
 
 const tabViews = computed(() =>
@@ -1938,7 +1993,9 @@ const tabViews = computed(() =>
         id: tab.id,
         focusedId: tab.focusedId,
         name,
-        icon: 'desktop' as const,
+        icon: single.kind,
+        desktop: single,
+        address: desktopAddress(single),
         buttonId: `desktop-tab-${single.id}`,
         ariaLabel: t('desktop.forHost', { name }),
         closeLabel: t('desktop.closeTab', { name }),
@@ -1966,7 +2023,7 @@ const tabViews = computed(() =>
       id: tab.id,
       focusedId: tab.focusedId,
       name,
-      icon: 'none' as const,
+      icon: focused.kind,
       buttonId: `session-tab-${tab.id}`,
       ariaLabel: undefined,
       closeLabel: t('sessions.closeTab', { name }),
@@ -1975,6 +2032,23 @@ const tabViews = computed(() =>
 );
 
 const sessionTabsRef = ref<HTMLElement | null>(null);
+watch(
+  [
+    () => activeTab.value?.id,
+    () => activeSession.value?.status,
+    () => activeSession.value?.id,
+    isPageActive,
+  ],
+  async () => {
+    if (!isPageActive.value || !desktopActive.value) return;
+    await nextTick();
+    sessionTabsRef.value?.querySelector('.session-tab[data-active="true"]')?.scrollIntoView({
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  },
+  { flush: 'post' },
+);
 const {
   visible: tabIndicatorVisible,
   isMoving: tabIndicatorMoving,
@@ -1984,7 +2058,10 @@ const {
   scrollRef: sessionTabsRef,
   getActiveElement: () =>
     sessionTabsRef.value?.querySelector<HTMLElement>('.session-tab[data-active="true"]') ?? null,
-  watchSources: [() => activeTab.value?.id, () => tabViews.value.map(v => v.id + v.name).join()],
+  watchSources: [
+    () => activeTab.value?.id,
+    () => tabViews.value.map(v => v.id + v.name + v.icon + (v.address ?? '')).join(),
+  ],
   copyBorderRadius: true,
 });
 
@@ -2103,7 +2180,8 @@ const panePrimaryLabel = (session: WorkspaceSession, number: number) => {
 
 const paneSecondaryLabel = (session: WorkspaceSession) => {
   if (session.kind === 'files') return session.effectiveEndpoint;
-  if (isDesktopSession(session)) return session.effectiveEndpoint;
+  if (isDesktopSession(session))
+    return session.status === 'connected' ? '' : desktopAddress(session);
   if (session.kind === 'ssh') return session.effectiveEndpoint || session.connection.host;
   return '';
 };
@@ -2899,17 +2977,16 @@ function reconnect() {
   grid-template-rows: minmax(0, 1fr);
 }
 
-.files-tab-select {
+.desktop-mode {
+  flex: none;
+}
+.session-tab-select {
   display: flex;
   align-items: center;
   gap: 5px;
 }
-.files-tab-select > svg {
+.session-tab-select > svg {
   flex: none;
-}
-.files-tab-select > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .terminal-session {
@@ -3189,6 +3266,9 @@ function reconnect() {
   border-block-end: 1px solid hsl(var(--border));
   background: hsl(var(--surface));
   padding-inline: 4px;
+}
+.terminal-pane:is([data-kind='rdp'], [data-kind='vnc']) .pane-title-btn {
+  flex-shrink: 1;
 }
 .pane-title-btn {
   min-width: 0;
