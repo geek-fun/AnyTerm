@@ -7,12 +7,18 @@ export type HostImportSource =
 
 export type PortableConnectionEntry = Omit<
   ConnectionRecord,
-  'hostId' | 'effectiveHost' | 'secretId' | 'repairIssue' | 'revision' | 'updatedAt'
+  | 'hostId'
+  | 'effectiveHost'
+  | 'secretId'
+  | 'repairIssue'
+  | 'revision'
+  | 'updatedAt'
+  | 'aiPermissions'
 >;
 
 export type HostArchive = {
   version: number;
-  hosts: (Omit<Connection, 'id' | 'secretId'> & {
+  hosts: (Omit<Connection, 'id' | 'secretId' | 'aiPermissions'> & {
     id: string;
     connections?: PortableConnectionEntry[];
   })[];

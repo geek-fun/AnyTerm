@@ -326,7 +326,7 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
             username: 'ops',
             secretId: 'key-1',
             authMethod: 'password',
-            routeHops: ['missing-jump-id'],
+            routeHops: [],
             useSystemProxy: false,
             sshOptions: [],
             desktopTls: false,
@@ -409,7 +409,21 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
   await brokenRow.locator('button[data-protocol="ssh"]').click();
   await expect(page.getByRole('dialog', { name: 'Edit host' })).toBeVisible();
   expect(await calls(page, 'ssh_connect')).toHaveLength(0);
-  await page.keyboard.press('Escape');
+  const edit = page.getByRole('dialog', { name: 'Edit host' });
+  const approval = edit.getByRole('checkbox', { name: /I reviewed this connection/ });
+  await expect(approval).not.toBeChecked();
+  await edit.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(edit).toBeHidden();
+  await expect(brokenRow.getByText('Needs repair')).toBeVisible();
+  await brokenRow.locator('button[data-protocol="ssh"]').click();
+  await approval.check();
+  await edit.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(edit).toBeHidden();
+  await expect(brokenRow.getByText('Needs repair')).toBeHidden();
+  expect(await calls(page, 'save_host_record')).toMatchObject([
+    { confirmedRepairs: [] },
+    { confirmedRepairs: ['conn-broken-ssh'] },
+  ]);
 
   // Tunneled desktop with offline SSH prerequisite prompts user and NEVER falls back to direct.
   const tunnelRow = page.locator('.host-row', { hasText: 'Tunneled Workstation' });
@@ -420,6 +434,21 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
   expect(await calls(page, 'desktop_open')).toHaveLength(0);
   await prompt.getByRole('button', { name: 'Cancel' }).click();
   expect(await calls(page, 'desktop_open')).toHaveLength(0);
+
+  await page.evaluate(() => {
+    window.anytermFixture.defer('ssh_connect');
+    window.anytermFixture.defer('desktop_open');
+  });
+  await tunnelRow.locator('button[data-protocol="rdp"]').click();
+  await prompt.getByRole('button', { name: 'Connect SSH and open desktop' }).click();
+  await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(1);
+  const [ssh] = (await calls(page, 'ssh_connect')) as { args: { sessionId: string } }[];
+  expect(ssh.args).toMatchObject({ connectionId: 'conn-tunnel-ssh' });
+  expect(await calls(page, 'desktop_open')).toHaveLength(0);
+  await page.evaluate(() => window.anytermFixture.settle('ssh_connect'));
+  await expect
+    .poll(() => calls(page, 'desktop_open'))
+    .toMatchObject([{ target: { sshSession: ssh.args.sessionId } }]);
 });
 
 test('regression 2: gateway shell hopping to another host warns in Files, pauses auto-follow, and confirms destination before writes', async ({
@@ -762,10 +791,18 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
     return (connectCall?.[1] as { args: { sessionId: string } }).args.sessionId;
   });
   await page.evaluate(id => window.anytermFixture.setMcpShared([id]), sshSessionId);
-  await page.getByRole('button', { name: 'Revoke sharing' }).click();
-  await expect
-    .poll(() => calls(page, 'mcp_set_shared_session'))
-    .toEqual([{ sessionId: sshSessionId, shared: false }]);
+  const revoke = page.getByRole('button', { name: 'Revoke sharing' });
+  await page.evaluate(() => window.anytermFixture.defer('share_mcp_terminal'));
+  await revoke.press('Enter');
+  await expect(revoke).toBeDisabled();
+  await page.keyboard.press('Enter');
+  const request = { connectionId: 'conn-lab-ssh', sessionId: sshSessionId, shared: false };
+  expect(await calls(page, 'share_mcp_terminal')).toEqual([request]);
+  await page.evaluate(() => window.anytermFixture.settle('share_mcp_terminal', 'SAVE_FAILED'));
+  await expect(revoke).toBeEnabled();
+  await revoke.click();
+  await expect(revoke).toBeHidden();
+  expect(await calls(page, 'share_mcp_terminal')).toEqual([request, request]);
 
   // Verify compact dark Simplified Chinese + reduced motion.
   await page.setViewportSize({ width: 520, height: 640 });

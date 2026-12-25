@@ -89,7 +89,7 @@ export const useConnectionStore = defineStore('connectionStore', {
       this.hostRecords = await dataSource.getHostRecords();
       this.syncProjected();
     },
-    async saveHostRecord(host: HostRecord) {
+    async saveHostRecord(host: HostRecord, confirmedRepairs: string[] = []) {
       const normalized: HostRecord = {
         ...host,
         id: host.id || ulid(),
@@ -99,7 +99,7 @@ export const useConnectionStore = defineStore('connectionStore', {
           hostId: host.id || conn.hostId,
         })),
       };
-      const saved = await dataSource.saveHostRecord(normalized);
+      const saved = await dataSource.saveHostRecord(normalized, confirmedRepairs);
       const index = this.hostRecords.findIndex(item => item.id === saved.id);
       if (index < 0) this.hostRecords.push(saved);
       else this.hostRecords[index] = saved;

@@ -137,6 +137,20 @@ export const effectiveHostAddress = (
   return fallback || conn.effectiveHost?.trim() || '';
 };
 
+export const sameSshTarget = (a: Connection, b: Connection) =>
+  a.id === b.id &&
+  a.host === b.host &&
+  a.port === b.port &&
+  a.username === b.username &&
+  a.secretId === b.secretId &&
+  a.authMethod === b.authMethod &&
+  a.identityFile === b.identityFile &&
+  a.agentSocket === b.agentSocket &&
+  a.agentIdentity === b.agentIdentity &&
+  !!a.useSystemProxy === !!b.useSystemProxy &&
+  JSON.stringify(a.routeHops ?? []) === JSON.stringify(b.routeHops ?? []) &&
+  JSON.stringify(a.sshOptions ?? []) === JSON.stringify(b.sshOptions ?? []);
+
 export const formatEndpoint = (host: string, port: number) =>
   host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`;
 

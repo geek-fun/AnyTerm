@@ -68,6 +68,13 @@ test('saved rules restore into a terminal tab and a failed start can be retried'
   await start.focus();
   await page.keyboard.press('Space');
   await expect(dialog.getByText('Listening', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('.session-tab-close').click();
+  const warning = page.getByRole('dialog', { name: 'Disconnect shared SSH transport?' });
+  await expect(warning).toContainText('1 running port forward(s)');
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('ssh_disconnect');
+  await forwarding.click();
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Remove rule' }).click();

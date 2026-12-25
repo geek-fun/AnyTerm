@@ -338,6 +338,13 @@ test('keeps RDP device consent session-only and uses explicit clipboard actions'
   await update(page, 6, { ...status, state: 'offered', receive: false });
   await expect(page.getByText(/Ready to paste on/)).toBeVisible();
   await page.getByRole('button', { name: 'Stop sharing' }).click();
+  await page.getByRole('button', { name: 'Switch to view only' }).click();
+  await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
+  await expect(page.getByText(/Shared folder ·/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Take control' }).click();
+  await expect(page.getByTestId('desktop-view-only-badge')).toHaveCount(0);
+  await expect(page.getByText(/Shared folder ·/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Unmute microphone' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Disconnect desktop' }).click();
   await expect(mic).not.toBeChecked();
   await expect(page.getByText('Reports')).toHaveCount(0);

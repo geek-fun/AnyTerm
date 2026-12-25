@@ -71,17 +71,16 @@ jobs:
           "ANYTERM_WSL_TEST_ROOTFS=$rootfs" >> $env:GITHUB_ENV
       - name: Test mobile account state, file retries and terminal schemes
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- mobile_account_state:: sftp::queue:: terminal_schemes::
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- mobile_account_state:: sftp::queue:: sftp::copy:: terminal_schemes::
       - name: Test native local terminals
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --locked local_terminal::
       - name: Test remote desktop protocols
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --locked desktop::
-      - name: Test native host imports on Windows
-        if: matrix.os == 'windows-latest'
+      - name: Test native host imports, migrations and access policies
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked host_transfer::
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_transfer:: storage::unified::
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

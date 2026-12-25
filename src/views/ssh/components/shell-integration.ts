@@ -1,6 +1,5 @@
 import type { IMarker, Terminal, ILink } from '@xterm/xterm';
 import { ref } from 'vue';
-import type { Connection } from '@/store';
 import { insertableCommand } from './command-capture';
 
 export type CommandBlock = {
@@ -13,19 +12,7 @@ export type CommandBlock = {
   exit?: number;
 };
 
-export const sameSshTarget = (a: Connection, b: Connection) =>
-  a.id === b.id &&
-  a.host === b.host &&
-  a.port === b.port &&
-  a.username === b.username &&
-  a.secretId === b.secretId &&
-  a.authMethod === b.authMethod &&
-  a.identityFile === b.identityFile &&
-  a.agentSocket === b.agentSocket &&
-  a.agentIdentity === b.agentIdentity &&
-  !!a.useSystemProxy === !!b.useSystemProxy &&
-  JSON.stringify(a.routeHops ?? []) === JSON.stringify(b.routeHops ?? []) &&
-  JSON.stringify(a.sshOptions ?? []) === JSON.stringify(b.sshOptions ?? []);
+export { sameSshTarget } from '@/common/hosts';
 
 export const remotePath = (path: string) => {
   if (

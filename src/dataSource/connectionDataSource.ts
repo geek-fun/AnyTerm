@@ -26,7 +26,8 @@ const getHostRecords = async (): Promise<HostRecord[]> => {
   }
 };
 
-const saveHostRecord = (host: HostRecord) => invoke<HostRecord>('save_host_record', { host });
+const saveHostRecord = (host: HostRecord, confirmedRepairs: string[]) =>
+  invoke<HostRecord>('save_host_record', { host, confirmedRepairs });
 
 const removeHostRecord = (id: string) => invoke<void>('remove_host_record', { id });
 

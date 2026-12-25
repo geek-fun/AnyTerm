@@ -77,8 +77,6 @@ struct PortableConnection {
     #[serde(default)]
     ai_prompt: Option<String>,
     #[serde(default)]
-    ai_permissions: Option<String>,
-    #[serde(default)]
     desktop_tls: bool,
     #[serde(default = "default_portable_resolution")]
     desktop_resolution: String,
@@ -209,7 +207,6 @@ impl PortableHost {
                     use_system_proxy: c.use_system_proxy,
                     ssh_options,
                     ai_prompt: c.ai_prompt.clone(),
-                    ai_permissions: c.ai_permissions.clone(),
                     desktop_tls: c.desktop_tls,
                     desktop_resolution: c.desktop_resolution.clone(),
                     desktop_ssh_connection_id: c
@@ -288,11 +285,18 @@ impl Archive {
             return Err(INVALID);
         }
         let mut all_conn_ids: HashSet<&str> = HashSet::new();
+        let mut ssh_ids = HashSet::new();
         for host in &self.hosts {
             if host.connections.is_empty() {
-                all_conn_ids.insert(&host.id);
+                if !all_conn_ids.insert(&host.id) {
+                    return Err(INVALID);
+                }
+                ssh_ids.insert(host.id.as_str());
             } else {
                 for conn in &host.connections {
+                    if conn.protocol == ConnectionProtocol::Ssh {
+                        ssh_ids.insert(conn.id.as_str());
+                    }
                     if !all_conn_ids.insert(&conn.id) {
                         return Err(INVALID);
                     }
@@ -313,10 +317,9 @@ impl Archive {
                 let mut seen = HashSet::new();
                 if host.port == 0
                     || host.keepalive_seconds.is_some_and(|seconds| seconds < 5)
-                    || host
-                        .route_hops
-                        .iter()
-                        .any(|hop| *hop == host.id || !ids.contains(hop) || !seen.insert(hop))
+                    || host.route_hops.iter().any(|hop| {
+                        *hop == host.id || !ssh_ids.contains(hop.as_str()) || !seen.insert(hop)
+                    })
                 {
                     return Err(INVALID);
                 }
@@ -334,14 +337,13 @@ impl Archive {
                         || conn.port == 0
                         || conn.keepalive_seconds.is_some_and(|seconds| seconds < 5)
                         || conn.route_hops.iter().any(|hop| {
-                            *hop == conn.id
-                                || !all_conn_ids.contains(hop.as_str())
-                                || !seen.insert(hop)
+                            *hop == conn.id || !ssh_ids.contains(hop.as_str()) || !seen.insert(hop)
                         })
-                        || conn
-                            .desktop_ssh_connection_id
-                            .as_deref()
-                            .is_some_and(|id| !all_conn_ids.contains(id))
+                        || conn.desktop_ssh_connection_id.as_deref().is_some_and(|id| {
+                            !ssh_ids.contains(id)
+                                || conn.protocol == ConnectionProtocol::Ssh
+                                || effective_host != "127.0.0.1"
+                        })
                     {
                         return Err(INVALID);
                     }
@@ -391,7 +393,7 @@ impl Archive {
         Ok(hosts)
     }
 
-    fn into_saved_records(self) -> Result<Vec<HostRecord>, &'static str> {
+    pub(crate) fn into_saved_records(self) -> Result<Vec<HostRecord>, &'static str> {
         self.validate()?;
         let mut conn_ids: HashMap<String, String> = HashMap::new();
         for host in &self.hosts {
@@ -447,7 +449,7 @@ impl Archive {
                     keepalive_seconds: target.keepalive_seconds,
                     ssh_options: host.details.ssh_options,
                     ai_prompt: host.details.ai_prompt,
-                    ai_permissions: host.details.ai_permissions,
+                    ai_permissions: None,
                     desktop_tls: false,
                     desktop_resolution: default_portable_resolution(),
                     desktop_ssh_connection_id: None,
@@ -504,7 +506,7 @@ impl Archive {
                             keepalive_seconds: target.keepalive_seconds,
                             ssh_options: conn.ssh_options,
                             ai_prompt: conn.ai_prompt,
-                            ai_permissions: conn.ai_permissions,
+                            ai_permissions: None,
                             desktop_tls: conn.desktop_tls,
                             desktop_resolution: conn.desktop_resolution,
                             desktop_ssh_connection_id: conn
@@ -694,6 +696,9 @@ pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String
         let mut conn_index = 0usize;
         for host in &hosts {
             for conn in &host.connections {
+                if conn.repair_issue.is_some() {
+                    return Err("CONNECTION_NEEDS_REPAIR");
+                }
                 conn_index += 1;
                 conn_ids.insert(conn.id.clone(), format!("c{conn_index}"));
                 if conn.protocol == ConnectionProtocol::Ssh {

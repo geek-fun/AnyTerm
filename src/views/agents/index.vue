@@ -263,6 +263,7 @@ import {
 } from '@/common/assistant';
 import {
   applyMcpState,
+  setTerminalSharing,
   mcpToolGrants,
   mcpOperationKey,
   mcpState,
@@ -554,13 +555,8 @@ const updateGrant = async (id: string, field: keyof Grant, event: Event) => {
 const share = (tab: SshSession, event: Event) => {
   const shared = checked(event);
   return perform('mcp.saveFailed', async () => {
-    applyMcpState(
-      await invoke<McpStatus>('share_mcp_terminal', {
-        connectionId: tab.connection.id,
-        sessionId: tab.id,
-        shared,
-      }),
-    );
+    if (!tab.connection.id) throw new Error('SSH_HOST_NOT_FOUND');
+    await setTerminalSharing(tab.connection.id, tab.id, shared);
   });
 };
 

@@ -242,7 +242,7 @@
                       type="button"
                       size="sm"
                       variant="ghost"
-                      :disabled="busy || isUnsupportedMobileAuth(conn)"
+                      :disabled="busy || !!conn.repairIssue || isUnsupportedMobileAuth(conn)"
                       :pending="testingConnId === conn.id"
                       :pending-label="$t('home.testing')"
                       @click="testSshConn(conn)"
@@ -280,6 +280,15 @@
                   <p v-if="conn.repairIssue" class="text-xs text-destructive-text" role="alert">
                     {{ $t('home.repairHelp', { issue: conn.repairIssue }) }}
                   </p>
+                  <label v-if="conn.repairIssue" class="flex items-start gap-2 text-xs">
+                    <input
+                      v-model="confirmedRepairs"
+                      type="checkbox"
+                      :value="conn.id"
+                      :disabled="busy"
+                    />
+                    {{ $t('home.confirmRepair') }}
+                  </label>
 
                   <!-- Common label, host override, port -->
                   <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5.5rem]">
@@ -1612,6 +1621,7 @@ const buildPayload = (): HostRecord => {
   ) as HostRecord;
 };
 
+const confirmedRepairs = ref<string[]>([]);
 const save = async () => {
   if (saving.value) return;
   saveError.value = '';
@@ -1620,7 +1630,7 @@ const save = async () => {
   saving.value = true;
   try {
     const payload = buildPayload();
-    const saved = await connectionStore.saveHostRecord(payload);
+    const saved = await connectionStore.saveHostRecord(payload, confirmedRepairs.value);
     emit('saved', saved);
     show.value = false;
   } catch {
@@ -1660,6 +1670,7 @@ const open = (
 ) => {
   saveError.value = '';
   testStatus.value = '';
+  confirmedRepairs.value = [];
   lastRemoved.value = null;
   fieldErrors.name = undefined;
   fieldErrors.address = undefined;

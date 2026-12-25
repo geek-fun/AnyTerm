@@ -172,7 +172,6 @@ import {
   sameSshTarget,
 } from './shell-integration';
 import { evaluateShellTargetContext } from '@/common/hosts';
-import { completeLaunchRequest } from '@/common/sessionLauncher';
 import { notifyCompletion } from '@/common/terminalJobs';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
 import {
@@ -1065,10 +1064,6 @@ onMounted(async () => {
     connectRequest = connect;
     const username = await connect;
     if (disposed) return;
-    if (!local && (await completeLaunchRequest(props.session.requestId, sessionId, 'ssh'))) {
-      disconnected = true;
-      return;
-    }
     if (disconnected) {
       await disconnect();
       return;
@@ -1098,9 +1093,6 @@ onMounted(async () => {
           ? t('continuity.gone')
           : sshErrorText(error, (key, values) => t(key, values ?? {}));
     store.update(sessionId, 'error', { error: detail });
-    if (!local) {
-      void completeLaunchRequest(props.session.requestId, sessionId, 'ssh', detail);
-    }
     terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
   } finally {
     authentication?.finish();

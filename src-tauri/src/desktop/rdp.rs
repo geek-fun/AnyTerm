@@ -388,6 +388,13 @@ async fn drive(
         let results = tokio::select! {
             pdu = framed.read_pdu() => {
                 let (action, data) = pdu?;
+                // The native switch may arrive while the decoder is waiting on the socket.
+                // Revoke before processing even an already-queued drive request.
+                if view_only.load(Ordering::Acquire) {
+                    if let Some(frame) = devices.withdraw_folder(&mut stage)? {
+                        framed.write_all(&frame).await?;
+                    }
+                }
                 diag.record_bytes(data.len());
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
@@ -413,6 +420,9 @@ async fn drive(
                         Input::ViewOnly { enabled } => {
                             view_only.store(enabled, Ordering::Release);
                             if enabled {
+                                if let Some(frame) = devices.withdraw_folder(&mut stage)? {
+                                    framed.write_all(&frame).await?;
+                                }
                                 devices.set_mic(false);
                                 clipboard::update(&mut stage, Input::Sharing { enabled: false });
                                 clipboard::update(&mut stage, Input::CancelTransfer);

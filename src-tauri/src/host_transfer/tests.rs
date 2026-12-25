@@ -240,7 +240,7 @@ fn unified_v2_archive_roundtrips_ssh_rdp_vnc_without_secrets_and_validates_route
                     "ServerAliveCountMax 3".into(),
                 ],
                 ai_prompt: None,
-                ai_permissions: None,
+                ai_permissions: Some(r#"{"accessLevel":"read_only"}"#.into()),
                 desktop_tls: false,
                 desktop_resolution: "1920x1080".into(),
                 desktop_ssh_connection_id: None,
@@ -294,6 +294,7 @@ fn unified_v2_archive_roundtrips_ssh_rdp_vnc_without_secrets_and_validates_route
     let portable = PortableHost::from_host_record(record, "1".into(), &conn_ids, &usernames);
     let archive = Archive::new_unified(vec![portable]);
     let json = serde_json::to_string(&archive).unwrap();
+    assert!(!json.contains("aiPermissions"));
     assert!(!json.contains("vault-keychain-secret-id"));
     assert!(!json.contains("vault-rdp-pw"));
     assert!(!json.contains("leaked-secret"));
@@ -314,4 +315,11 @@ fn unified_v2_archive_roundtrips_ssh_rdp_vnc_without_secrets_and_validates_route
         Some(ssh.id.as_str())
     );
     assert!(rdp.desktop_preferences.view_only);
+
+    let mut invalid: Archive = serde_json::from_str(&json).unwrap();
+    invalid.hosts[0].connections[1].host_override = None;
+    assert_eq!(invalid.validate(), Err(INVALID));
+    let mut wrong_protocol: Archive = serde_json::from_str(&json).unwrap();
+    wrong_protocol.hosts[0].connections[0].route_hops = vec!["c2".to_owned()];
+    assert_eq!(wrong_protocol.validate(), Err(INVALID));
 }

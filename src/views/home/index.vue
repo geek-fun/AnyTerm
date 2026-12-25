@@ -991,8 +991,12 @@ const exportConnections = async () => {
   try {
     const count = await exportHosts();
     if (count !== null) reportTransfer('hostLibrary.exported', count);
-  } catch {
-    transferError.value = t('hostLibrary.exportFailed');
+  } catch (err) {
+    transferError.value = t(
+      String(err) === 'CONNECTION_NEEDS_REPAIR'
+        ? 'hostLibrary.exportRepair'
+        : 'hostLibrary.exportFailed',
+    );
   } finally {
     exporting.value = false;
     document.getElementById('home-add-item')?.focus();
@@ -1148,7 +1152,7 @@ const handleProtocolClick = async (
     allHosts: hostRecords.value,
     secrets: secrets.value,
   });
-  if (result.kind === 'opened' || result.kind === 'focused') {
+  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
     await router.push({ name: 'Terminal' });
   } else if (result.kind === 'repair_required') {
     openHostDialog(opener, host, { expandConnectionId: conn.id });
@@ -1168,21 +1172,32 @@ const connectRequiredSshTunnel = async () => {
   const req = tunnelPrompt.value;
   if (!req?.sshHost || !req.sshConnection) return;
   tunnelPrompt.value = null;
-  const sshLaunch = launchSavedConnection(req.sshHost, req.sshConnection, {
+  const active = sessionStore.sshSessions.find(
+    s =>
+      s.connection.id === req.sshConnection?.id &&
+      (s.status === 'connected' || s.status === 'connecting'),
+  );
+  const sshLaunch = active
+    ? { kind: 'focused' as const, sessionId: active.id }
+    : launchSavedConnection(req.sshHost, req.sshConnection, {
+        allHosts: hostRecords.value,
+        secrets: secrets.value,
+        newSession: true,
+      });
+  if (sshLaunch.kind === 'repair_required')
+    return toast.error(t('home.repairHelp', { issue: sshLaunch.issue }));
+  if (sshLaunch.kind !== 'opened' && sshLaunch.kind !== 'focused')
+    return toast.error(t('sessions.limit'));
+  const desktop = launchSavedConnection(req.host, req.connection, {
     allHosts: hostRecords.value,
     secrets: secrets.value,
+    sshSessionId: sshLaunch.sessionId,
+    splitFrom: { paneId: sshLaunch.sessionId, direction: 'side' },
+    allowPendingTunnel: true,
   });
-  if (sshLaunch.kind === 'opened' || sshLaunch.kind === 'focused') {
-    // Open the desktop alongside the SSH pane (waiting for SSH transport to connect).
-    launchSavedConnection(req.host, req.connection, {
-      allHosts: hostRecords.value,
-      secrets: secrets.value,
-      sshSessionId: sshLaunch.sessionId,
-      splitFrom: { paneId: sshLaunch.sessionId, direction: 'side' },
-      autoConnectDesktop: false,
-    });
-    await router.push({ name: 'Terminal' });
-  }
+  if (desktop.kind === 'limit_reached') toast.error(t('sessions.limit'));
+  else if (desktop.kind === 'ssh_tunnel_required') toast.error(t('desktop.errors.VNC_SSH'));
+  await router.push({ name: 'Terminal' });
 };
 
 // Search across host name, address, environment, group, tags AND all child connections' labels, accounts, protocols, overrides.
