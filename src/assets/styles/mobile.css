@@ -345,3 +345,214 @@ html[data-mobile] .app-main-bar button.session-tab-close svg {
   width: 15px;
   height: 15px;
 }
+
+/* Task pages live above the persistent workspace. Only the active page scrolls. */
+html[data-mobile] .app-dialog[data-mobile-surface='page'] {
+  --page-gutter: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 16px;
+  inset: var(--visual-top) 0 auto;
+  transform: none;
+  translate: none;
+  inline-size: 100%;
+  max-inline-size: none;
+  block-size: var(--visual-height);
+  max-block-size: none;
+  padding: 0 calc(var(--mobile-right) + var(--page-gutter)) calc(var(--mobile-bottom) + 16px)
+    calc(var(--mobile-left) + var(--page-gutter));
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: auto;
+  scroll-padding-top: calc(var(--mobile-top) + 64px);
+  background: hsl(var(--background));
+  animation: none;
+}
+
+html[data-mobile] .app-dialog[data-mobile-surface='page'] > * {
+  flex-shrink: 0;
+}
+html[data-mobile] .mobile-page-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline: calc(-1 * var(--page-gutter));
+  padding: var(--mobile-top) 6px 0;
+  min-height: calc(var(--mobile-top) + 52px);
+  background: hsl(var(--background));
+  border-bottom: 1px solid var(--workspace-divider);
+}
+html[data-mobile] .mobile-page-title {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: 10px;
+}
+html[data-mobile] .mobile-page-back + .mobile-page-title {
+  padding-inline-start: 0;
+}
+html[data-mobile] .app-dialog .mobile-page-title h2 {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.4;
+  font-size: 17px;
+}
+html[data-mobile] .mobile-page-title h2 > svg,
+html[data-mobile] [data-mobile-surface='page'] [data-page-cancel],
+html[data-mobile] [data-mobile-surface='page'] .dialog-heading:empty,
+html[data-mobile]
+  [data-mobile-surface='page']
+  .dialog-footer:not(:has(button:not([data-page-cancel]))) {
+  display: none;
+}
+html[data-mobile] body:has([data-mobile-surface='page']) .app-shell .sidebar {
+  visibility: hidden;
+}
+html[data-mobile] .mobile-page-action button {
+  color: hsl(var(--primary-text));
+  font-weight: 600;
+  background: transparent;
+  border: 0;
+  font-size: 16px;
+  padding-inline: 10px;
+}
+html[data-mobile]
+  [data-mobile-surface]
+  :is(.ui-button, .ui-pressable, [role='option'], [role='tab'], [role='menuitem']),
+html[data-mobile]
+  [data-mobile-surface]
+  :is(input, select, button).ui-field:not([type='checkbox'], [type='radio']) {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+html[data-mobile] [data-mobile-surface] :is(label, button, [role='menuitem'], [role='option']) {
+  font-size: 15px;
+}
+html[data-mobile] .mobile-page-action .button-labels {
+  justify-items: end;
+}
+html[data-mobile] [data-mobile-surface='page'] [role='combobox'] {
+  text-align: start;
+}
+html[data-mobile] [data-mobile-surface='page'] :is(.grid, form) {
+  min-width: 0;
+}
+html[data-mobile] [data-mobile-surface='page'] #host-connection-form {
+  flex: 0 0 auto;
+  overflow: visible;
+  padding-block-end: 8px;
+}
+html[data-mobile] [data-mobile-surface='page'] .login-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+html[data-mobile] [data-mobile-surface='page'] .login-tabs > [role='tab'] {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  font-size: 14px;
+  padding-inline: 10px;
+}
+html[data-mobile] [data-mobile-surface='page'] .touch-form,
+html[data-mobile] [data-mobile-surface='page'] .touch-form > .grid {
+  overflow: visible;
+}
+html[data-mobile] [data-mobile-surface='page'] .remote-editor-content {
+  flex: 1;
+  min-height: 112px;
+}
+html[data-mobile] [data-mobile-surface='page'] .remote-editor-content .cm-editor {
+  height: 100%;
+}
+html[data-mobile] [data-mobile-surface='page'] :is(.palette-results, .activity-body) {
+  max-height: none;
+  overflow: visible;
+}
+
+/* Keep Radix selection, focus and dismissal semantics. Pin its positioning wrapper
+   to the visible keyboard edge instead of the trigger's bounding box. */
+html[data-mobile] [data-radix-popper-content-wrapper]:has(> [data-mobile-surface='sheet']) {
+  position: fixed !important;
+  inset: calc(var(--visual-top) + var(--visual-height)) 0 auto !important;
+  transform: translateY(-100%) !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  z-index: 50 !important;
+}
+html[data-mobile] .app-dialog[data-mobile-surface='sheet'],
+html[data-mobile] [data-radix-popper-content-wrapper] > [data-mobile-surface='sheet'] {
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: none;
+  min-inline-size: 0;
+  max-block-size: calc(var(--visual-height) - var(--mobile-top) - 16px);
+  padding: 16px calc(var(--mobile-right) + 16px) calc(var(--mobile-bottom) + 12px)
+    calc(var(--mobile-left) + 16px);
+  border: 0;
+  border-radius: 16px 16px 0 0;
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  overflow: auto;
+  overscroll-behavior: contain;
+  transform: none;
+  translate: none;
+  animation: none;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-radix-popper-content-wrapper] > [data-mobile-surface='sheet'] {
+  box-shadow: 0 0 0 200vmax rgb(0 0 0 / 38%);
+}
+html[data-mobile] .app-dialog[data-mobile-surface='sheet'] {
+  inset: calc(var(--visual-top) + var(--visual-height)) 0 auto;
+  transform: translateY(-100%);
+}
+html[data-mobile] [data-mobile-surface='sheet'] [data-radix-select-viewport] {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  max-height: calc(var(--visual-height) - var(--mobile-top) - var(--mobile-bottom) - 52px);
+}
+html[data-mobile] [data-mobile-surface='sheet'] [role='option'][data-state='checked'] {
+  color: hsl(var(--primary-text));
+  background: var(--list-active-bg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile] .app-dialog[data-mobile-surface='page'][data-state='open'] {
+    animation: mobile-page-in 160ms var(--motion-ease-out) both;
+  }
+  html[data-mobile]
+    [data-radix-popper-content-wrapper]
+    > [data-mobile-surface='sheet'][data-state='open'],
+  html[data-mobile] .app-dialog[data-mobile-surface='sheet'][data-state='open'] {
+    animation: mobile-sheet-in 160ms var(--motion-ease-out) both;
+  }
+}
+@keyframes mobile-page-in {
+  from {
+    opacity: 0.5;
+    translate: 14px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0;
+  }
+}
+@keyframes mobile-sheet-in {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+  to {
+    opacity: 1;
+    translate: 0;
+  }
+}

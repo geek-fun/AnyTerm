@@ -1,6 +1,8 @@
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
     <DialogContent
+      mobile="page"
+      track-edits
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
       :show-close="!saving"
       :aria-describedby="undefined"
@@ -11,7 +13,7 @@
         </DialogTitle>
       </DialogHeader>
 
-      <form class="grid gap-4" @submit.prevent="submit">
+      <form id="provider-editor-form" class="grid min-w-0 gap-4" @submit.prevent="submit">
         <div v-if="!editing" class="grid gap-1.5">
           <Label for="provider-preset">{{ $t('assistant.provider') }}</Label>
           <select
@@ -410,19 +412,23 @@
             <Button
               type="button"
               variant="outline"
+              data-page-cancel
               :disabled="saving"
               @click="handleOpenChange(false)"
             >
               {{ $t('dialogOps.cancel') }}
             </Button>
-            <Button
-              type="submit"
-              :disabled="busy"
-              :pending="saving"
-              :pending-label="$t('assistant.saving')"
+            <DialogPageAction
+              ><Button
+                type="submit"
+                form="provider-editor-form"
+                :disabled="busy"
+                :pending="saving"
+                :pending-label="$t('assistant.saving')"
+              >
+                {{ $t('common.save') }}
+              </Button></DialogPageAction
             >
-              {{ $t('common.save') }}
-            </Button>
           </div>
         </DialogFooter>
       </form>
@@ -437,6 +443,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogFooter,
   DialogHeader,
   DialogTitle,

@@ -2,6 +2,9 @@
   <component :is="inlineConnection ? 'section' : Dialog" :open="show" @update:open="setOpen">
     <component
       :is="inlineConnection ? 'div' : DialogContent"
+      :mobile="inlineConnection ? undefined : 'page'"
+      :mobile-dirty="!inlineConnection && !!draft"
+      :show-close="inlineConnection ? undefined : !phone || !busy"
       :class="inlineConnection ? 'grid gap-3' : 'forwarding-dialog max-w-3xl overflow-y-auto'"
       @close-auto-focus="restoreFocus"
     >
@@ -327,6 +330,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { invoke } from '@tauri-apps/api/core';
 import { Pencil, Trash2 } from 'lucide-vue-next';
 import { ulid } from 'ulidx';
@@ -376,6 +380,7 @@ type Row = Rule & {
   };
 };
 
+const phone = usePhoneLayout();
 const { t, locale } = useLang();
 const sessions = useSessionStore();
 const router = useRouter();
@@ -538,15 +543,16 @@ const open = (connection: Connection, buttonId: string, tab?: string) => {
     .catch(() => {});
 };
 
+const openForHost = (connection: Connection, buttonId: string) => {
+  const tab = sessions.sshSessions.find(
+    session => session.connection.id === connection.id && session.status === 'connected',
+  );
+  open(connection, buttonId, tab?.id);
+};
 watch(
   () => inlineConnection,
   connection => {
-    if (connection) {
-      const tab = sessions.sshSessions.find(
-        session => session.connection.id === connection.id && session.status === 'connected',
-      );
-      open(connection, '', tab?.id);
-    }
+    if (connection) openForHost(connection, '');
   },
   { immediate: true },
 );
@@ -639,7 +645,7 @@ const setRunning = async (row: Row, transfer = false) => {
   }
 };
 
-defineExpose({ open });
+defineExpose({ open, openForHost });
 </script>
 
 <style scoped>

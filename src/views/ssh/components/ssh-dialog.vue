@@ -1,6 +1,7 @@
 <template>
   <Dialog :open="show" @update:open="setOpen">
     <DialogContent
+      mobile="page"
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
       :show-close="!saving"
       :aria-describedby="undefined"

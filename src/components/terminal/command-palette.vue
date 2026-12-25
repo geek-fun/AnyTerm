@@ -1,6 +1,11 @@
 <template>
   <Dialog :open="open" @update:open="value => (open = value)">
-    <DialogContent class="palette" @open-auto-focus="focusInput" @close-auto-focus="restoreFocus">
+    <DialogContent
+      mobile="page"
+      class="palette"
+      @open-auto-focus="focusInput"
+      @close-auto-focus="restoreFocus"
+    >
       <DialogTitle>{{ $t('terminalExperience.palette') }}</DialogTitle>
       <DialogDescription class="sr-only">{{
         $t('terminalExperience.paletteHelp')

@@ -7,6 +7,7 @@ import {
   LockKeyholeOpen,
   ShieldCheck,
 } from 'lucide-vue-next';
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { useI18n } from 'vue-i18n';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,6 +31,7 @@ import {
 import { useVaultStore } from '@/store/vaultStore';
 import VaultForm from './vault-form.vue';
 
+const phone = usePhoneLayout();
 const { locale } = useI18n();
 const vault = useVaultStore();
 const status = computed(() => vault.status);
@@ -386,8 +388,10 @@ const download = () =>
     <Dialog :open="!!action" @update:open="open => !open && close()">
       <DialogContent
         v-if="action"
+        :mobile="action === 'replace' ? 'dialog' : 'page'"
         class="vault-dialog"
-        :show-close="false"
+        :show-close="phone && action !== 'replace' && !vault.busy"
+        track-edits
         @close-auto-focus.prevent="focus(returnTo)"
         @interact-outside.prevent
       >

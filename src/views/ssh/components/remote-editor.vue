@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogDescription,
   DialogFooter,
   DialogTitle,
@@ -181,6 +182,7 @@ const save = async () => {
     "
   >
     <DialogContent
+      mobile="page"
       class="remote-editor max-w-3xl"
       :show-close="!saving"
       @close-auto-focus="emit('close-auto-focus', $event)"
@@ -212,12 +214,14 @@ const save = async () => {
           <Button v-if="doc" variant="outline" :disabled="loading || saving" @click="search">{{
             t('files.findReplace')
           }}</Button>
-          <Button
-            :disabled="!dirty || saving"
-            :pending="saving"
-            :pending-label="t('common.saving')"
-            @click="save"
-            >{{ t('common.save') }}</Button
+          <DialogPageAction
+            ><Button
+              :disabled="!dirty || saving"
+              :pending="saving"
+              :pending-label="t('common.saving')"
+              @click="save"
+              >{{ t('common.save') }}</Button
+            ></DialogPageAction
           >
         </template>
       </DialogFooter>

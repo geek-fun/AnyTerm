@@ -1,6 +1,6 @@
 <template>
   <Dialog :open="show" @update:open="val => !moving && (show = val)">
-    <DialogContent class="sm:max-w-md" :aria-describedby="undefined">
+    <DialogContent mobile="page" class="sm:max-w-md" :aria-describedby="undefined">
       <DialogHeader>
         <DialogTitle>{{ $t('home.moveConnection') }}</DialogTitle>
       </DialogHeader>
@@ -71,18 +71,26 @@
         <p v-if="error" class="text-xs text-destructive-text" role="alert">{{ error }}</p>
       </div>
       <DialogFooter class="gap-2">
-        <Button type="button" variant="outline" :disabled="moving" @click="show = false">
+        <Button
+          data-page-cancel
+          type="button"
+          variant="outline"
+          :disabled="moving"
+          @click="show = false"
+        >
           {{ $t('ssh.operations.cancel') }}
         </Button>
-        <Button
-          type="button"
-          :disabled="moving || !selectedConnectionId || !selectedTargetHostId"
-          :pending="moving"
-          :pending-label="$t('common.saving')"
-          @click="confirmMove"
+        <DialogPageAction
+          ><Button
+            type="button"
+            :disabled="moving || !selectedConnectionId || !selectedTargetHostId"
+            :pending="moving"
+            :pending-label="$t('common.saving')"
+            @click="confirmMove"
+          >
+            {{ $t('common.save') }}
+          </Button></DialogPageAction
         >
-          {{ $t('common.save') }}
-        </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>
@@ -95,6 +103,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogPageAction,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';

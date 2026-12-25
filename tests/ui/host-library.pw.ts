@@ -129,11 +129,11 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await page.getByRole('button', { name: 'Actions for host Build runner' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
-  await editor.getByRole('tab', { name: 'Connection', exact: true }).click();
+  await editor.getByRole('tab', { name: 'Options', exact: true }).click();
   await expect(editor.getByLabel('SSH keepalive interval (seconds)')).toHaveValue('45');
   await editor.getByText('Unapplied source options').click();
   await expect(editor.getByText('FutureDirective preserved')).toBeVisible();
-  await editor.getByRole('button', { name: 'Organization' }).click();
+  await editor.getByRole('button', { name: 'Group, tags and environment' }).click();
   await editor.getByLabel('Group', { exact: true }).fill('Build');
   await editor.getByLabel('Tags', { exact: true }).fill('automation, queue');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
@@ -336,4 +336,141 @@ test('empty previews cannot be imported and closing clears the selected source',
   await expect(source).toHaveText('AnyTerm hosts (.json)');
   await expect(dialog.getByText('No saved SSH hosts were found in this source.')).toHaveCount(0);
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('import_hosts');
+});
+
+test('adding RDP keeps the main form short and protects an unsaved host', async ({ page }) => {
+  await page.addInitScript(installDesktopFixture, { ultimate: false });
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Add host' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add host' });
+  const form = editor.locator('#host-connection-form');
+  expect((await editor.boundingBox())!.width).toBeLessThanOrEqual(600);
+  await editor.getByLabel('Display name').fill('local-win');
+  const add = editor.getByRole('button', { name: 'Add connection' });
+  await expect(add).toHaveAccessibleDescription('You can use multiple protocols on the same host.');
+  await expect(editor).not.toContainText(/SSH|RDP|VNC|Ultimate/);
+  await expect(editor.locator('.connection-entry')).toHaveCount(0);
+  await add.hover();
+  await page.mouse.down();
+  await expect.poll(() => add.evaluate(el => getComputedStyle(el, '::after').content)).toBe('""');
+  await page.mouse.up();
+  const menu = page.getByRole('menu');
+  await expect(menu.getByRole('menuitem')).toHaveCount(3);
+  await expect(menu.getByRole('menuitem', { name: /SSH · Terminal/ })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /VNC · Screen sharing/ })).toBeVisible();
+  await menu.getByRole('menuitem', { name: /RDP · Remote desktop/ }).click();
+  await expect(editor.locator('.connection-entry')).toHaveCount(1);
+  await expect(editor).not.toContainText(/SSH|VNC/);
+  await expect(editor).toContainText('Ultimate');
+  await expect(editor.getByLabel('Windows account')).toBeFocused();
+  await expect(editor.getByLabel('Port', { exact: true })).toHaveValue('3389');
+  await expect(editor.getByRole('combobox', { name: 'Password' })).toHaveText(
+    'Ask when connecting',
+  );
+  await expect(editor).not.toContainText(
+    /account\.open|—:3389|Inherit host address|Effective destination/,
+  );
+  await expect(editor.getByText('Resolution', { exact: true })).toHaveCount(0);
+  expect(await form.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  const address = editor.getByLabel('Host address', { exact: true });
+  await expect(address).toBeFocused();
+  await expect(address).toHaveAccessibleDescription('Enter an IP address or hostname.');
+  await address.fill('192.0.2.10');
+  await editor.getByLabel('Windows account').fill('designer');
+  await editor.getByRole('button', { name: 'Account', exact: true }).click();
+  const prompt = page.getByRole('alertdialog');
+  await expect(prompt).toContainText('Discard changes to this host?');
+  await prompt.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor.getByLabel('Windows account')).toHaveValue('designer');
+  const more = editor.getByRole('button', { name: 'More settings' });
+  await more.press('Space');
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await editor.getByLabel('Connection name (optional)').fill('Studio');
+  await editor.getByRole('combobox', { name: 'Resolution' }).click();
+  await page.getByRole('option', { name: '1600x900' }).click();
+  await more.press('Enter');
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await editor.getByRole('button', { name: 'Remove RDP · Studio' }).click();
+  await expect(add).toBeFocused();
+  await expect(editor.locator('.connection-entry')).toHaveCount(0);
+  await expect(editor).not.toContainText('Ultimate');
+  await editor.getByRole('button', { name: 'Undo removal of RDP · Studio' }).click();
+  await expect(editor.getByLabel('Windows account')).toHaveValue('designer');
+  await save.click();
+  await expect(editor).toBeHidden();
+  const request = await page.evaluate(
+    () => window.anytermFixture.arguments.find(([command]) => command === 'save_host_record')?.[1],
+  );
+  expect(request).toMatchObject({
+    host: {
+      name: 'local-win',
+      address: '192.0.2.10',
+      connections: [
+        {
+          protocol: 'rdp',
+          label: 'Studio',
+          desktopResolution: '1600x900',
+          username: 'designer',
+          port: 3389,
+          hostOverride: null,
+        },
+      ],
+    },
+  });
+});
+
+test('a compact host keeps the selected accounts and focuses errors in collapsed connections', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 650 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Add host' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add host' });
+  await expect(editor).not.toHaveAttribute('data-mobile-surface');
+  await expect(editor.getByRole('button', { name: 'Cancel' })).toBeVisible();
+  await editor.getByLabel('Display name').fill('Studio');
+  await editor.getByLabel('Host address').fill('192.0.2.20');
+  const add = editor.getByRole('button', { name: 'Add connection' });
+  await add.press('Enter');
+  await expect(page.getByRole('menu')).not.toHaveAttribute('data-mobile-surface');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(add).toBeFocused();
+  await expect(editor.locator('.connection-entry')).toHaveCount(0);
+  await add.press('Space');
+  const rdp = page.getByRole('menuitem', { name: /RDP/ });
+  await rdp.press('Enter');
+  await expect(editor.getByLabel('Windows account')).toBeFocused();
+  await editor.getByRole('button', { name: 'Remove RDP' }).click();
+  await add.click();
+  await rdp.click();
+  await expect(editor.getByText(/Undo removal/)).toHaveCount(0);
+  await add.press('Enter');
+  await page.getByRole('menuitem', { name: /SSH/ }).press('Enter');
+  await expect(editor.getByLabel('Username')).toBeFocused();
+  await editor.getByLabel('Username').fill('ops');
+  await expect(editor.getByRole('button', { name: /RDP Remote desktop/ })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await save.click();
+  await expect(editor.getByLabel('Windows account')).toBeFocused();
+  await expect(editor.getByRole('alert')).toContainText('Windows account');
+  await editor.getByLabel('Windows account').fill('designer');
+  await expect(editor.getByRole('button', { name: /SSH Terminal/ })).toContainText(
+    'ops@192.0.2.20:22',
+  );
+  expect(
+    await editor.locator('#host-connection-form').evaluate(el => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await save.click();
+  await expect(editor).toBeHidden();
 });

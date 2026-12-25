@@ -410,7 +410,7 @@ const onShortcut = (event: KeyboardEvent) => {
   if (
     !insidePalette &&
     document.querySelector(
-      '[role="dialog"][data-state="open"]:not([data-non-modal]), [role="alertdialog"][data-state="open"]',
+      '[data-mobile-surface="page"], [role="dialog"][data-state="open"]:not([data-non-modal]), [role="alertdialog"][data-state="open"]',
     )
   )
     return;

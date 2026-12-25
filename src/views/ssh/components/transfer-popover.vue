@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ArrowDownUp } from 'lucide-vue-next';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'radix-vue';
@@ -7,6 +8,7 @@ import { formatBytes, sftpError, transferActive, useTransfers, type Transfer } f
 import { useLang } from '@/lang';
 import { useSessionStore } from '@/store';
 
+const phone = usePhoneLayout();
 const { t, te, locale } = useLang();
 const sessions = useSessionStore();
 const { transfers, transferError, load } = useTransfers();
@@ -87,7 +89,7 @@ const action = async (job: Transfer, command: string) => {
 </script>
 
 <template>
-  <PopoverRoot v-model:open="opened">
+  <PopoverRoot v-model:open="opened" :modal="phone">
     <PopoverTrigger as-child>
       <Button
         variant="ghost"
@@ -104,6 +106,7 @@ const action = async (job: Transfer, command: string) => {
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent
+        :data-mobile-surface="phone ? 'sheet' : undefined"
         align="end"
         :side-offset="7"
         class="app-popover transfer-popover"

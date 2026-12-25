@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { accountStatus, refreshAccount } from '@/common/account';
 import type { AccountPage, AuthResult, MobileProviders } from './account';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
@@ -10,6 +11,8 @@ import { accountRequest, accountPage as page } from './account';
 import AccountSecurity from './AccountSecurity.vue';
 import VerifyAccount from './VerifyAccount.vue';
 
+const phone = usePhoneLayout();
+const security = ref<InstanceType<typeof AccountSecurity>>();
 const { t } = useI18n();
 const email = ref('');
 const password = ref('');
@@ -81,6 +84,11 @@ const navigate = (next: AccountPage | null) => {
   if (page.value === 'replace' || page.value === 'consent')
     void accountRequest('cancel').catch(() => {});
   page.value = next;
+};
+
+const back = () => {
+  if (phone.value && security.value?.goBack()) return;
+  navigate(phone.value && page.value === 'reset' ? 'login' : null);
 };
 
 const showError = (e: unknown) => {
@@ -226,9 +234,10 @@ onBeforeUnmount(() => window.clearInterval(interval));
 </script>
 
 <template>
-  <Dialog :open="Boolean(page)" @update:open="value => !value && navigate(null)">
+  <Dialog :open="Boolean(page)" @update:open="value => !value && back()">
     <DialogContent
       v-if="page"
+      mobile="page"
       class="account-sheet p-5 rounded-xl gap-3"
       :class="page === 'manage' ? 'max-w-[440px]' : 'max-w-[400px]'"
       :show-close="!busy"
@@ -238,6 +247,7 @@ onBeforeUnmount(() => window.clearInterval(interval));
       </DialogTitle>
       <AccountSecurity
         v-if="page === 'manage'"
+        ref="security"
         v-model:busy="busy"
         :providers="providers"
         @refresh-providers="loadProviders"

@@ -677,7 +677,13 @@
     <ProviderFormDialog ref="providerDialog" @saved="onProviderSaved" />
 
     <Dialog :open="promptDialogOpen" @update:open="promptDialogOpen = $event">
-      <DialogContent class="sm:max-w-lg" :aria-describedby="undefined">
+      <DialogContent
+        mobile="page"
+        track-edits
+        :show-close="!phone || !savingConfig"
+        class="sm:max-w-lg"
+        :aria-describedby="undefined"
+      >
         <DialogHeader>
           <DialogTitle>{{ $t('assistant.globalSystemPrompt') }}</DialogTitle>
         </DialogHeader>
@@ -694,12 +700,19 @@
           </span>
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" @click="promptDialogOpen = false">
+          <Button
+            type="button"
+            variant="outline"
+            data-page-cancel
+            @click="promptDialogOpen = false"
+          >
             {{ $t('dialogOps.cancel') }}
           </Button>
-          <Button type="button" :disabled="savingConfig" @click="saveGlobalPrompt">
-            {{ $t('common.save') }}
-          </Button>
+          <DialogPageAction
+            ><Button type="button" :disabled="savingConfig" @click="saveGlobalPrompt">
+              {{ $t('common.save') }}
+            </Button></DialogPageAction
+          >
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -727,6 +740,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, Plus, RefreshCw, RotateCcw, Star, Trash2, X } from 'lucide-vue-next';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
@@ -737,6 +751,7 @@ import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-di
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -778,6 +793,7 @@ import { retryVaultKeychainCleanup } from '@/common/vault';
 import { useLang } from '@/lang';
 import { useVaultStore } from '@/store/vaultStore';
 
+const phone = usePhoneLayout();
 const { t } = useLang();
 const vault = useVaultStore();
 

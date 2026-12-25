@@ -112,7 +112,7 @@ const conflict = computed(
 );
 const focusTitle = () =>
   void nextTick(() => {
-    heading.value?.closest('[role="dialog"]')?.scrollTo({ top: 0 });
+    heading.value?.closest('[role="dialog"], [data-mobile-surface="page"]')?.scrollTo({ top: 0 });
     heading.value?.focus({ preventScroll: true });
   });
 const errorLabels: Record<string, string> = {
@@ -243,6 +243,14 @@ const back = () =>
     if (devices.value) await load();
     focusTitle();
   });
+defineExpose({
+  goBack: () => {
+    if (!op.value && !devices.value) return false;
+    void back();
+    return true;
+  },
+});
+
 const submit = () =>
   run(async () => {
     const operation = op.value;

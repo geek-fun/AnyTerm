@@ -725,11 +725,7 @@
       </Transition>
     </div>
 
-    <HostEditorDialog
-      ref="hostDialog"
-      @add-keychain="type => openKeyDialog('host-add-keychain', undefined, type)"
-      @close-auto-focus="restoreDialogFocus($event, 'host')"
-    />
+    <HostEditorDialog ref="hostDialog" @close-auto-focus="restoreDialogFocus($event, 'host')" />
     <MoveConnectionDialog ref="moveDialog" />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
     <HostImportDialog
@@ -1369,15 +1365,15 @@ const openRequestedHost = () => {
 onMounted(openRequestedHost);
 watch(() => [route.query.addHost, route.query.editHost], openRequestedHost, { flush: 'post' });
 
-const openKeyDialog = (opener: string, key?: Secret, type?: SecretType) => {
+const openKeyDialog = (opener: string, key?: Secret) => {
   dialogOpeners.keychain = opener;
-  keyDialog.value?.open(key, type);
+  keyDialog.value?.open(key);
 };
 
 const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
   event.preventDefault();
   const opener = dialogOpeners[dialog];
-  const fallback = opener === 'host-add-keychain' ? 'host-editor-save' : 'home-add-item';
+  const fallback = 'home-add-item';
   const target = document.getElementById(opener ?? fallback) ?? document.getElementById(fallback);
   target?.focus();
 };

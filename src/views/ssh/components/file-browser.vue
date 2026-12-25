@@ -611,7 +611,7 @@ onUnmounted(() => {
         }
       "
     >
-      <DialogContent :show-close="!saving" @close-auto-focus="focusBack">
+      <DialogContent mobile="sheet" :show-close="!saving" @close-auto-focus="focusBack">
         <DialogTitle>{{ actionTitle }}</DialogTitle>
         <DialogDescription>{{
           action?.kind === 'chmod' ? t('files.modeHelp') : (action?.name ?? path)
