@@ -610,7 +610,9 @@ impl Storage {
                 name = excluded.name,
                 address = excluded.address,
                 environment = COALESCE(excluded.environment, host_records.environment),
-                operating_system = COALESCE(excluded.operating_system, host_records.operating_system),
+                operating_system = CASE WHEN host_records.address = excluded.address
+                    THEN COALESCE(excluded.operating_system, host_records.operating_system)
+                    ELSE excluded.operating_system END,
                 group_id = excluded.group_id,
                 color = excluded.color,
                 icon = excluded.icon,

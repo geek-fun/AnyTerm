@@ -30,6 +30,7 @@ mod ai_permissions;
 mod desktop;
 #[cfg(desktop)]
 mod device_identity;
+mod host_system;
 mod host_transfer;
 mod hosts;
 mod jobs;
@@ -374,11 +375,17 @@ async fn ssh_test_connection(
     args: hosts::HostTarget,
     connection_id: Option<String>,
     on_auth: Channel<ssh_auth::Challenge>,
-) -> Result<(), String> {
-    let hops = hosts::authentication(&app, connection_id, args.normalized()).await?;
-    let connection = connect_host(app, hops, None, on_auth).await?;
+) -> Result<Option<String>, String> {
+    let hops = hosts::authentication(&app, connection_id.clone(), args.normalized()).await?;
+    let connection = connect_host(app.clone(), hops, None, on_auth).await?;
+    let system = host_system::detect(&connection.chain.session()).await;
     connection.chain.disconnect().await;
-    Ok(())
+    if let (Some(id), Some(name)) = (connection_id, system.as_ref()) {
+        host_system::Target::ssh(id, connection.identity.target())
+            .record(app, name.clone())
+            .await;
+    }
+    Ok(system)
 }
 
 #[tauri::command]
@@ -398,6 +405,7 @@ async fn ssh_connect(
         cols,
         rows,
     } = args;
+    let saved = quick_target.is_none() && !connection_id.is_empty();
     let hops = if let Some(target) = quick_target {
         hosts::authentication(&app, None, target.normalized()).await?
     } else {
@@ -454,6 +462,8 @@ async fn ssh_connect(
         }
     };
 
+    let system_target =
+        saved.then(|| host_system::Target::ssh(connection_id.clone(), host_identity.target()));
     let recorder = Arc::new(terminal_recording::Recorder::default());
     let transferring = Arc::new(AtomicBool::new(false));
     storage::record_connection(app.clone(), connection_id.clone());
@@ -482,6 +492,15 @@ async fn ssh_connect(
         port_forwarding::register(&mut forwards, &connection_id, session_id.clone(), chain);
     }
     close.signal.set_live();
+    if let Some(target) = system_target {
+        let system_app = app.clone();
+        let system_handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(name) = host_system::detect(&system_handle).await {
+                target.record(system_app, name).await;
+            }
+        });
+    }
     port_forwarding::restore(app.clone(), connection_id, session_id.clone());
     // Read the PTY channel only. Exec-channel output belongs to its own consumer.
     tauri::async_runtime::spawn(async move {

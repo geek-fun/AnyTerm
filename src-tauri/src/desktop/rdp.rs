@@ -5,6 +5,7 @@ pub(crate) mod files;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod loopback;
 mod microphone;
+mod platform;
 use devices::Devices;
 
 use super::{approve, security, Input, Stream, Target};
@@ -24,7 +25,7 @@ use ironrdp::{
     },
     session::{image::DecodedImage, ActiveStageBuilder, ActiveStageOutput},
 };
-use ironrdp_tokio::{FramedWrite, NetworkClient, TokioFramed};
+use ironrdp_tokio::{Framed, FramedWrite, NetworkClient, StreamWrapper, TokioFramed, TokioStream};
 use std::{
     io::{Error, Result},
     sync::Arc,
@@ -158,7 +159,12 @@ async fn connect(
     target: Target,
     devices: &mut Devices,
     verify: impl AsyncFnOnce(&str, Option<String>) -> Result<()>,
-) -> Result<(TokioFramed<Stream>, connector::ConnectionResult, String)> {
+) -> Result<(
+    TokioFramed<Stream>,
+    connector::ConnectionResult,
+    String,
+    Option<&'static str>,
+)> {
     let mut cfg = config(&target)?;
     devices.configure(&target, &mut cfg)?;
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
@@ -197,7 +203,10 @@ async fn connect(
         .ok_or_else(protocol_error)?
         .to_vec();
     let upgraded = ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector);
-    let mut framed = TokioFramed::new(tls);
+    let mut framed = Framed::<platform::Handshake>::new(platform::Handshake {
+        io: TokioStream::from_inner(tls),
+        system: None,
+    });
     let connected = ironrdp_tokio::connect_finalize(
         upgraded,
         connector,
@@ -210,7 +219,9 @@ async fn connect(
     .await
     .and_then(ConnectionOutcome::into_connected)
     .map_err(connection_error)?;
-    Ok((framed, connected, pin))
+    let (handshake, leftover) = framed.into_inner();
+    let framed = TokioFramed::new_with_leftover(handshake.io.into_inner(), leftover);
+    Ok((framed, connected, pin, handshake.system))
 }
 
 fn image(size: DesktopSize) -> Result<DecodedImage> {
@@ -343,7 +354,14 @@ pub(super) async fn run(
     input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
     let mut devices = Devices::new(Some(app.clone()));
-    let (framed, session, pin) = timeout(
+    let observation = crate::host_system::Target::rdp(
+        target.profile.id.clone(),
+        target.profile.host.clone(),
+        target.profile.port,
+        target.profile.ssh_host_id.clone(),
+    );
+    let system_app = app.clone();
+    let (framed, session, pin, system) = timeout(
         Duration::from_secs(35),
         connect(stream, target, &mut devices, async move |pin, trust| {
             approve(app, endpoint, Some(pin), trust).await
@@ -351,6 +369,9 @@ pub(super) async fn run(
     )
     .await
     .map_err(|_| Error::other("VNC_TIMEOUT"))??;
+    if let Some(name) = system {
+        tauri::async_runtime::spawn(observation.record(system_app, name.to_owned()));
+    }
     drive(
         framed, session, pin, devices, views, view_only, ack, input, observer,
     )
@@ -733,7 +754,7 @@ mod tests {
             .await
             .unwrap();
         let observer = super::super::rtt::observe(&stream);
-        let (framed, session, pin) = timeout(
+        let (framed, session, pin, _) = timeout(
             Duration::from_secs(20),
             connect(
                 Box::new(stream),

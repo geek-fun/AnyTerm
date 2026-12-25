@@ -61,7 +61,7 @@ export const createSshAuthentication = (returnFocus?: HTMLElement) => {
 };
 
 export const testSshConnection = async (connection: Connection, onAuth: Channel<SshChallenge>) => {
-  await invoke('ssh_test_connection', {
+  return invoke<string | null>('ssh_test_connection', {
     args: connection,
     connectionId: connection.id ?? null,
     onAuth,

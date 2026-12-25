@@ -7,6 +7,7 @@ import {
   type ConnectionRecord,
   type HostImpactPreview,
   type HostRecord,
+  type HostSystemUpdate,
   type MoveConnectionPreview,
 } from '@/common/hosts';
 import { ulid } from 'ulidx';
@@ -85,6 +86,12 @@ export const useConnectionStore = defineStore('connectionStore', {
         if (connection) return { host, connection };
       }
       return undefined;
+    },
+    applyHostSystem({ hostId, operatingSystem, revision, updatedAt }: HostSystemUpdate) {
+      const host = this.findHostById(hostId);
+      if (!host || revision <= host.revision) return;
+      Object.assign(host, { operatingSystem, revision, updatedAt });
+      this.syncProjected();
     },
     async fetchConnections() {
       this.hostRecords = await dataSource.getHostRecords();

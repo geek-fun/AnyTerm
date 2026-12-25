@@ -140,6 +140,9 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
         "INSERT INTO host_records (id, name, address) VALUES (?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
+            operating_system = CASE WHEN address <> excluded.address AND
+                (SELECT count(*) FROM connections WHERE host_id = host_records.id) <= 1
+                THEN NULL ELSE host_records.operating_system END,
             address = CASE WHEN (SELECT count(*) FROM connections WHERE host_id = host_records.id) <= 1
                            THEN excluded.address ELSE host_records.address END,
             revision = host_records.revision + 1,

@@ -1239,7 +1239,7 @@ const inventory = computed(() => {
       const labels = batch.some(
         host => host.tags.length || host.environment || host.connections.some(c => c.repairIssue),
       );
-      const height = touchTerminal ? 178 : labels ? 160 : 134;
+      const height = touchTerminal ? (labels ? 188 : 156) : labels ? 160 : 134;
       rows.push({
         kind: 'cards',
         key: 'cards-' + batch[0].id,

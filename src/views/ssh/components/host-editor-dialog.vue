@@ -83,42 +83,25 @@
             }}</span>
           </Button>
           <div v-if="showOrg" id="host-organization" class="grid gap-3">
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="min-w-0 grid gap-1.5">
-                <Label for="host-system">{{ $t('hostLibrary.system') }}</Label>
-                <Input
-                  id="host-system"
-                  :model-value="draft.operatingSystem ?? ''"
-                  list="host-systems"
-                  maxlength="80"
-                  :placeholder="$t('hostLibrary.systemExample')"
-                  :disabled="busy"
-                  @update:model-value="value => (draft.operatingSystem = String(value))"
-                />
-                <datalist id="host-systems">
-                  <option v-for="system in suggestedSystems" :key="system" :value="system" />
-                </datalist>
-              </div>
-              <div class="min-w-0 grid gap-1.5">
-                <Label for="host-environment">{{ $t('home.environment') }}</Label>
-                <Select
-                  :model-value="draft.environment || '__none__'"
-                  :disabled="busy"
-                  @update:model-value="
-                    val => (draft.environment = val === '__none__' ? null : String(val))
-                  "
-                >
-                  <SelectTrigger id="host-environment">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__">{{ $t('home.environmentNone') }}</SelectItem>
-                    <SelectItem value="production">{{ $t('home.envProduction') }}</SelectItem>
-                    <SelectItem value="staging">{{ $t('home.envStaging') }}</SelectItem>
-                    <SelectItem value="development">{{ $t('home.envDevelopment') }}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+            <div class="grid gap-1.5">
+              <Label for="host-environment">{{ $t('home.environment') }}</Label>
+              <Select
+                :model-value="draft.environment || '__none__'"
+                :disabled="busy"
+                @update:model-value="
+                  val => (draft.environment = val === '__none__' ? null : String(val))
+                "
+              >
+                <SelectTrigger id="host-environment">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">{{ $t('home.environmentNone') }}</SelectItem>
+                  <SelectItem value="production">{{ $t('home.envProduction') }}</SelectItem>
+                  <SelectItem value="staging">{{ $t('home.envStaging') }}</SelectItem>
+                  <SelectItem value="development">{{ $t('home.envDevelopment') }}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <HostOrganization
               v-model:group="groupInput"
@@ -1224,18 +1207,6 @@ const visibleConnections = computed(() =>
 const activeSsh = computed(() =>
   visibleConnections.value.find(c => c.id === expandedId.value && c.protocol === 'ssh'),
 );
-const suggestedSystems = [
-  'Windows',
-  'Windows Server',
-  'macOS',
-  'Linux',
-  'Ubuntu',
-  'Debian',
-  'Fedora',
-  'Red Hat Enterprise Linux',
-  'Alpine Linux',
-  'FreeBSD',
-];
 const organizationSummary = computed(() => {
   const environment = draft.value.environment;
   const label =
@@ -1246,9 +1217,7 @@ const organizationSummary = computed(() => {
         : environment === 'staging'
           ? t('home.envStaging')
           : environment;
-  return [draft.value.operatingSystem, label, groupInput.value, tagsInput.value]
-    .filter(Boolean)
-    .join(' · ');
+  return [label, groupInput.value, tagsInput.value].filter(Boolean).join(' · ');
 });
 
 const isSavedConnection = (connId: string) =>
@@ -1582,14 +1551,42 @@ const setConnAiPolicy = (conn: ConnectionRecord, value: AiPermissionPolicy | nul
   conn.aiPermissions = value ? JSON.stringify(value) : null;
 };
 
+const testedSystem = ref<{ target: string; name: string }>();
+const systemTarget = (conn: ConnectionRecord, address = draft.value.address) =>
+  JSON.stringify([
+    conn.id,
+    conn.protocol,
+    conn.desktopSshConnectionId,
+    effectiveHostAddress(address, conn),
+    conn.port,
+    conn.routeHops,
+    conn.useSystemProxy,
+  ]);
+const systemForSave = () => {
+  const tested = testedSystem.value;
+  if (
+    tested &&
+    draft.value.connections.some(c => c.protocol === 'ssh' && systemTarget(c) === tested.target)
+  )
+    return tested.name;
+  const original = originalHost.value;
+  if (!original || original.address.trim() !== draft.value.address.trim()) return null;
+  const previous = new Set(original.connections.map(c => systemTarget(c, original.address)));
+  if (previous.size && !draft.value.connections.some(c => previous.has(systemTarget(c))))
+    return null;
+  return (connectionStore.findHostById(original.id) ?? original).operatingSystem ?? null;
+};
+
 const testSshConn = async (conn: ConnectionRecord) => {
   testStatus.value = '';
   saveError.value = '';
   testingConnId.value = conn.id;
   const auth = createSshAuthentication();
   try {
-    await testSshConnection(asLegacySshConnection(conn), auth.onAuth);
-    testStatus.value = t('ssh.testSuccess');
+    const target = systemTarget(conn);
+    const name = await testSshConnection(asLegacySshConnection(conn), auth.onAuth);
+    if (name && target === systemTarget(conn)) testedSystem.value = { target, name };
+    testStatus.value = [t('ssh.testSuccess'), name].filter(Boolean).join(' · ');
   } catch (error) {
     saveError.value = sshErrorText(error, t);
   } finally {
@@ -1671,7 +1668,7 @@ const buildPayload = (): HostRecord => {
       id,
       name: draft.value.name.trim(),
       address: draft.value.address.trim(),
-      operatingSystem: draft.value.operatingSystem?.trim() || null,
+      operatingSystem: systemForSave(),
       group: groupInput.value.trim() || null,
       tags,
       icon: iconInput.value || null,
@@ -1721,7 +1718,7 @@ const hostDirty = computed(() => {
 const focusName = (event: Event) => {
   event.preventDefault();
   if (!phone.value)
-    nextTick(() => document.getElementById(showOrg.value ? 'host-system' : 'conn-name')?.focus());
+    nextTick(() => document.getElementById(showOrg.value ? 'conn-tags' : 'conn-name')?.focus());
 };
 
 const setOpen = (next: boolean) => {
@@ -1750,6 +1747,7 @@ const open = (
   panelFocus.value = undefined;
   sshSubTab.value = 'login';
   showDesktopOptions.value = false;
+  testedSystem.value = undefined;
   showOrg.value = options?.showOrganization ?? false;
   lastRemoved.value = null;
   fieldErrors.name = undefined;

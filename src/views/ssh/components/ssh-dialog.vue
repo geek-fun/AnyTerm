@@ -731,7 +731,23 @@ const setOpen = (open: boolean) => {
   show.value = open;
 };
 
+const testedSystem = ref<{ target: string; name: string }>();
+const systemTarget = (conn: Connection) =>
+  JSON.stringify([
+    conn.host.trim(),
+    Number(conn.port),
+    conn.routeHops ?? [],
+    !!conn.useSystemProxy,
+  ]);
+const systemForSave = () => {
+  const target = systemTarget(form.value);
+  if (testedSystem.value?.target === target) return testedSystem.value.name;
+  return savedHost.value && systemTarget(savedHost.value) === target
+    ? savedHost.value.operatingSystem
+    : null;
+};
 const open = (connection?: Connection) => {
+  testedSystem.value = undefined;
   form.value = connection
     ? { ...connection, routeHops: [...(connection.routeHops ?? [])] }
     : defaults();
@@ -834,6 +850,7 @@ watch(keepalive, () => {
 
 const payload = (): Connection => ({
   ...form.value,
+  operatingSystem: systemForSave(),
   name: form.value.name.trim(),
   host: form.value.host.trim(),
   port: Number(form.value.port),
@@ -872,8 +889,10 @@ const test = async () => {
   const request = createSshAuthentication(returnFocus);
   authentication = request;
   try {
-    await testSshConnection(payload(), request.onAuth);
+    const tested = payload();
+    const name = await testSshConnection(tested, request.onAuth);
     if (attempt === revision) {
+      if (name) testedSystem.value = { target: systemTarget(tested), name };
       testSucceeded.value = true;
       void readFingerprint();
     }
