@@ -27,6 +27,7 @@ export type Connection = {
   hostName?: string;
   label?: string;
   environment?: string | null;
+  operatingSystem?: string | null;
   repairIssue?: string | null;
   name: string;
   host: string;

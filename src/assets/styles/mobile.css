@@ -66,15 +66,6 @@ html[data-mobile] .home-actions {
 html[data-mobile] .home-actions .search input {
   height: 38px;
 }
-html[data-mobile] .host-table .host-actions-col {
-  width: 132px;
-}
-html[data-mobile] .host-table .host-session-col {
-  width: 74px;
-}
-html[data-mobile] .row-actions {
-  gap: 2px;
-}
 html[data-mobile]
   :is(.settings-sidebar a, .sidebar a, [role='menuitem'], [role='option'], .dialog-close-button) {
   min-height: 42px;
@@ -252,15 +243,8 @@ html[data-mobile] [data-session] .vault-notice + .app-main-body {
   }
 }
 @media (max-width: 370px) {
-  html[data-mobile] [data-page='Home'] .app-main-bar-title,
-  html[data-mobile] .host-table .host-marker {
+  html[data-mobile] [data-page='Home'] .app-main-bar-title {
     display: none;
-  }
-  html[data-mobile] .host-table .host-actions-col {
-    width: 120px;
-  }
-  html[data-mobile] .row-actions button {
-    padding-inline: 6px;
   }
 }
 @media (max-height: 485px) {

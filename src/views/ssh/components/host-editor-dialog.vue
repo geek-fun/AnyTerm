@@ -83,25 +83,42 @@
             }}</span>
           </Button>
           <div v-if="showOrg" id="host-organization" class="grid gap-3">
-            <div class="grid gap-1.5">
-              <Label for="host-environment">{{ $t('home.environment') }}</Label>
-              <Select
-                :model-value="draft.environment || '__none__'"
-                :disabled="busy"
-                @update:model-value="
-                  val => (draft.environment = val === '__none__' ? null : String(val))
-                "
-              >
-                <SelectTrigger id="host-environment">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none__">{{ $t('home.environmentNone') }}</SelectItem>
-                  <SelectItem value="production">{{ $t('home.envProduction') }}</SelectItem>
-                  <SelectItem value="staging">{{ $t('home.envStaging') }}</SelectItem>
-                  <SelectItem value="development">{{ $t('home.envDevelopment') }}</SelectItem>
-                </SelectContent>
-              </Select>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div class="min-w-0 grid gap-1.5">
+                <Label for="host-system">{{ $t('hostLibrary.system') }}</Label>
+                <Input
+                  id="host-system"
+                  :model-value="draft.operatingSystem ?? ''"
+                  list="host-systems"
+                  maxlength="80"
+                  :placeholder="$t('hostLibrary.systemExample')"
+                  :disabled="busy"
+                  @update:model-value="value => (draft.operatingSystem = String(value))"
+                />
+                <datalist id="host-systems">
+                  <option v-for="system in suggestedSystems" :key="system" :value="system" />
+                </datalist>
+              </div>
+              <div class="min-w-0 grid gap-1.5">
+                <Label for="host-environment">{{ $t('home.environment') }}</Label>
+                <Select
+                  :model-value="draft.environment || '__none__'"
+                  :disabled="busy"
+                  @update:model-value="
+                    val => (draft.environment = val === '__none__' ? null : String(val))
+                  "
+                >
+                  <SelectTrigger id="host-environment">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">{{ $t('home.environmentNone') }}</SelectItem>
+                    <SelectItem value="production">{{ $t('home.envProduction') }}</SelectItem>
+                    <SelectItem value="staging">{{ $t('home.envStaging') }}</SelectItem>
+                    <SelectItem value="development">{{ $t('home.envDevelopment') }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <HostOrganization
               v-model:group="groupInput"
@@ -1207,6 +1224,18 @@ const visibleConnections = computed(() =>
 const activeSsh = computed(() =>
   visibleConnections.value.find(c => c.id === expandedId.value && c.protocol === 'ssh'),
 );
+const suggestedSystems = [
+  'Windows',
+  'Windows Server',
+  'macOS',
+  'Linux',
+  'Ubuntu',
+  'Debian',
+  'Fedora',
+  'Red Hat Enterprise Linux',
+  'Alpine Linux',
+  'FreeBSD',
+];
 const organizationSummary = computed(() => {
   const environment = draft.value.environment;
   const label =
@@ -1217,7 +1246,9 @@ const organizationSummary = computed(() => {
         : environment === 'staging'
           ? t('home.envStaging')
           : environment;
-  return [label, groupInput.value, tagsInput.value].filter(Boolean).join(' · ');
+  return [draft.value.operatingSystem, label, groupInput.value, tagsInput.value]
+    .filter(Boolean)
+    .join(' · ');
 });
 
 const isSavedConnection = (connId: string) =>
@@ -1295,7 +1326,7 @@ const connectionSummary = (conn: ConnectionRecord) => {
   return [
     target,
     route,
-    conn.desktopPreferences.viewOnly && conn.protocol !== 'ssh' ? t('desktop.viewOnly') : '',
+    conn.protocol !== 'ssh' && conn.desktopPreferences.viewOnly ? t('desktop.viewOnly') : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -1640,6 +1671,7 @@ const buildPayload = (): HostRecord => {
       id,
       name: draft.value.name.trim(),
       address: draft.value.address.trim(),
+      operatingSystem: draft.value.operatingSystem?.trim() || null,
       group: groupInput.value.trim() || null,
       tags,
       icon: iconInput.value || null,
@@ -1688,7 +1720,8 @@ const hostDirty = computed(() => {
 });
 const focusName = (event: Event) => {
   event.preventDefault();
-  if (!phone.value) nextTick(() => document.getElementById('conn-name')?.focus());
+  if (!phone.value)
+    nextTick(() => document.getElementById(showOrg.value ? 'host-system' : 'conn-name')?.focus());
 };
 
 const setOpen = (next: boolean) => {
@@ -1705,6 +1738,7 @@ const open = (
   host?: HostRecord,
   options?: {
     expandConnectionId?: string;
+    showOrganization?: boolean;
     addProtocol?: ConnectionProtocol;
     prefillAddress?: string;
   },
@@ -1716,7 +1750,7 @@ const open = (
   panelFocus.value = undefined;
   sshSubTab.value = 'login';
   showDesktopOptions.value = false;
-  showOrg.value = false;
+  showOrg.value = options?.showOrganization ?? false;
   lastRemoved.value = null;
   fieldErrors.name = undefined;
   fieldErrors.address = undefined;
@@ -1733,7 +1767,7 @@ const open = (
 
     expandedId.value =
       options?.expandConnectionId ??
-      (!phone.value && visibleConnections.value.length === 1
+      (!phone.value && !showOrg.value && visibleConnections.value.length === 1
         ? visibleConnections.value[0].id
         : null);
     if (expandedId.value) {

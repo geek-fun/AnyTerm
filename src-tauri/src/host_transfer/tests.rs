@@ -209,6 +209,7 @@ fn unified_v2_archive_roundtrips_ssh_rdp_vnc_without_secrets_and_validates_route
         name: "Design workstation".into(),
         address: "ws-03.example".into(),
         environment: Some("production".into()),
+        operating_system: Some("Windows 11".into()),
         group: Some("Studio".into()),
         tags: vec!["workstation".into()],
         color: Some("blue".into()),
@@ -305,6 +306,7 @@ fn unified_v2_archive_roundtrips_ssh_rdp_vnc_without_secrets_and_validates_route
     let saved = decoded.into_saved_records().unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].environment.as_deref(), Some("production"));
+    assert_eq!(saved[0].operating_system.as_deref(), Some("Windows 11"));
     assert_eq!(saved[0].connections.len(), 2);
     let ssh = &saved[0].connections[0];
     let rdp = &saved[0].connections[1];

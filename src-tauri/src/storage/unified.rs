@@ -1,4 +1,4 @@
-//! Unified logical Host + multi-protocol Connection storage model (schema v13)
+//! Unified logical Host + multi-protocol Connection storage model (schema v14)
 //! and transactional migration from legacy v12 `hosts` + `desktop_profiles`.
 
 use super::{blocking, AuthMethod, Host, HostDetails, HostTarget, Result, Storage, DB_ERROR};
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use tauri::AppHandle;
 
-pub(crate) const SCHEMA_V13: &str = "
+pub(crate) const SCHEMA_V14: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
     id TEXT PRIMARY KEY,
@@ -33,6 +33,7 @@ CREATE TABLE host_records (
     name TEXT NOT NULL,
     address TEXT NOT NULL,
     environment TEXT,
+    operating_system TEXT,
     group_id TEXT REFERENCES host_groups(id) ON DELETE SET NULL,
     color TEXT,
     icon TEXT,
@@ -243,6 +244,8 @@ pub(crate) struct HostRecord {
     pub address: String,
     #[serde(default)]
     pub environment: Option<String>,
+    #[serde(default)]
+    pub operating_system: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
@@ -1203,6 +1206,7 @@ fn connection_to_legacy_host(host: &HostRecord, conn: &ConnectionRecord) -> Host
             host_name: Some(host.name.clone()),
             label: (!conn.label.trim().is_empty()).then(|| conn.label.clone()),
             environment: host.environment.clone(),
+            operating_system: host.operating_system.clone(),
             repair_issue: conn.repair_issue.clone(),
         },
     }
@@ -1285,7 +1289,8 @@ impl Storage {
                         (SELECT json_group_array(tags.name ORDER BY tags.name)
                            FROM host_record_tags ht JOIN tags ON tags.id = ht.tag_id
                           WHERE ht.host_id = h.id),
-                        h.color, h.icon, h.favorite, h.managed_device_id, h.revision, h.updated_at
+                        h.color, h.icon, h.favorite, h.managed_device_id, h.revision, h.updated_at,
+                        h.operating_system
                  FROM host_records h
                  ORDER BY h.name COLLATE NOCASE, h.id",
             )
@@ -1297,6 +1302,7 @@ impl Storage {
                     name: row.get(1)?,
                     address: row.get(2)?,
                     environment: row.get(3)?,
+                    operating_system: row.get(12)?,
                     group: row.get(4)?,
                     tags: read_json_vec(row, 5)?,
                     color: row.get(6)?,
@@ -1347,7 +1353,8 @@ impl Storage {
                         (SELECT json_group_array(tags.name ORDER BY tags.name)
                            FROM host_record_tags ht JOIN tags ON tags.id = ht.tag_id
                           WHERE ht.host_id = h.id),
-                        h.color, h.icon, h.favorite, h.managed_device_id, h.revision, h.updated_at
+                        h.color, h.icon, h.favorite, h.managed_device_id, h.revision, h.updated_at,
+                        h.operating_system
                  FROM host_records h WHERE h.id = ?1",
                 [id],
                 |row| {
@@ -1356,6 +1363,7 @@ impl Storage {
                         name: row.get(1)?,
                         address: row.get(2)?,
                         environment: row.get(3)?,
+                        operating_system: row.get(12)?,
                         group: row.get(4)?,
                         tags: read_json_vec(row, 5)?,
                         color: row.get(6)?,
@@ -1856,12 +1864,13 @@ impl Storage {
 
         tx.execute(
             "INSERT INTO host_records (
-                id, name, address, environment, group_id, color, icon, favorite, managed_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                id, name, address, environment, group_id, color, icon, favorite, managed_device_id, operating_system
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (id) DO UPDATE SET
                 name = excluded.name,
                 address = excluded.address,
                 environment = excluded.environment,
+                operating_system = excluded.operating_system,
                 group_id = excluded.group_id,
                 color = excluded.color,
                 icon = excluded.icon,
@@ -1879,6 +1888,7 @@ impl Storage {
                 host.icon,
                 host.favorite,
                 host.managed_device_id,
+                host.operating_system.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             ],
         )
         .map_err(|_| DB_ERROR)?;
@@ -2255,7 +2265,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_install_v13_mixed_and_desktop_only_hosts_and_impact_preview() {
+    fn clean_install_mixed_and_desktop_only_hosts_and_impact_preview() {
         let dir = tempfile::tempdir().unwrap();
         let keychain = MemoryKeychain::default();
         let mut storage = make_storage(&dir, &keychain);
@@ -2266,6 +2276,7 @@ mod tests {
             name: "Render Box".into(),
             address: "render.example".into(),
             environment: Some("staging".into()),
+            operating_system: Some(" Windows 11 ".into()),
             group: Some("Graphics".into()),
             tags: vec!["gpu".into()],
             color: Some("blue".into()),
@@ -2310,6 +2321,14 @@ mod tests {
         let saved_desktop = storage.save_host_record(desktop_only, &[]).unwrap();
         assert_eq!(saved_desktop.connections.len(), 1);
         assert_eq!(
+            saved_desktop.operating_system.as_deref(),
+            Some("Windows 11")
+        );
+        assert_eq!(
+            storage.host_records().unwrap()[0].operating_system,
+            saved_desktop.operating_system
+        );
+        assert_eq!(
             saved_desktop.connections[0].effective_host,
             "render.example"
         );
@@ -2324,6 +2343,7 @@ mod tests {
             name: "Design workstation".into(),
             address: "ws-03.example".into(),
             environment: Some("production".into()),
+            operating_system: None,
             group: None,
             tags: vec!["workstation".into()],
             color: None,

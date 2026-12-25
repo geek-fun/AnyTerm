@@ -89,7 +89,7 @@ jobs:
         run: bash scripts/test-desktop-vnc.sh
       - name: Test native host imports, migrations and access policies
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_transfer:: storage::unified::
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_transfer:: storage::unified:: storage::tests::upgrading_v13
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

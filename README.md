@@ -58,14 +58,15 @@ All supported features are available without signing in to GEEKFUN or purchasing
 ### Hosts & Connections
 
 - **One machine, multiple connections** — save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host)
-- **Direct protocol actions** — launch or focus SSH, RDP, or VNC right from each host row (`SSH (2) · RDP · VNC`), or click the host name to inspect details without connecting
+- **Host cards** show the address, operating system, environment, tags and current session status. Choose **Set system** to enter an OS or version. Search finds hosts by system and tags, including labels hidden behind a count.
+- **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
 - **Unified Sessions & mixed splits** — work across SSH, local shells, SFTP Files, RDP, and VNC in one tab strip and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`) with swap, move between tabs, maximize, and detach without disconnecting
 
 Use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
 
 Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **OpenSSH · ~/.ssh/config** in **Import hosts** and click **Preview**. Keep passwords and private keys in AnyTerm Keychains. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
 
-**Export hosts** writes an AnyTerm unified JSON file with host and connection settings, groups, tags, markers, and jump routes. Keychains and private key material stay on the original machine. After importing on another machine, link the appropriate keychains and update any local file paths.
+**Export hosts** writes an AnyTerm unified JSON file with host and connection settings, operating system labels, groups, tags, markers, and jump routes. Keychains and private key material stay on the original machine. After importing on another machine, link the appropriate keychains and update any local file paths.
 
 ### Sessions & Terminal
 

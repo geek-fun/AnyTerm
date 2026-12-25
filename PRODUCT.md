@@ -20,7 +20,7 @@ AnyTerm is a desktop and mobile remote workspace for macOS, Windows, Linux, iOS,
 
 ## Capabilities and Constraints
 
-- **Unified Hosts and Sessions**: Each logical host stores zero or more independent SSH, RDP, and VNC connections (including multiple accounts per protocol) backed by schema v13 with stable IDs and deterministic transactional migration.
+- **Unified Hosts and Sessions** show each machine on a single card with its saved system, tags and current session status. Each host can have zero or more independent SSH, RDP and VNC connections, including multiple accounts per protocol. Schema v14 preserves stable IDs through transactional migration.
 - **No implicit dependencies**: Ordinary SSH, vault setup, master passwords, Recovery Keys, local recovery, and access revocation remain usable without account sign-in, hosted services, or an AI provider. Adding or editing a host never reads `~/.ssh/config` automatically.
 - **Operator control and target visibility**: Every terminal, file browser, monitor, forwarding view, desktop, and agent approval identifies the effective account, environment, endpoint, and route. Shell-reported host/path hints never retarget SFTP or grant tool access.
 - All supported features, including RDP, VNC, Assistant and local MCP, work without a GEEKFUN account or subscription. Sign-in is optional. Remote authentication, provider configuration, local access grants and operator approvals still apply.

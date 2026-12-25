@@ -5,7 +5,7 @@ use tokio::io::duplex;
 fn pins_require_explicit_trust_and_survive_reopen() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let db = Connection::open(file.path()).unwrap();
-    db.execute_batch(crate::storage::unified::SCHEMA_V13)
+    db.execute_batch(crate::storage::unified::SCHEMA_V14)
         .unwrap();
     let host = "direct/localhost/5900";
     assert_eq!(check_pin(&db, host, Some("A"), None), Err("VNC_TRUST"));

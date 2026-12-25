@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn profile_round_trip_requires_password_keychains_and_preserves_route() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(crate::storage::unified::SCHEMA_V13)
+        db.execute_batch(crate::storage::unified::SCHEMA_V14)
             .unwrap();
         db.execute_batch(
             "PRAGMA foreign_keys = ON;

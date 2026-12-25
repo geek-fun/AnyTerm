@@ -212,8 +212,8 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   // Opening/saving host editor must never implicitly scan ~/.ssh/config.
   expect(await calls(page, 'preview_host_import')).toHaveLength(0);
 
-  // Step 2: Single row in Hosts with SSH and RDP actions; clicking host name opens details without connecting.
-  const row = page.locator('.host-row', { hasText: 'Design workstation' });
+  // Step 2: Single card in Hosts with SSH and RDP actions; clicking host name opens details without connecting.
+  const row = page.locator('.host-card', { hasText: 'Design workstation' });
   await expect(row).toHaveCount(1);
   await expect(row.getByText('ws-03.example')).toBeVisible();
   await row.getByRole('button', { name: 'Open details for Design workstation' }).click();
@@ -222,7 +222,7 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   expect(await calls(page, 'desktop_open')).toHaveLength(0);
   await page.keyboard.press('Escape');
 
-  // Launch RDP directly from the row.
+  // Launch RDP directly from the card.
   await page.evaluate(() => window.anytermFixture.defer('desktop_open'));
   await row.locator('button[data-protocol="rdp"]').click();
   await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
@@ -259,7 +259,16 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editDialog).toBeHidden();
 
-  // Row now shows SSH (2), RDP, VNC; SSH opens picker distinguishing saved vs running!
+  // Only the connected SSH and RDP sessions count, even with an open Files pane.
+  await expect(row.locator('.host-status')).toHaveText('2 connected');
+  for (const protocol of ['rdp', 'ssh']) {
+    await expect(row.locator(`button[data-protocol="${protocol}"]`)).toHaveAttribute(
+      'data-session-status',
+      'connected',
+    );
+  }
+  await expect(row.locator('[data-protocol="vnc"]')).toHaveAttribute('data-session-status', 'idle');
+  // The SSH picker distinguishes saved configurations from connected sessions.
   await expect(row.locator('button[data-protocol="ssh"]')).toContainText('SSH (2)');
   await expect(row.locator('button[data-protocol="rdp"]')).toBeVisible();
   await expect(row.locator('button[data-protocol="vnc"]')).toBeVisible();
@@ -271,8 +280,8 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await page.keyboard.press('Escape');
 
   // Step 4: Compare staging vs production with identical endpoint text (10.0.0.10:22) and different routes.
-  await expect(page.locator('.host-row', { hasText: 'API Staging' })).toContainText('Staging');
-  await expect(page.locator('.host-row', { hasText: 'API Production' })).toContainText(
+  await expect(page.locator('.host-card', { hasText: 'API Staging' })).toContainText('Staging');
+  await expect(page.locator('.host-card', { hasText: 'API Production' })).toContainText(
     'Production',
   );
   await page.getByRole('button', { name: 'Connect to API Staging' }).click();
@@ -413,7 +422,7 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
   await page.goto('/');
 
   // Broken route shows Needs repair and refuses direct fallback.
-  const brokenRow = page.locator('.host-row', { hasText: 'Broken Route Server' });
+  const brokenRow = page.locator('.host-card', { hasText: 'Broken Route Server' });
   await expect(brokenRow.getByText('Needs repair')).toBeVisible();
   await brokenRow.locator('button[data-protocol="ssh"]').click();
   await expect(page.getByRole('dialog', { name: 'Edit host' })).toBeVisible();
@@ -435,7 +444,7 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
   ]);
 
   // Tunneled desktop with offline SSH prerequisite prompts user and NEVER falls back to direct.
-  const tunnelRow = page.locator('.host-row', { hasText: 'Tunneled Workstation' });
+  const tunnelRow = page.locator('.host-card', { hasText: 'Tunneled Workstation' });
   await tunnelRow.locator('button[data-protocol="rdp"]').click();
   const prompt = page.getByRole('dialog', { name: 'SSH tunnel session required' });
   await expect(prompt).toBeVisible();
@@ -787,13 +796,20 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
   await expect(
     page.locator('.terminal-dock:visible, .desktop footer, .desktop .toolbar'),
   ).toHaveCount(0);
-  const viewport = await page.locator('.desktop .viewport').boundingBox();
-  const pane = await page.locator('.terminal-pane:visible').boundingBox();
-  const bar = await page.locator('.desktop .desktop-actions').boundingBox();
-  expect(bar?.height).toBe(24);
-  expect(viewport!.height + bar!.height).toBe(pane?.height);
-  expect(viewport!.y + viewport!.height).toBe(bar?.y);
-  expect(viewport?.width).toEqual(pane?.width);
+  // Navigation can still be animating. Measure all three rectangles in one layout pass.
+  const { viewport, pane, bar } = await screen.evaluate(canvas => {
+    const pane = canvas.closest('.terminal-pane')!;
+    return {
+      pane: pane.getBoundingClientRect().toJSON(),
+      viewport: pane.querySelector('.desktop .viewport')!.getBoundingClientRect().toJSON(),
+      bar: pane.querySelector('.desktop .desktop-actions')!.getBoundingClientRect().toJSON(),
+    };
+  });
+  expect(bar.height).toBe(24);
+  expect(viewport.height + bar.height).toBe(pane.height);
+  expect(viewport.bottom).toBe(bar.top);
+  expect(viewport.width).toBe(pane.width);
+  expect(bar.width).toBe(pane.width);
   const diagnostics = page.getByRole('button', { name: /Diagnostics · Latency/ });
   await diagnostics.press('Enter');
   await expect(page.getByText(/Latency: Unavailable/)).toBeVisible();
