@@ -163,8 +163,16 @@ fn recover_window_if_offscreen(window: &WebviewWindow) -> bool {
     moved
 }
 
+fn window_dimensions(mode: WindowMode) -> (f64, f64, f64, f64) {
+    match mode {
+        WindowMode::Mini => (440.0, 290.0, 320.0, 220.0),
+        WindowMode::Window => (1120.0, 720.0, 640.0, 420.0),
+    }
+}
+
+// Building a WebView2 window from a synchronous IPC handler can block its own event loop.
 #[tauri::command]
-pub(crate) fn desktop_open_window(
+pub(crate) async fn desktop_open_window(
     app: AppHandle,
     sessions: State<'_, Sessions>,
     session_id: String,
@@ -190,10 +198,7 @@ pub(crate) fn desktop_open_window(
 
     let path = window_path(&session_id, mode, protocol, security, display_id);
     let url = WebviewUrl::App(path.into());
-    let (default_w, default_h, min_w, min_h) = match mode {
-        WindowMode::Mini => (440.0, 290.0, 320.0, 220.0),
-        WindowMode::Window => (1120.0, 720.0, 640.0, 420.0),
-    };
+    let (default_w, default_h, min_w, min_h) = window_dimensions(mode);
     let mut builder = WebviewWindowBuilder::new(&app, &label, url)
         .title(&title)
         .inner_size(default_w, default_h)
@@ -242,14 +247,24 @@ pub(crate) fn desktop_update_window_mode(
     window
         .set_always_on_top(mode == WindowMode::Mini)
         .map_err(|_| "DESKTOP_WINDOW_FAILED")?;
-    let (w, h) = match mode {
-        WindowMode::Mini => (440.0, 290.0),
-        WindowMode::Window => (1120.0, 720.0),
-    };
-    let _ = window.set_size(tauri::LogicalSize::new(w, h));
+    let (w, h, min_w, min_h) = window_dimensions(mode);
+    window
+        .set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)))
+        .map_err(|_| "DESKTOP_WINDOW_FAILED")?;
+    window
+        .set_size(tauri::LogicalSize::new(w, h))
+        .map_err(|_| "DESKTOP_WINDOW_FAILED")?;
     recover_window_if_offscreen(&window);
     let _ = window.set_focus();
     Ok(())
+}
+
+pub(super) fn belongs_to_session(label: &str, session_id: &str) -> bool {
+    let base = window_label_for(session_id, None);
+    label == base
+        || label
+            .strip_prefix(&format!("{base}-d"))
+            .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
 }
 
 #[tauri::command]
@@ -258,11 +273,11 @@ pub(crate) fn desktop_return_to_workspace(
     window_label: String,
     session_id: String,
 ) -> Result<(), String> {
-    if !window_label.starts_with("desktop-") {
+    if !belongs_to_session(&window_label, &session_id) {
         return Err("DESKTOP_WINDOW_INVALID".into());
     }
     if let Some(window) = app.get_webview_window(&window_label) {
-        let _ = window.close();
+        window.close().map_err(|_| "DESKTOP_WINDOW_FAILED")?;
     }
     let _ = app.emit(
         "desktop-window-returned",

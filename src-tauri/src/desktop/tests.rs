@@ -246,6 +246,10 @@ async fn real_desktop_interaction() {
         .parse()
         .unwrap();
     let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let observer = rtt::observe(&stream);
+    let seconds = std::env::var("ANYTERM_TEST_DESKTOP_SECONDS")
+        .map(|value| value.parse::<u32>().unwrap())
+        .unwrap_or(1);
     let mut connection = security::negotiate(Box::new(stream), "127.0.0.1", false, false)
         .await
         .unwrap();
@@ -271,6 +275,7 @@ async fn real_desktop_interaction() {
         ack.clone(),
         tx.clone(),
         input,
+        observer,
     );
     let verify = async {
         assert_eq!(rx.recv().await.unwrap()[0], 1);
@@ -278,10 +283,37 @@ async fn real_desktop_interaction() {
         let mut received = false;
         let mut resized = false;
         let mut refreshed = false;
+        let mut samples = 0;
+        let mut started = false;
+        let mut resumed = false;
         while !(received && refreshed) {
             let packet = rx.recv().await.unwrap();
+            if packet[0] == 10 {
+                let state: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                if state["viewOnly"] == true {
+                    tx.send(vec![Input::ViewOnly { enabled: false }])
+                        .await
+                        .unwrap();
+                } else if started {
+                    resumed = true;
+                    tx.send(vec![Input::RefreshFrame]).await.unwrap();
+                }
+                continue;
+            }
             ack.notify_one();
-            if !sent && packet[0] == 0 && packet.len() > 1000 {
+            if packet[0] == 9 {
+                let stats: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                assert!(stats["bytesPerSec"].is_number() && stats["fps"].is_number());
+                #[cfg(target_os = "linux")]
+                assert!(stats["latencyMs"].as_u64().is_some_and(|rtt| rtt > 0));
+                samples += 1;
+                if samples >= seconds && !started {
+                    started = true;
+                    tx.send(vec![Input::ViewOnly { enabled: true }])
+                        .await
+                        .unwrap();
+                }
+            } else if resumed && !sent && packet[0] == 0 && packet.len() > 1000 {
                 let mut events = vec![
                     Input::Sharing { enabled: true },
                     Input::Clipboard {
@@ -320,7 +352,7 @@ async fn real_desktop_interaction() {
     };
     tokio::select! {
         result = drive => panic!("session closed early {result:?}"),
-        result = timeout(std::time::Duration::from_secs(15),verify) => result.unwrap()
+        result = timeout(Duration::from_secs(u64::from(seconds) + 15), verify) => result.unwrap()
     }
 }
 
@@ -430,16 +462,17 @@ fn diagnostics_tracker_marks_unavailable_latency_explicitly() {
     let mut tracker = DiagnosticsTracker::new();
     tracker.window_start = std::time::Instant::now() - Duration::from_secs(2);
     tracker.record_bytes(2048);
-    let stats = tracker.poll().unwrap();
+    let stats = tracker.sample(None);
     assert_eq!(stats.latency_ms, None);
     assert!(stats.bytes_per_sec.is_some());
     assert!(stats.fps.is_some());
 
-    tracker.mark_request();
-    tracker.record_frame(1024);
+    tracker.record_frame();
     tracker.window_start = std::time::Instant::now() - Duration::from_secs(2);
-    let measured = tracker.poll().unwrap();
-    assert!(measured.latency_ms.is_some());
+    let measured = tracker.sample(None);
+    assert_eq!(measured.latency_ms, None);
+    assert_eq!(measured.bytes_per_sec, Some(0));
+    assert_eq!(measured.fps, Some(0.5));
 }
 
 #[test]
@@ -487,4 +520,201 @@ fn ssh_disconnect_terminates_only_dependent_tunneled_desktops() {
     assert_eq!(closed, vec!["desk-tunneled"]);
     assert_eq!(r1.try_recv().unwrap(), TerminationReason::TunnelLost);
     assert!(r2.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn vnc_live_mode_releases_input_and_keeps_the_same_connection() {
+    let (client, mut peer) = duplex(1024);
+    let mut stream: Stream = Box::new(client);
+    peer.write_all(&[0, 64, 0, 48]).await.unwrap();
+    peer.write_all(&[0; 20]).await.unwrap();
+    let desktop = Desktop::init(&mut stream, &[]).await.unwrap();
+    peer.read_exact(&mut [0; 32]).await.unwrap();
+
+    let sessions = Sessions::default();
+    let (tx, input) = mpsc::channel(8);
+    let ack = Arc::new(Notify::new());
+    let locked = Arc::new(AtomicBool::new(false));
+    let (packets, mut rx) = mpsc::unbounded_channel();
+    let views = ViewHub::new(
+        Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                packets.send(bytes).unwrap();
+            }
+            Ok(())
+        }),
+        false,
+    );
+    sessions.0.lock().unwrap().insert(
+        "test".into(),
+        Session {
+            protocol: Protocol::Vnc,
+            security: "plain",
+            connection_id: String::new(),
+            ssh_session: None,
+            view_only: locked.clone(),
+            views: views.clone(),
+            tx: tx.clone(),
+            ack: ack.clone(),
+            cancel: None,
+        },
+    );
+    let drive = run(
+        stream,
+        desktop,
+        None,
+        views,
+        locked,
+        ack.clone(),
+        tx.clone(),
+        input,
+        None,
+    );
+    let check = async {
+        assert_eq!(rx.recv().await.unwrap()[0], 1);
+        assert_eq!(rx.recv().await.unwrap()[0], 10);
+        peer.read_exact(&mut [0; 10]).await.unwrap();
+        let key = |down| Input::Key {
+            down,
+            keysym: 0xffe3,
+            scan: None,
+        };
+        let pointer = |mask| Input::Pointer { mask, x: 12, y: 14 };
+        tx.send(vec![key(true), pointer(1)]).await.unwrap();
+        let mut pressed = [0; 14];
+        peer.read_exact(&mut pressed).await.unwrap();
+        assert_eq!(pressed, [4, 1, 0, 0, 0, 0, 255, 227, 5, 1, 0, 12, 0, 14]);
+        set_view_only(&sessions, "test", true).await.unwrap();
+        assert_eq!(rx.recv().await.unwrap(), b"\x0a{\"viewOnly\":true}");
+        let mut released = [0; 14];
+        peer.read_exact(&mut released).await.unwrap();
+        assert_eq!(released, [4, 0, 0, 0, 0, 0, 255, 227, 5, 0, 0, 12, 0, 14]);
+
+        // Input racing the mode change is discarded, but frame requests still work.
+        tx.send(vec![pointer(1), key(true), Input::RefreshFrame])
+            .await
+            .unwrap();
+        let mut request = [0; 10];
+        peer.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, [3, 0, 0, 0, 0, 0, 0, 64, 0, 48]);
+        set_view_only(&sessions, "test", false).await.unwrap();
+        assert_eq!(rx.recv().await.unwrap(), b"\x0a{\"viewOnly\":false}");
+
+        // An idle screen still needs measurements. Never use the idle time as network RTT.
+        let stats = rx.recv().await.unwrap();
+        assert_eq!(stats[0], 9);
+        let json: serde_json::Value = serde_json::from_slice(&stats[1..]).unwrap();
+        assert!(json["latencyMs"].is_null());
+        assert_eq!(json["fps"], 0.0);
+        ack.notify_one();
+        tx.send(vec![pointer(1), pointer(0)]).await.unwrap();
+        let mut clicked = [0; 12];
+        peer.read_exact(&mut clicked).await.unwrap();
+        assert_eq!(clicked, [5, 1, 0, 12, 0, 14, 5, 0, 0, 12, 0, 14]);
+    };
+    tokio::select! {
+        result = drive => panic!("VNC connection dropped during mode change: {result:?}"),
+        result = timeout(Duration::from_secs(4), check) => result.unwrap(),
+    }
+}
+
+#[test]
+fn late_window_replays_resized_canvas_and_receives_one_disconnect() {
+    let (primary, primary_rx) = std::sync::mpsc::channel();
+    let (secondary, secondary_rx) = std::sync::mpsc::channel();
+    let capture = |tx: std::sync::mpsc::Sender<Vec<u8>>| {
+        Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                tx.send(bytes).unwrap();
+            }
+            Ok(())
+        })
+    };
+    let hub = ViewHub::new(capture(primary), true);
+    let eof = || Error::from(std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(
+        report_driver_error(&hub, eof()).kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    assert!(primary_rx.try_recv().is_err());
+    broadcast(&hub, vec![1, 5, 0, 3, 32, 65, 66]).unwrap();
+    broadcast(&hub, vec![5, 91, 93]).unwrap();
+    broadcast(&hub, vec![6, 123, 125]).unwrap();
+    broadcast_resize(&hub, vec![0, 2, 0, 0, 0, 0, 4, 0, 3, 0], 1024, 768).unwrap();
+    hub.lock()
+        .unwrap()
+        .attach("extra".into(), capture(secondary))
+        .unwrap();
+    assert_eq!(secondary_rx.try_recv().unwrap(), [1, 4, 0, 3, 0, 65, 66]);
+    assert_eq!(secondary_rx.try_recv().unwrap(), [6, 123, 125]);
+    assert_eq!(secondary_rx.try_recv().unwrap(), b"\x0a{\"viewOnly\":true}");
+    assert!(secondary_rx.try_recv().is_err());
+    assert_eq!(
+        report_driver_error(&hub, eof()).to_string(),
+        "DESKTOP_TERMINATED:networkLoss"
+    );
+    let _ = report_driver_error(&hub, eof());
+    let end = secondary_rx.try_recv().unwrap();
+    assert_eq!(end[0], 8);
+    let reason: serde_json::Value = serde_json::from_slice(&end[1..]).unwrap();
+    assert_eq!(reason["reason"], "networkLoss");
+    assert_eq!(reason["retryable"], true);
+    assert_eq!(
+        primary_rx
+            .try_iter()
+            .filter(|data| data[0] == 8)
+            .collect::<Vec<_>>(),
+        [end]
+    );
+    assert!(secondary_rx.try_recv().is_err());
+}
+
+#[test]
+fn protocol_errors_reach_the_setup_form_without_an_earlier_generic_disconnect() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hub = ViewHub::new(
+        Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                tx.send(bytes[0]).unwrap();
+            }
+            Ok(())
+        }),
+        false,
+    );
+    broadcast(&hub, vec![1, 5, 0, 3, 32]).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), 1);
+    let (other, received) = std::sync::mpsc::channel();
+    hub.lock()
+        .unwrap()
+        .attach(
+            "window".into(),
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                    other.send(bytes[0]).unwrap();
+                }
+                Ok(())
+            }),
+        )
+        .unwrap();
+    let error = report_driver_error(&hub, Error::other("VNC_SIZE"));
+    assert_eq!(error.to_string(), "VNC_SIZE");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(received.try_iter().collect::<Vec<_>>(), [1, 10, 8]);
+    assert!(hub.lock().unwrap().ended);
+}
+
+#[test]
+fn desktop_window_actions_are_bound_to_their_own_session() {
+    for label in ["desktop-one", "desktop-one-d0", "desktop-one-d12"] {
+        assert!(windows::belongs_to_session(label, "one"));
+    }
+    for label in [
+        "main",
+        "desktop-two",
+        "desktop-onemore",
+        "desktop-one-d",
+        "desktop-one-d1-other",
+    ] {
+        assert!(!windows::belongs_to_session(label, "one"));
+    }
 }

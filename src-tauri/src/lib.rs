@@ -660,7 +660,12 @@ fn desktop_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         };
         for (index, item) in submenu.items()?.iter().enumerate() {
             if let Some(predefined) = item.as_predefined_menuitem() {
-                if predefined.text()? == "Close" {
+                // AppKit renders the predefined item as "Close Window". Before the
+                // native item exists, muda can still return its mnemonic marker.
+                if matches!(
+                    predefined.text()?.replace('&', "").as_str(),
+                    "Close" | "Close Window"
+                ) {
                     submenu.remove(predefined)?;
                     submenu.insert(&close, index)?;
                 }
@@ -764,7 +769,11 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(desktop_menu).on_menu_event(|app, event| {
         if event.id().as_ref() == CLOSE_WINDOW_MENU_ID {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app
+                .webview_windows()
+                .into_values()
+                .find(|window| window.is_focused().unwrap_or(false))
+            {
                 let _ = window.close();
             }
         }

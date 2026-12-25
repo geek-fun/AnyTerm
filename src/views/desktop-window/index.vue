@@ -29,6 +29,9 @@ const displayId = computed(() => {
 const viewId = ref('');
 const connected = ref(false);
 const attaching = ref(true);
+const changingMode = ref(false);
+const windowPending = ref(false);
+const windowError = ref(false);
 // Keep input blocked until the native session has replayed its current mode.
 const viewOnly = ref(true);
 const rdp = route.query.protocol === 'rdp';
@@ -88,6 +91,7 @@ const receive = async (data: ArrayBuffer) => {
         const state = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))) as {
           viewOnly: boolean;
         };
+        changingMode.value = false;
         const gainedControl = viewOnly.value && !state.viewOnly;
         viewOnly.value = Boolean(state.viewOnly);
         if (gainedControl && document.hasFocus()) screen.value.focus();
@@ -111,14 +115,16 @@ const sendInput = async (events: InputEvent[]) => {
     }
   } catch (error) {
     queue = [];
-    if (String(error) !== 'DESKTOP_VIEW_ONLY') connected.value = false;
+    if ((error instanceof Error ? error.message : String(error)) !== 'DESKTOP_VIEW_ONLY')
+      connected.value = false;
   } finally {
     sending = false;
   }
 };
 
 const toggleViewOnly = async () => {
-  if (!sessionId.value || !connected.value) return;
+  if (!sessionId.value || !connected.value || changingMode.value) return;
+  changingMode.value = true;
   try {
     await invoke('desktop_set_view_only', { id: sessionId.value, enabled: !viewOnly.value });
   } catch {
@@ -127,19 +133,36 @@ const toggleViewOnly = async () => {
 };
 
 const switchMode = async (next: 'mini' | 'window') => {
-  mode.value = next;
-  if (!isTauri()) return;
-  const windowLabel = getCurrentWindow().label;
-  await invoke('desktop_update_window_mode', { windowLabel, mode: next }).catch(() => {});
+  if (windowPending.value || !isTauri()) return;
+  windowPending.value = true;
+  windowError.value = false;
+  try {
+    await invoke('desktop_update_window_mode', {
+      windowLabel: getCurrentWindow().label,
+      mode: next,
+    });
+    mode.value = next;
+  } catch {
+    windowError.value = true;
+  } finally {
+    windowPending.value = false;
+  }
 };
 
 const returnToWorkspace = async () => {
-  if (!isTauri()) return;
-  const windowLabel = getCurrentWindow().label;
-  await invoke('desktop_return_to_workspace', {
-    windowLabel,
-    sessionId: sessionId.value,
-  }).catch(() => {});
+  if (windowPending.value || !isTauri()) return;
+  windowPending.value = true;
+  windowError.value = false;
+  try {
+    await invoke('desktop_return_to_workspace', {
+      windowLabel: getCurrentWindow().label,
+      sessionId: sessionId.value,
+    });
+  } catch {
+    windowError.value = true;
+  } finally {
+    windowPending.value = false;
+  }
 };
 
 const disconnectSession = async () => {
@@ -202,6 +225,9 @@ onBeforeUnmount(() => {
       :endpoint="endpoint"
       :security="security"
       :pin="pin"
+      :changing-mode="changingMode"
+      :window-pending="windowPending"
+      :window-error="windowError"
       :view-only="viewOnly"
       :diagnostics="diagnostics"
       :window-mode="mode"
@@ -215,7 +241,14 @@ onBeforeUnmount(() => {
     />
     <section v-if="!connected && !attaching" class="desktop-window-ended">
       <p>{{ terminationText || t('desktop.termination.unknown') }}</p>
-      <Button type="button" size="sm" @click="returnToWorkspace">
+      <p v-if="windowError" role="alert">{{ t('desktop.windowError') }}</p>
+      <Button
+        type="button"
+        size="sm"
+        :disabled="windowPending"
+        :pending="windowPending"
+        @click="returnToWorkspace"
+      >
         {{ t('desktop.returnToWorkspace') }}
       </Button>
     </section>

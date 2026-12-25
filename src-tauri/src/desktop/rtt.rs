@@ -1,4 +1,4 @@
-//! Read the RTT of the RDP transport itself. A separate probe would measure a
+//! Read the RTT of the desktop transport itself. A separate probe would measure a
 //! different connection and could bypass a user-selected SSH route.
 use std::net::TcpStream;
 

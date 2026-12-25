@@ -203,7 +203,7 @@ const openSavedDesktop = async (page: Page, secretId: string | null = null) => {
   return page.locator('button[data-protocol="rdp"]');
 };
 
-for (const code of ['RDP_AUTH', 'VNC_CONNECT', 'DESKTOP_NETWORK_PERMISSION']) {
+for (const code of ['RDP_AUTH', 'RDP_INTERRUPTED', 'VNC_CONNECT', 'DESKTOP_NETWORK_PERMISSION']) {
   test('saved desktop has a usable retry target after ' + code, async ({ page }) => {
     await (await openSavedDesktop(page, 'key-1')).click();
     await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
@@ -214,6 +214,8 @@ for (const code of ['RDP_AUTH', 'VNC_CONNECT', 'DESKTOP_NETWORK_PERMISSION']) {
         ? page.getByRole('combobox', { name: 'Keychain', exact: true })
         : page.getByRole('button', { name: 'Connect', exact: true });
     await expect(retry).toBeFocused();
+    if (code === 'RDP_INTERRUPTED')
+      await expect(page.getByRole('alert')).toContainText('closed during setup');
     if (code === 'DESKTOP_NETWORK_PERMISSION')
       await expect(page.getByRole('alert')).toContainText('Local Network');
   });
@@ -248,4 +250,151 @@ test('closing a desktop during setup allows a fresh launch', async ({ page }) =>
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await rdp.click();
   await expect(tab).toBeVisible();
+});
+
+test('a failed window move leaves the desktop usable and a failed return can be retried', async ({
+  page,
+}) => {
+  await (await openSavedDesktop(page, 'key-1')).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
+  const canvas = page.locator('canvas[data-desktop-input]');
+  const controls = page.getByRole('button', { name: 'Desktop controls' });
+  const openMini = async () => {
+    if (!(await page.locator('.desktop-menu').isVisible())) await controls.click();
+    await page.getByRole('button', { name: 'Move to window' }).click();
+    await page.getByRole('menuitem', { name: 'Mini window' }).click();
+  };
+  await page.evaluate(() => window.anytermFixture.defer('desktop_open_window'));
+  await openMini();
+  await expect.poll(() => calls(page, 'desktop_open_window')).toHaveLength(1);
+  await page.evaluate(() =>
+    window.anytermFixture.settle('desktop_open_window', 'DESKTOP_WINDOW_FAILED'),
+  );
+  await expect(page.getByRole('alert')).toContainText('Could not change');
+  await expect(canvas).toBeVisible();
+  await openMini();
+  const back = page.getByRole('button', { name: 'Return to workspace' });
+  await expect(back).toBeVisible();
+  await expect(canvas).toBeHidden();
+  await page.evaluate(() => window.anytermFixture.defer('desktop_return_to_workspace'));
+  const before = await back.boundingBox();
+  await back.press('Enter');
+  await expect(back).toBeDisabled();
+  await expect(back).toHaveAttribute('aria-busy', 'true');
+  expect(await back.boundingBox()).toEqual(before);
+  await page.evaluate(() =>
+    window.anytermFixture.settle('desktop_return_to_workspace', 'DESKTOP_WINDOW_FAILED'),
+  );
+  await expect(back).toBeEnabled();
+  await expect(page.getByRole('alert')).toContainText('Could not change');
+  await back.click();
+  await expect(canvas).toBeFocused();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Closing the native window does not invoke the placeholder's Return action.
+  await openMini();
+  await expect(back).toBeVisible();
+  const [{ sessionId }] = (await calls(page, 'desktop_open_window')) as { sessionId: string }[];
+  await page.evaluate(id => {
+    window.anytermFixture.emitEvent('desktop-window-closed', {
+      sessionId: id,
+      windowLabel: `desktop-${id}-d2`,
+    });
+  }, sessionId);
+  await expect(back).toBeVisible();
+  await page.evaluate(id => {
+    window.anytermFixture.emitEvent('desktop-window-closed', {
+      sessionId: id,
+      windowLabel: `desktop-${id}`,
+    });
+  }, sessionId);
+  await expect(canvas).toBeFocused();
+  expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  expect(await calls(page, 'desktop_close')).toHaveLength(0);
+});
+
+test('disconnect reason survives a native command finishing before the channel and clears on retry', async ({
+  page,
+}) => {
+  await (await openSavedDesktop(page, 'key-1')).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
+  await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('desktop_open', 'DESKTOP_TERMINATED:networkLoss'),
+  );
+  await expect(page.getByRole('alert')).toContainText('Network connection lost');
+  await page.evaluate(() => window.anytermFixture.defer('desktop_open'));
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(2);
+  await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32], 1));
+  await expect(page.locator('canvas[data-desktop-input]')).toBeFocused();
+  await page.evaluate(() =>
+    window.anytermFixture.desktopPacket(
+      [
+        8,
+        ...new TextEncoder().encode(
+          JSON.stringify({ reason: 'localTakeover', retryable: false, detail: 'localTakeover' }),
+        ),
+      ],
+      0,
+    ),
+  );
+  await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
+  await expect(page.getByText('Network connection lost.')).toHaveCount(0);
+});
+
+test('a detached session recovers from a failed switch to mini mode without losing its display', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto(
+    '/index.html?session=example&mode=window&protocol=vnc&security=tls#/desktop-window',
+  );
+  await expect.poll(() => calls(page, 'desktop_attach_view')).toHaveLength(1);
+  await page.getByRole('button', { name: 'Desktop controls' }).click();
+  const mini = page.getByRole('button', { name: 'Mini window' });
+  await page.evaluate(() => window.anytermFixture.defer('desktop_update_window_mode'));
+  await mini.press('Enter');
+  await expect(mini).toBeDisabled();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('desktop_update_window_mode', 'DESKTOP_WINDOW_FAILED'),
+  );
+  await expect(mini).toBeEnabled();
+  await expect(page.getByRole('alert')).toContainText('Could not change');
+  await mini.click();
+  await expect(page.getByRole('button', { name: 'Move to window' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Desktop controls' })).toBeFocused();
+  expect(await calls(page, 'desktop_attach_view')).toHaveLength(1);
+  expect(await calls(page, 'desktop_close')).toHaveLength(0);
+});
+
+test('macOS Close Window returns a captured desktop to its tab without disconnecting', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+  });
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto(
+    '/index.html?session=example&mode=mini&protocol=vnc&security=tls#/desktop-window',
+  );
+  const canvas = page.locator('canvas[data-desktop-input]');
+  await canvas.focus();
+  await expect(canvas).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('desktop_return_to_workspace'));
+  await page.keyboard.press('Meta+Shift+w');
+  await page.keyboard.press('Meta+Shift+w');
+  await expect.poll(() => calls(page, 'desktop_return_to_workspace')).toHaveLength(1);
+  await page.evaluate(() =>
+    window.anytermFixture.settle('desktop_return_to_workspace', 'DESKTOP_WINDOW_FAILED'),
+  );
+  await expect(page.getByRole('alert')).toBeVisible();
+  await canvas.press('Meta+Shift+w');
+  await expect.poll(() => calls(page, 'desktop_return_to_workspace')).toHaveLength(2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(await calls(page, 'desktop_close')).toHaveLength(0);
 });

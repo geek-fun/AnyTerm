@@ -347,6 +347,7 @@ export const enUS = {
       RDP_PASSWORD: 'Enter a Windows password or select a password keychain.',
       RDP_AUTH:
         'RDP sign-in failed. Check the account, domain, password and remote access permissions.',
+      RDP_INTERRUPTED: 'The RDP connection closed during setup. Wait a moment, then reconnect.',
       RDP_NLA: 'The server must support RDP with Network Level Authentication.',
       RDP_PROTOCOL: 'The RDP server returned an unsupported session update.',
       SSH_CREDENTIAL_MISSING: 'The selected keychain is unavailable.',
@@ -381,6 +382,7 @@ export const enUS = {
     takeControl: 'Take control',
     switchToViewOnly: 'Switch to view only',
     miniWindow: 'Mini window',
+    windowError: 'Could not change the desktop window. Try again.',
     moveToWindow: 'Move to window',
     returnToWorkspace: 'Return to workspace',
     separateDisplayWindow: 'Open display {index} in window',

@@ -16,6 +16,28 @@ export type DesktopTerminationInfo = {
   detail: string;
 };
 
+// Tauri can resolve the open command before the final channel event is delivered.
+export const terminationFromError = (code: string): DesktopTerminationInfo | undefined => {
+  const prefix = 'DESKTOP_TERMINATED:';
+  if (!code.startsWith(prefix)) return;
+  const reason = code.slice(prefix.length);
+  switch (reason) {
+    case 'localTakeover':
+    case 'serverEnded':
+    case 'permissionRevoked':
+    case 'userDisconnect':
+    case 'networkLoss':
+    case 'tunnelLost':
+    case 'authFailed':
+    case 'unknown':
+      return {
+        reason,
+        detail: reason,
+        retryable: reason === 'networkLoss' || reason === 'tunnelLost',
+      };
+  }
+};
+
 export type DesktopDiagnostics = {
   latencyMs: number | null;
   bytesPerSec: number | null;

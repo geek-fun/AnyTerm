@@ -71,8 +71,6 @@ pub(super) struct DiagnosticsTracker {
     window_start: std::time::Instant,
     frames: u32,
     bytes: u64,
-    last_request: Option<std::time::Instant>,
-    last_latency_ms: Option<u32>,
 }
 
 impl DiagnosticsTracker {
@@ -81,44 +79,37 @@ impl DiagnosticsTracker {
             window_start: std::time::Instant::now(),
             frames: 0,
             bytes: 0,
-            last_request: None,
-            last_latency_ms: None,
         }
     }
 
-    pub(super) fn mark_request(&mut self) {
-        self.last_request = Some(std::time::Instant::now());
+    pub(super) fn timer() -> tokio::time::Interval {
+        let period = Duration::from_secs(1);
+        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer
     }
 
-    pub(super) fn record_frame(&mut self, byte_count: usize) {
+    pub(super) fn record_frame(&mut self) {
         self.frames = self.frames.saturating_add(1);
-        self.bytes = self.bytes.saturating_add(byte_count as u64);
-        if let Some(sent_at) = self.last_request.take() {
-            let ms = sent_at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-            self.last_latency_ms = Some(ms);
-        }
     }
 
     pub(super) fn record_bytes(&mut self, byte_count: usize) {
         self.bytes = self.bytes.saturating_add(byte_count as u64);
     }
 
-    pub(super) fn poll(&mut self) -> Option<DesktopDiagnostics> {
+    pub(super) fn sample(&mut self, observer: Option<&std::net::TcpStream>) -> DesktopDiagnostics {
         let elapsed = self.window_start.elapsed();
-        if elapsed < Duration::from_secs(1) {
-            return None;
-        }
         let secs = elapsed.as_secs_f32().max(0.001);
         let fps = Some(((self.frames as f32 / secs) * 10.0).round() / 10.0);
         let bytes_per_sec = Some(((self.bytes as f64 / f64::from(secs)).round()) as u64);
         self.window_start = std::time::Instant::now();
         self.frames = 0;
         self.bytes = 0;
-        Some(DesktopDiagnostics {
-            latency_ms: self.last_latency_ms,
+        DesktopDiagnostics {
+            latency_ms: observer.and_then(rtt::milliseconds),
             bytes_per_sec,
             fps,
-        })
+        }
     }
 }
 
@@ -128,6 +119,8 @@ pub(super) struct ViewHub {
     init: Option<Vec<u8>>,
     displays: Option<Vec<u8>>,
     mic: Option<Vec<u8>>,
+    transfer: Option<Vec<u8>>,
+    ended: bool,
     clipboard_available: Option<Vec<u8>>,
     view_only: Option<Vec<u8>>,
     diagnostics: Option<Vec<u8>>,
@@ -146,6 +139,8 @@ impl ViewHub {
             Some(1) => self.init = Some(bytes.clone()),
             Some(4) => self.clipboard_available = Some(bytes.clone()),
             Some(5) => self.displays = Some(bytes.clone()),
+            Some(6) => self.transfer = Some(bytes.clone()),
+            Some(8) => self.ended = true,
             Some(7) => self.mic = Some(bytes.clone()),
             Some(9) => self.diagnostics = Some(bytes.clone()),
             Some(10) => self.view_only = Some(bytes.clone()),
@@ -173,11 +168,24 @@ impl ViewHub {
         }
     }
 
+    fn resize(&mut self, width: u16, height: u16) {
+        if let Some(init) = &mut self.init {
+            // Keep the pin and replay the current framebuffer size to new windows.
+            init[1..3].copy_from_slice(&width.to_be_bytes());
+            init[3..5].copy_from_slice(&height.to_be_bytes());
+        }
+        self.displays = None;
+    }
+
     pub(super) fn attach(&mut self, view_id: String, channel: Channel<Response>) -> Result<()> {
+        if self.ended || self.init.is_none() || view_id == "primary" {
+            return Err(Error::other(CLOSED));
+        }
         for cached in [
             &self.init,
             &self.displays,
             &self.clipboard_available,
+            &self.transfer,
             &self.mic,
             &self.view_only,
             &self.diagnostics,
@@ -185,7 +193,9 @@ impl ViewHub {
         .into_iter()
         .flatten()
         {
-            let _ = channel.send(Response::new(cached.clone()));
+            channel
+                .send(Response::new(cached.clone()))
+                .map_err(|_| Error::other(CLOSED))?;
         }
         self.views.insert(view_id, channel);
         Ok(())
@@ -200,6 +210,58 @@ pub(super) fn broadcast(hub: &Arc<Mutex<ViewHub>>, bytes: Vec<u8>) -> Result<()>
     hub.lock()
         .map_err(|_| Error::other(CLOSED))?
         .broadcast(bytes)
+}
+
+fn broadcast_resize(
+    hub: &Arc<Mutex<ViewHub>>,
+    bytes: Vec<u8>,
+    width: u16,
+    height: u16,
+) -> Result<()> {
+    let mut views = hub.lock().map_err(|_| Error::other(CLOSED))?;
+    views.resize(width, height);
+    views.broadcast(bytes)
+}
+
+fn report_driver_error(hub: &Arc<Mutex<ViewHub>>, error: Error) -> Error {
+    use std::io::ErrorKind;
+    let Ok(mut views) = hub.lock() else {
+        return error;
+    };
+    // Handshake failures belong to the setup form. A graceful termination already
+    // supplied a more precise reason, such as a local takeover, to every view.
+    if views.init.is_none() || views.ended {
+        return error;
+    }
+    let reason = match error.kind() {
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::UnexpectedEof
+        | ErrorKind::TimedOut
+        | ErrorKind::NotConnected
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::NetworkDown => TerminationReason::NetworkLoss,
+        _ => TerminationReason::Unknown,
+    };
+    let info = TerminationInfo {
+        reason,
+        retryable: reason.retryable(),
+        detail: reason.as_str().to_owned(),
+    };
+    if reason == TerminationReason::Unknown {
+        // The primary receives the specific protocol error from desktop_open.
+        // An earlier generic end packet would hide it on the connection form.
+        views.detach("primary");
+    }
+    if let Ok(bytes) = packet(8, &info) {
+        let _ = views.broadcast(bytes);
+    }
+    if reason == TerminationReason::NetworkLoss {
+        Error::other(format!("DESKTOP_TERMINATED:{}", reason.as_str()))
+    } else {
+        error
+    }
 }
 
 pub(super) fn emit_termination(hub: &Arc<Mutex<ViewHub>>, info: &TerminationInfo) {
@@ -349,11 +411,7 @@ async fn transport(
                 Error::other("VNC_CONNECT")
             })?;
         stream.set_nodelay(true)?;
-        let observer = if target.profile.protocol == Protocol::Rdp {
-            rtt::observe(&stream)
-        } else {
-            None
-        };
+        let observer = rtt::observe(&stream);
         Ok((
             Box::new(stream),
             format!("{protocol}/direct/{host}/{port}"),
@@ -617,9 +675,11 @@ async fn run(
     ack: Arc<Notify>,
     tx: mpsc::Sender<Vec<Input>>,
     mut input: mpsc::Receiver<Vec<Input>>,
+    observer: Option<std::net::TcpStream>,
 ) -> Result<()> {
     let (reader, mut writer) = tokio::io::split(stream);
-    let mut reader = BufReader::new(reader);
+    // Count encoded RFB bytes consumed, excluding prefetch and expanded RGBA pixels.
+    let mut reader = BufReader::new(reader).take(u64::MAX);
     let send = |bytes: Vec<u8>| broadcast(&views, bytes);
     let mut init = vec![1];
     init.extend(desktop.width.to_be_bytes());
@@ -635,20 +695,36 @@ async fn run(
         },
     )?)?;
     let mut diag = DiagnosticsTracker::new();
-    diag.mark_request();
+    let mut tick = DiagnosticsTracker::timer();
     let fb_width = AtomicU16::new(desktop.width);
     let fb_height = AtomicU16::new(desktop.height);
     writer.write_all(&request(&desktop, true)).await?;
     let sharing = AtomicBool::new(false);
     let receive = async {
         loop {
-            let full = match reader.read_u8().await? {
+            // Only race the first byte. Dropping an in-progress rectangle read would
+            // desynchronize the RFB stream. Incremental requests can stay idle indefinitely.
+            let kind = tokio::select! {
+                _ = tick.tick() => {
+                    diag.record_bytes((u64::MAX - reader.limit()) as usize);
+                    reader.set_limit(u64::MAX);
+                    send(packet(9, &diag.sample(observer.as_ref()))?)?;
+                    await_consumer(&ack).await?;
+                    continue;
+                }
+                kind = reader.read_u8() => kind?,
+            };
+            let full = match kind {
                 0 => {
                     let (frame, resized) = desktop.update(&mut reader).await?;
                     fb_width.store(desktop.width, Ordering::Release);
                     fb_height.store(desktop.height, Ordering::Release);
-                    diag.record_frame(frame.len());
-                    send(frame)?;
+                    diag.record_frame();
+                    if resized {
+                        broadcast_resize(&views, frame, desktop.width, desktop.height)?;
+                    } else {
+                        send(frame)?;
+                    }
                     Some(resized)
                 }
                 2 => continue, // Bell
@@ -660,7 +736,6 @@ async fn run(
                     }
                     let mut bytes = vec![2; length + 1];
                     reader.read_exact(&mut bytes[1..]).await?;
-                    diag.record_bytes(length);
                     if view_only.load(Ordering::Acquire) || !sharing.load(Ordering::Acquire) {
                         continue;
                     }
@@ -671,16 +746,11 @@ async fn run(
             };
             // Keep at most one unconsumed payload in the webview IPC queue.
             await_consumer(&ack).await?;
-            if let Some(stats) = diag.poll() {
-                send(packet(9, &stats)?)?;
-                await_consumer(&ack).await?;
-            }
             if let Some(full) = full {
                 if std::mem::take(&mut desktop.layout_changed) {
                     send(packet(5, &desktop.displays)?)?;
                     await_consumer(&ack).await?;
                 }
-                diag.mark_request();
                 tx.send(vec![Input::Request(request(&desktop, full))])
                     .await
                     .map_err(|_| Error::other(CLOSED))?;
@@ -688,6 +758,8 @@ async fn run(
         }
     };
     let transmit = async {
+        let mut held = std::collections::BTreeSet::new();
+        let mut drag = None;
         while let Some(events) = input.recv().await {
             let mut bytes = Vec::new();
             for event in events {
@@ -697,8 +769,22 @@ async fn run(
                         view_only.store(enabled, Ordering::Release);
                         if enabled {
                             sharing.store(false, Ordering::Release);
+                            // The native lock can overtake key-up or pointer-up in any view.
+                            for keysym in std::mem::take(&mut held) {
+                                Input::Key {
+                                    down: false,
+                                    keysym,
+                                    scan: None,
+                                }
+                                .encode(&mut bytes)?;
+                            }
+                            if let Some((x, y)) = drag.take() {
+                                Input::Pointer { mask: 0, x, y }.encode(&mut bytes)?;
+                            }
+                            writer.write_all(&bytes).await?;
+                            bytes.clear();
                         }
-                        let _ = send(packet(10, &ViewOnlyState { view_only: enabled })?);
+                        send(packet(10, &ViewOnlyState { view_only: enabled })?)?;
                     }
                     Input::RefreshFrame => {
                         let w = fb_width.load(Ordering::Acquire);
@@ -710,6 +796,18 @@ async fn run(
                     }
                     other if locked && other.blocked_in_view_only() => continue,
                     Input::Clipboard { .. } if !sharing.load(Ordering::Acquire) => continue,
+                    Input::Key { keysym, down, .. } => {
+                        if down {
+                            held.insert(keysym);
+                        } else {
+                            held.remove(&keysym);
+                        }
+                        event.encode(&mut bytes)?;
+                    }
+                    Input::Pointer { mask, x, y } => {
+                        drag = (mask != 0).then_some((x, y));
+                        event.encode(&mut bytes)?;
+                    }
                     other => other.encode(&mut bytes)?,
                 }
             }
@@ -848,6 +946,7 @@ pub(crate) async fn desktop_open(
                     ack,
                     tx,
                     input,
+                    observer,
                 )
                 .await
             }
@@ -872,7 +971,7 @@ pub(crate) async fn desktop_open(
         }
     };
     let result = tokio::select! {
-        result = connection => result,
+        result = connection => result.map_err(|error| report_driver_error(&views, error)),
         reason = cancelled => {
             let reason = reason.unwrap_or(TerminationReason::UserDisconnect);
             emit_termination(&views, &TerminationInfo {
@@ -927,42 +1026,66 @@ pub(crate) async fn desktop_set_view_only(
     id: String,
     enabled: bool,
 ) -> std::result::Result<bool, String> {
-    let tx = {
+    set_view_only(&sessions, &id, enabled).await
+}
+
+async fn set_view_only(
+    sessions: &Sessions,
+    id: &str,
+    enabled: bool,
+) -> std::result::Result<bool, String> {
+    let (tx, lock) = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
-        let session = map.get(&id).ok_or(CLOSED)?;
-        session.view_only.store(enabled, Ordering::Release);
-        session.tx.clone()
+        let session = map.get(id).ok_or(CLOSED)?;
+        (session.tx.clone(), session.view_only.clone())
     };
-    let mut events = vec![Input::ViewOnly { enabled }];
+    // Each protocol owns its teardown. Block new input before scheduling the lock,
+    // and let the driver reopen input only when it reaches the unlock in order.
     if enabled {
-        events.push(Input::Sharing { enabled: false });
-        events.push(Input::Microphone { enabled: false });
-        events.push(Input::CancelTransfer);
+        lock.store(true, Ordering::Release);
     }
-    tx.send(events).await.map_err(|_| CLOSED.to_owned())?;
+    tx.send(vec![Input::ViewOnly { enabled }])
+        .await
+        .map_err(|_| CLOSED.to_owned())?;
     Ok(enabled)
 }
 
 #[tauri::command]
 pub(crate) async fn desktop_attach_view(
+    window: tauri::WebviewWindow,
     sessions: State<'_, Sessions>,
     id: String,
     view_id: String,
     output: Channel<Response>,
 ) -> std::result::Result<(), String> {
-    let tx = {
+    if !windows::belongs_to_session(window.label(), &id) {
+        return Err("DESKTOP_WINDOW_INVALID".into());
+    }
+    let (tx, hub) = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
         let session = map.get(&id).ok_or(CLOSED)?;
         session
             .views
             .lock()
             .map_err(|_| CLOSED)?
-            .attach(view_id, output)
+            .attach(view_id.clone(), output)
             .map_err(|_| CLOSED)?;
-        session.tx.clone()
+        (session.tx.clone(), Arc::downgrade(&session.views))
     };
-    let _ = tx.send(vec![Input::RefreshFrame]).await;
-    Ok(())
+    // Closing a native window can destroy the webview without Vue unmounting.
+    // Remove this exact attachment even if the user reopens the same window label.
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            if let Some(hub) = hub.upgrade() {
+                if let Ok(mut views) = hub.lock() {
+                    views.detach(&view_id);
+                }
+            }
+        }
+    });
+    tx.send(vec![Input::RefreshFrame])
+        .await
+        .map_err(|_| CLOSED.to_owned())
 }
 
 #[tauri::command]

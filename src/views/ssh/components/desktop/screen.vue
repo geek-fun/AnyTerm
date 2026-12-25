@@ -38,6 +38,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatBytes } from '@/common/sftp';
+import { isMac } from '@/common/terminalShortcuts';
 import { useLang } from '@/lang';
 import { drawFrame, keysym, scanCode, position, type InputEvent } from './protocol';
 import type { DesktopDiagnostics } from './profiles';
@@ -49,6 +50,8 @@ const props = defineProps<{
   address?: string;
   modeTarget?: string;
   changingMode?: boolean;
+  windowPending?: boolean;
+  windowError?: boolean;
   hidden?: boolean;
   connected: boolean;
   endpoint: string;
@@ -192,6 +195,22 @@ watch(
 
 const key = (event: KeyboardEvent) => {
   if (!props.active || !props.connected) return;
+  // WKWebView consumes the native Close Window accelerator while the canvas owns keys.
+  if (
+    props.isDetachedWindow &&
+    isMac &&
+    event.code === 'KeyW' &&
+    event.metaKey &&
+    event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey
+  ) {
+    if (event.type === 'keydown' && !event.repeat) {
+      release();
+      emit('return-to-workspace');
+    }
+    return;
+  }
   if (selecting.value) {
     if (event.code === 'Escape') choose('all');
     return;
@@ -809,6 +828,8 @@ defineExpose({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    :pending="windowPending"
+                    :disabled="windowPending"
                     :aria-label="$t('desktop.moveToWindow')"
                     :title="$t('desktop.moveToWindow')"
                   >
@@ -847,6 +868,7 @@ defineExpose({
                   type="button"
                   size="sm"
                   variant="outline"
+                  :disabled="windowPending"
                   @click="emit('open-window', windowMode === 'mini' ? 'window' : 'mini')"
                 >
                   {{ $t(windowMode === 'mini' ? 'desktop.moveToWindow' : 'desktop.miniWindow') }}
@@ -855,6 +877,7 @@ defineExpose({
                   type="button"
                   size="sm"
                   variant="outline"
+                  :disabled="windowPending"
                   @click="emit('return-to-workspace')"
                 >
                   {{ $t('desktop.returnToWorkspace') }}
@@ -878,6 +901,7 @@ defineExpose({
         v-if="
           selecting ||
           screenError ||
+          windowError ||
           security === 'plain' ||
           resources.microphone ||
           resources.folder ||
@@ -889,6 +913,9 @@ defineExpose({
       >
         <span v-if="security === 'plain'" class="text-status-warning">{{
           $t('desktop.plain')
+        }}</span>
+        <span v-if="windowError" role="alert" class="text-destructive-text">{{
+          $t('desktop.windowError')
         }}</span>
         <span v-if="selecting" role="status">{{ $t('desktop.selectHint') }}</span>
         <span v-else-if="screenError" role="alert" class="text-destructive-text">{{
