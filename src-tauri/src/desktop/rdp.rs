@@ -2,6 +2,8 @@
 mod clipboard;
 pub(crate) mod devices;
 pub(crate) mod files;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod loopback;
 mod microphone;
 use devices::Devices;
 
@@ -129,6 +131,28 @@ fn config(target: &Target) -> Result<connector::Config> {
     })
 }
 
+fn connection_error(error: connector::ConnectorError) -> Error {
+    use connector::ConnectorErrorKind;
+    use std::error::Error as _;
+    if let Some(io) = error
+        .source()
+        .and_then(|source| source.downcast_ref::<Error>())
+    {
+        return match io.kind() {
+            std::io::ErrorKind::InvalidData => protocol_error(),
+            std::io::ErrorKind::TimedOut => Error::other("VNC_TIMEOUT"),
+            _ => Error::other("RDP_INTERRUPTED"),
+        };
+    }
+    match error.kind() {
+        ConnectorErrorKind::Negotiation(_) => Error::other("RDP_NLA"),
+        ConnectorErrorKind::Credssp(_) | ConnectorErrorKind::AccessDenied => {
+            Error::other("RDP_AUTH")
+        }
+        _ => protocol_error(),
+    }
+}
+
 async fn connect(
     stream: Stream,
     target: Target,
@@ -146,7 +170,10 @@ async fn connect(
     let mut plain = TokioFramed::new(stream);
     let upgrade = ironrdp_tokio::connect_begin(&mut plain, &mut connector)
         .await
-        .map_err(|_| Error::other("RDP_NLA"))?;
+        .map_err(|err| match err.kind() {
+            connector::ConnectorErrorKind::Reason(_) => Error::other("RDP_NLA"),
+            _ => connection_error(err),
+        })?;
     let ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } = &connector.state
     else {
         return Err(protocol_error());
@@ -182,7 +209,7 @@ async fn connect(
     )
     .await
     .and_then(ConnectionOutcome::into_connected)
-    .map_err(|_| Error::other("RDP_AUTH"))?;
+    .map_err(connection_error)?;
     Ok((framed, connected, pin))
 }
 
@@ -388,7 +415,7 @@ async fn drive(
     let mut buttons = 0;
     let mut mic_status = 0;
     let mut diag = super::DiagnosticsTracker::new();
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut tick = super::DiagnosticsTracker::timer();
     loop {
         let results = tokio::select! {
             pdu = framed.read_pdu() => {
@@ -404,11 +431,8 @@ async fn drive(
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
             _ = tick.tick() => {
-                if let Some(mut stats) = diag.poll() {
-                    stats.latency_ms = observer.as_ref().and_then(super::rtt::milliseconds);
-                    send(super::packet(9, &stats)?)?;
-                    super::await_consumer(&ack).await?;
-                }
+                send(super::packet(9, &diag.sample(observer.as_ref()))?)?;
+                super::await_consumer(&ack).await?;
                 Ok(Vec::new())
             }
             Some(messages) = devices.mic.recv() => {
@@ -437,7 +461,7 @@ async fn drive(
                                 release = true;
                                 buttons = 0;
                             }
-                            let _ = send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?);
+                            send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?)?;
                         }
                         Input::RefreshFrame => {
                             let w = pixels.width();
@@ -489,7 +513,7 @@ async fn drive(
                         bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
                     }
                     // The encoded PDU was already counted. RGBA is local rendering traffic.
-                    diag.record_frame(0);
+                    diag.record_frame();
                     send(bytes)?;
                     super::await_consumer(&ack).await?;
                 }
@@ -527,7 +551,12 @@ async fn drive(
                             let mut resize = vec![0, 2, 0, 0, 0, 0];
                             resize.extend(pixels.width().to_be_bytes());
                             resize.extend(pixels.height().to_be_bytes());
-                            send(resize)?;
+                            super::broadcast_resize(
+                                &views,
+                                resize,
+                                pixels.width(),
+                                pixels.height(),
+                            )?;
                             super::await_consumer(&ack).await?;
                             if let Some(displays) = sequence.monitor_layout().and_then(|layout| {
                                 devices::displays(&layout.monitors, desktop_size).ok()
@@ -583,7 +612,7 @@ mod tests {
     use crate::desktop::{Profile, Protocol, ViewHub};
     use tauri::ipc::{Channel, InvokeResponseBody};
 
-    fn fixture() -> Target {
+    pub(super) fn fixture() -> Target {
         Target {
             profile: Profile {
                 id: String::new(),
@@ -653,17 +682,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_negotiation_is_not_a_security_or_login_failure() {
+        use tokio::io::{duplex, AsyncWriteExt};
+        let (client, mut server) = duplex(1024);
+        server.shutdown().await.unwrap();
+        let error = connect(
+            Box::new(client),
+            fixture(),
+            &mut Devices::new(None),
+            async |_, _| panic!("no certificate was received"),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "RDP_INTERRUPTED");
+        let denied =
+            connector::ConnectorError::new("logon", connector::ConnectorErrorKind::AccessDenied);
+        assert_eq!(connection_error(denied).to_string(), "RDP_AUTH");
+    }
+
+    #[tokio::test]
     #[ignore = "requires a local TLS + NLA server and its test certificate"]
     async fn real_rdp_session() {
         let mut target = fixture();
         target.profile.preferences.sound = std::env::var_os("ANYTERM_TEST_RDP_SOUND").is_some();
+        let seconds = std::env::var("ANYTERM_TEST_DESKTOP_SECONDS")
+            .map(|value| value.parse::<u32>().unwrap())
+            .unwrap_or(1);
+        exercise_session(
+            target,
+            std::env::var("ANYTERM_TEST_RDP_CERT").unwrap(),
+            seconds,
+            std::env::var_os("ANYTERM_TEST_RDP_CLIPBOARD").is_some(),
+            std::env::var_os("ANYTERM_TEST_RDP_MEDIA").is_some(),
+        )
+        .await;
+    }
+
+    pub(super) async fn exercise_session(
+        target: Target,
+        pin: String,
+        seconds: u32,
+        text: bool,
+        media: bool,
+    ) {
         let mut devices = Devices::new(None);
-        let media = std::env::var_os("ANYTERM_TEST_RDP_MEDIA").is_some();
         let dir = tempfile::tempdir().unwrap();
         devices.destination = Some(dir.path().to_owned());
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", target.profile.port))
             .await
             .unwrap();
+        let observer = super::super::rtt::observe(&stream);
         let (framed, session, pin) = timeout(
             Duration::from_secs(20),
             connect(
@@ -671,7 +740,7 @@ mod tests {
                 target,
                 &mut devices,
                 async |fingerprint, _| {
-                    assert_eq!(fingerprint, std::env::var("ANYTERM_TEST_RDP_CERT").unwrap());
+                    assert_eq!(fingerprint, pin);
                     Ok(())
                 },
             ),
@@ -718,17 +787,56 @@ mod tests {
             view_only,
             ack.clone(),
             input,
-            None,
+            observer,
         );
         let verify = async {
             assert_eq!(rx.recv().await.unwrap()[0], 1);
             let mut graphics = false;
             let mut clipboard = false;
-            let mut round_trip = !media && std::env::var_os("ANYTERM_TEST_RDP_CLIPBOARD").is_none();
+            let mut round_trip = !media && !text;
             let mut downloading = false;
             let mut sent_image = false;
-            while !graphics || !clipboard || !round_trip {
+            let mut samples = 0;
+            let mut mode_changes = 0;
+            while !graphics || !clipboard || !round_trip || mode_changes < 2 || samples < seconds {
                 let packet = rx.recv().await.unwrap();
+                if packet[0] == 10 {
+                    let state: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                    if state["viewOnly"] == true {
+                        mode_changes = 1;
+                        tx.send(vec![Input::ViewOnly { enabled: false }])
+                            .await
+                            .unwrap();
+                    } else if mode_changes == 1 {
+                        mode_changes = 2;
+                        graphics = false;
+                        tx.send(vec![
+                            Input::Pointer {
+                                x: 77,
+                                y: 86,
+                                mask: 1,
+                            },
+                            Input::Pointer {
+                                x: 77,
+                                y: 86,
+                                mask: 0,
+                            },
+                        ])
+                        .await
+                        .unwrap();
+                    }
+                    continue;
+                }
+                if packet[0] == 9 {
+                    let stats: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                    assert!(stats["bytesPerSec"].is_number() && stats["fps"].is_number());
+                    samples += 1;
+                    if samples >= seconds && mode_changes == 0 && clipboard && round_trip {
+                        tx.send(vec![Input::ViewOnly { enabled: true }])
+                            .await
+                            .unwrap();
+                    }
+                }
                 graphics |= packet.starts_with(&[0, 0]) && packet.len() > 10;
                 if packet == [4, 1] {
                     clipboard = true;
@@ -796,7 +904,7 @@ mod tests {
         };
         tokio::select! {
             result = drive => panic!("session exited early {result:?}"),
-            result = timeout(Duration::from_secs(10), verify) => result.unwrap(),
+            result = timeout(Duration::from_secs(u64::from(seconds) + 15), verify) => result.unwrap(),
         }
     }
 }

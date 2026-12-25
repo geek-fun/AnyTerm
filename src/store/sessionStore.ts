@@ -932,7 +932,11 @@ export const useSessionStore = defineStore('terminalSessions', {
         }
       }
       session.error = details?.error;
-      if (details?.termination !== undefined) session.termination = details.termination;
+      if (isDesktopSession(session) && status === 'connected') {
+        session.termination = undefined;
+        session.restoreKind = 'fresh';
+        session.displayWindows = [];
+      } else if (details?.termination !== undefined) session.termination = details.termination;
       if (status === 'disconnected' || status === 'error') {
         const tab = this.tabs.find(entry => entry.id === session.tabId);
         if (tab) tab.broadcast = false;

@@ -9,7 +9,12 @@ import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
 import DesktopSetup from './setup.vue';
 import { latin1, type InputEvent } from './protocol';
-import type { DesktopDiagnostics, DesktopTerminationInfo, Target } from './profiles';
+import {
+  terminationFromError,
+  type DesktopDiagnostics,
+  type DesktopTerminationInfo,
+  type Target,
+} from './profiles';
 
 const props = defineProps<{
   initialSession: string;
@@ -43,6 +48,8 @@ const termination = ref<DesktopTerminationInfo | undefined>(props.sessionRecord?
 const windowMode = ref<DesktopWindowMode>(props.sessionRecord?.windowMode ?? 'embedded');
 const detachedLabel = ref<string | null>(props.sessionRecord?.detachedWindowLabel ?? null);
 
+const windowPending = ref(false);
+const windowError = ref(false);
 let current = '';
 let queue: InputEvent[] = [];
 let sending = false;
@@ -73,6 +80,7 @@ const syncStoreStatus = (
 
 const stop = (reason = '', termInfo?: DesktopTerminationInfo) => {
   const id = current;
+  windowPending.value = windowError.value = false;
   autoConnect.value = changingMode.value = false;
   current = '';
   queue = [];
@@ -122,7 +130,8 @@ const input = async (events: InputEvent[]) => {
     // A mode change in another window can overtake input already in flight.
     if (id === current) {
       queue = [];
-      if (String(error) !== 'DESKTOP_VIEW_ONLY') stop('VNC_CLOSED');
+      if ((error instanceof Error ? error.message : String(error)) !== 'DESKTOP_VIEW_ONLY')
+        stop('VNC_CLOSED');
     }
   } finally {
     if (id === current) sending = false;
@@ -143,7 +152,10 @@ const toggleViewOnly = async () => {
 };
 
 const openNativeWindow = async (mode: 'mini' | 'window', displayId?: number) => {
-  if (!connected.value || !current) return;
+  const id = current;
+  if (!connected.value || !id || windowPending.value) return;
+  windowPending.value = true;
+  windowError.value = false;
   const title =
     [
       ...new Set(
@@ -156,11 +168,12 @@ const openNativeWindow = async (mode: 'mini' | 'window', displayId?: number) => 
     ].join(' · ') || 'Desktop';
   try {
     const label = await invoke<string>('desktop_open_window', {
-      sessionId: current,
+      sessionId: id,
       mode,
       title,
       displayId: displayId ?? null,
     });
+    if (current !== id) return;
     if (displayId != null) {
       if (props.sessionRecord) {
         sessionStore.addDesktopDisplayWindow(props.sessionRecord.id, displayId, label);
@@ -173,24 +186,44 @@ const openNativeWindow = async (mode: 'mini' | 'window', displayId?: number) => 
       }
     }
   } catch {
-    // Keep embedded view intact if native window creation fails.
+    if (current === id) windowError.value = true;
+  } finally {
+    if (current === id) windowPending.value = false;
+  }
+};
+
+type DesktopWindowEvent = { sessionId: string; windowLabel: string };
+
+const restoreEmbedded = async ({ sessionId, windowLabel }: DesktopWindowEvent) => {
+  if (sessionId !== current) return;
+  if (props.sessionRecord) {
+    sessionStore.removeDesktopDisplayWindow(props.sessionRecord.id, windowLabel);
+  }
+  if (detachedLabel.value !== windowLabel) return;
+  detachedLabel.value = null;
+  windowMode.value = 'embedded';
+  windowError.value = false;
+  await nextTick();
+  if (sessionId === current && props.active && props.focusedPane && connected.value) {
+    screen.value?.focus();
   }
 };
 
 const returnToWorkspace = async () => {
   const windowLabel = detachedLabel.value;
-  windowMode.value = 'embedded';
-  detachedLabel.value = null;
-  if (props.sessionRecord) {
-    sessionStore.setDesktopWindowMode(props.sessionRecord.id, 'embedded', null);
+  const id = current;
+  if (!windowLabel || !id || windowPending.value) return;
+  windowPending.value = true;
+  windowError.value = false;
+  try {
+    await invoke('desktop_return_to_workspace', { windowLabel, sessionId: id });
+  } catch {
+    if (id === current) windowError.value = true;
+    return;
+  } finally {
+    if (id === current) windowPending.value = false;
   }
-  if (windowLabel && current) {
-    await invoke('desktop_return_to_workspace', { windowLabel, sessionId: current }).catch(
-      () => {},
-    );
-  }
-  await nextTick();
-  if (props.active && connected.value) screen.value?.focus();
+  await restoreEmbedded({ sessionId: id, windowLabel });
 };
 
 const recoverWindows = async () => {
@@ -339,7 +372,7 @@ const connect = (target: Target, label: string) => {
       if (current !== id) return;
       const code = err instanceof Error ? err.message : String(err);
       current = '';
-      stop(code);
+      stop(code, terminationFromError(code));
     });
 };
 
@@ -347,34 +380,15 @@ const isDetachedToNativeWindow = computed(() => connected.value && windowMode.va
 
 onMounted(async () => {
   if (isTauri()) {
-    unlistenClosed = await listen<{
-      windowLabel: string;
-      sessionId: string;
-      displayId?: number | null;
-    }>('desktop-window-closed', ({ payload }) => {
-      if (payload.sessionId !== current) return;
-      if (props.sessionRecord) {
-        sessionStore.removeDesktopDisplayWindow(props.sessionRecord.id, payload.windowLabel);
-      }
-      if (detachedLabel.value === payload.windowLabel) {
-        detachedLabel.value = null;
-        windowMode.value = 'embedded';
-      }
-    }).catch(() => undefined);
-    unlistenReturned = await listen<{
-      windowLabel: string;
-      sessionId: string;
-      displayId?: number | null;
-    }>('desktop-window-returned', ({ payload }) => {
-      if (payload.sessionId !== current) return;
-      if (detachedLabel.value === payload.windowLabel) {
-        detachedLabel.value = null;
-        windowMode.value = 'embedded';
-        if (props.sessionRecord) {
-          sessionStore.setDesktopWindowMode(props.sessionRecord.id, 'embedded', null);
-        }
-      }
-    }).catch(() => undefined);
+    const restore = ({ payload }: { payload: DesktopWindowEvent }) => {
+      void restoreEmbedded(payload);
+    };
+    unlistenClosed = await listen<DesktopWindowEvent>('desktop-window-closed', restore).catch(
+      () => undefined,
+    );
+    unlistenReturned = await listen<DesktopWindowEvent>('desktop-window-returned', restore).catch(
+      () => undefined,
+    );
   }
 
   ready.value = true;
@@ -471,8 +485,17 @@ defineExpose({
         {{ $t(windowMode === 'mini' ? 'desktop.miniWindow' : 'desktop.moveToWindow') }}
         <template v-if="viewOnly"> · {{ $t('desktop.viewOnly') }}</template>
       </p>
+      <p v-if="windowError" role="alert" class="text-xs text-destructive-text">
+        {{ $t('desktop.windowError') }}
+      </p>
       <div class="flex flex-wrap justify-center gap-2">
-        <Button type="button" size="sm" @click="returnToWorkspace">
+        <Button
+          type="button"
+          size="sm"
+          :pending="windowPending"
+          :disabled="windowPending"
+          @click="returnToWorkspace"
+        >
           {{ $t('desktop.returnToWorkspace') }}
         </Button>
         <Button type="button" size="sm" variant="outline" @click="recoverWindows">
@@ -484,6 +507,8 @@ defineExpose({
     <DesktopScreen
       ref="screen"
       :mode-target="modeTarget"
+      :window-pending="windowPending"
+      :window-error="windowError"
       :address="address"
       :focused-pane="focusedPane"
       :changing-mode="changingMode"
