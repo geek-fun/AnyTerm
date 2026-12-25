@@ -1148,7 +1148,7 @@
     </Dialog>
 
     <Dialog :open="!!sshPicker" @update:open="open => !open && (sshPicker = null)">
-      <DialogContent>
+      <DialogContent mobile="sheet">
         <DialogHeader>
           <DialogTitle>
             {{
@@ -1187,7 +1187,7 @@
     </Dialog>
 
     <Dialog :open="quickSshOpen" @update:open="open => !open && (quickSshOpen = false)">
-      <DialogContent>
+      <DialogContent mobile="sheet">
         <DialogHeader>
           <DialogTitle>{{ $t('sessions.quickConnect') }} · SSH</DialogTitle>
           <DialogDescription>{{ $t('sessions.quickConnectNote') }}</DialogDescription>

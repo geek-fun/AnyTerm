@@ -239,6 +239,7 @@ const submit = async () => {
       >
       <Button
         v-else-if="action !== 'unlock' && action !== 'setup'"
+        data-page-cancel
         type="button"
         variant="outline"
         :disabled="vault.busy"

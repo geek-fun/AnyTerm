@@ -127,9 +127,9 @@ test('add dialog titles reuse action icons and their fields have one focus strok
       .getByRole('heading', { name: 'Add host' })
       .locator('svg.lucide-server[aria-hidden="true"]'),
   ).toBeVisible();
-  await expectSingleFocus(host.getByRole('textbox', { name: 'Name', exact: true }));
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Display name', exact: true }));
   await page.keyboard.press('Tab');
-  await expectSingleFocus(host.getByRole('textbox', { name: 'Default address', exact: true }));
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Host address', exact: true }));
   await page.keyboard.press('Escape');
   await expect(host).toBeHidden();
   await expect(add).toBeFocused();
@@ -198,7 +198,10 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
     await page.getByRole('menuitem', { name: addHost, exact: true }).click();
 
     const host = page.getByRole('dialog', { name: addHost, exact: true });
-    await host.getByRole('button', { name: language === 'zhCN' ? '添加 SSH' : 'Add SSH' }).click();
+    await host
+      .getByRole('button', { name: language === 'zhCN' ? '添加连接' : 'Add connection' })
+      .click();
+    await page.getByRole('menuitem', { name: /SSH/ }).click();
     await host.getByRole('combobox', { name: authentication }).click();
     await page.getByRole('option', { name: savedKey, exact: true }).click();
     const action = host.getByRole('button', { name: addKeychain, exact: true });
@@ -485,7 +488,8 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   await addHostItem.click();
 
   const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
-  await dialog.getByRole('button', { name: 'Add SSH' }).click();
+  await dialog.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByRole('menuitem', { name: /SSH/ }).click();
   const routeTab = dialog.getByRole('tab', { name: 'Route', exact: true });
   await expectPointer(routeTab);
   await routeTab.click();

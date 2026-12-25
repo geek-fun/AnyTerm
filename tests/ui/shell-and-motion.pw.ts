@@ -255,7 +255,8 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
   await page.getByRole('button', { name: 'Add or transfer hosts' }).click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
-  await dialog.getByRole('button', { name: 'Add SSH' }).click();
+  await dialog.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByRole('menuitem', { name: /SSH/ }).click();
   const tabsPill = dialog.locator('.tabs-liquid-pill');
   await expect(tabsPill).toBeVisible();
   const tabLeft = await tabsPill.evaluate(el => el.getBoundingClientRect().left);

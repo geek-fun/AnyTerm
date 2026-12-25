@@ -7,6 +7,7 @@
 </template>
 
 <script setup lang="ts">
+import { useMobileNavigation } from '@/composables/useMobileNavigation';
 import { touchTerminal } from '@/composables/usePlatform';
 import MobileAccount from '@/mobile/MobileAccount.vue';
 import { useI18n } from 'vue-i18n';
@@ -15,6 +16,7 @@ import { useUpdateStore } from '@/store/updateStore';
 import SshAuthDialog from '@/views/ssh/components/ssh-auth-dialog.vue';
 import AppProvider from './components/AppProvider.vue';
 
+useMobileNavigation();
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();

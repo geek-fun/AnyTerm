@@ -1,4 +1,5 @@
 type Fixture = {
+  androidBack: () => void;
   calls: string[];
   updateChecks: boolean[];
   setUpdate: (_update: { rid: number; version: string; notes: string } | null) => void;
@@ -655,7 +656,15 @@ export const installDesktopFixture = ({
     requests,
   });
 
+  let backListener: { id: number; index: number } | undefined;
   window.anytermFixture = {
+    androidBack: () => {
+      if (!backListener) throw new Error('No Android back listener');
+      callbacks.get(backListener.id)?.({
+        index: backListener.index++,
+        message: { canGoBack: false },
+      });
+    },
     calls,
     updateChecks,
     setUpdate: value => {
@@ -800,6 +809,7 @@ export const installDesktopFixture = ({
           patterns?: string[];
           diagnostics?: boolean;
           handler?: number;
+          channelId?: number;
           event?: string;
           approvedSessionId?: string | null;
           access?: typeof access;
@@ -2223,6 +2233,15 @@ export const installDesktopFixture = ({
           case 'plugin:window|is_maximized':
           case 'plugin:window|is_fullscreen':
             return false;
+          case 'plugin:app|register_listener':
+            if (args.event === 'back-button') {
+              backListener = { id: (args.handler as unknown as { id: number }).id, index: 0 };
+            }
+            return;
+          case 'plugin:app|remove_listener':
+            if (args.event === 'back-button' && args.channelId === backListener?.id)
+              backListener = undefined;
+            return;
           case 'plugin:app|version':
             return '0.0.0-test';
           default:

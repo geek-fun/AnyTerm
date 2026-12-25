@@ -1,7 +1,9 @@
 <template>
   <Dialog :open="show" @update:open="setOpen">
     <DialogContent
-      class="host-editor-dialog flex max-h-[calc(100dvh-1.5rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-6"
+      mobile="page"
+      :mobile-dirty="phone && hostDirty"
+      class="host-editor-dialog flex max-h-[calc(100dvh-1.5rem)] flex-col gap-3 max-w-xl overflow-hidden p-4 sm:p-6"
       :show-close="!saving"
       :aria-describedby="undefined"
       @open-auto-focus="focusName"
@@ -16,21 +18,32 @@
 
       <div
         id="host-connection-form"
-        class="grid min-h-0 flex-1 gap-4 overflow-y-auto pe-1"
+        class="grid min-h-0 flex-1 gap-4 overflow-y-auto"
         @keydown.enter="onFormEnter"
+        @input="clearFeedback"
       >
         <!-- Machine identity entered once -->
         <section class="editor-machine grid gap-3">
           <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div class="grid gap-1.5">
-              <Label for="conn-name">{{ $t('ssh.name') }}</Label>
+              <Label for="conn-name">{{ $t('home.displayName') }}</Label>
               <Input
                 id="conn-name"
                 v-model="draft.name"
+                :aria-describedby="fieldErrors.name ? 'name-error' : undefined"
                 :disabled="busy"
                 :aria-invalid="fieldErrors.name ? 'true' : undefined"
                 required
+                @input="fieldErrors.name = undefined"
               />
+              <p
+                v-if="fieldErrors.name"
+                id="name-error"
+                role="alert"
+                class="text-xs text-destructive-text"
+              >
+                {{ fieldErrors.name }}
+              </p>
             </div>
             <div class="grid gap-1.5">
               <Label for="host-address">{{ $t('home.defaultAddress') }}</Label>
@@ -40,12 +53,36 @@
                 :disabled="busy"
                 :aria-invalid="fieldErrors.address ? 'true' : undefined"
                 spellcheck="false"
-                placeholder="ws-03.example"
+                :placeholder="$t('home.addressHint')"
+                :aria-describedby="fieldErrors.address ? 'address-error' : undefined"
+                @input="fieldErrors.address = undefined"
               />
+              <p
+                v-if="fieldErrors.address"
+                id="address-error"
+                role="alert"
+                class="text-xs text-destructive-text"
+              >
+                {{ fieldErrors.address }}
+              </p>
             </div>
           </div>
-
-          <div class="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:items-end">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="disclosure"
+            :aria-expanded="showOrg"
+            aria-controls="host-organization"
+            @click="showOrg = !showOrg"
+          >
+            <ChevronRight :size="14" aria-hidden="true" />
+            {{ $t('home.organizeHost') }}
+            <span v-if="!showOrg && organizationSummary" class="truncate text-muted-foreground">{{
+              organizationSummary
+            }}</span>
+          </Button>
+          <div v-if="showOrg" id="host-organization" class="grid gap-3">
             <div class="grid gap-1.5">
               <Label for="host-environment">{{ $t('home.environment') }}</Label>
               <Select
@@ -66,22 +103,6 @@
                 </SelectContent>
               </Select>
             </div>
-            <div class="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                :aria-expanded="showOrg"
-                @click="showOrg = !showOrg"
-              >
-                <Folder :size="14" aria-hidden="true" />
-                {{ $t('hostLibrary.organization') }}
-              </Button>
-              <DesktopCertificates v-if="!touchTerminal" />
-            </div>
-          </div>
-
-          <div v-if="showOrg" class="rounded-md border border-border bg-surface p-3">
             <HostOrganization
               v-model:group="groupInput"
               v-model:tags="tagsInput"
@@ -101,225 +122,607 @@
           </p>
         </section>
 
-        <!-- Undo bar for draft removals before save -->
-        <div
-          v-if="lastRemoved"
-          class="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 text-xs"
-          role="status"
-        >
-          <span>{{ $t('home.undoRemove', { name: connectionTitle(lastRemoved.conn) }) }}</span>
-          <Button type="button" size="sm" variant="outline" @click="undoRemove">
-            {{ $t('home.undo') }}
-          </Button>
-        </div>
-
-        <!-- Additive protocol sections: SSH · Terminal, RDP · Remote desktop, VNC · Screen sharing -->
-        <section class="grid gap-3" :aria-label="$t('home.connections')">
-          <div
-            v-for="section in protocolSections"
-            :key="section.protocol"
-            class="protocol-section rounded-md border border-border bg-card"
-            :data-protocol="section.protocol"
-          >
-            <header class="protocol-header flex items-center justify-between gap-2 px-3 py-2">
-              <div class="flex min-w-0 items-center gap-2">
-                <component
-                  :is="section.icon"
-                  :size="15"
-                  class="shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span class="text-sm font-medium">{{ $t(section.titleKey) }}</span>
-                <Badge v-if="connectionsFor(section.protocol).length" variant="secondary">
-                  {{ connectionsFor(section.protocol).length }}
-                </Badge>
-                <Badge
-                  v-if="section.protocol !== 'ssh' && !accountStatus?.ultimate"
-                  variant="outline"
-                  class="text-[11px]"
-                >
-                  Ultimate
-                </Badge>
-              </div>
-              <Button
-                :id="`add-conn-${section.protocol}`"
-                type="button"
-                size="sm"
-                variant="outline"
-                :disabled="busy"
-                @click="addConnection(section.protocol)"
+        <section class="connections min-w-0" aria-labelledby="connections-title">
+          <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
+            <div class="contents min-w-0 sm:block">
+              <h3 id="connections-title" class="text-sm font-semibold">
+                {{ $t('home.connectionMethods') }}
+              </h3>
+              <p
+                v-if="!touchTerminal && visibleConnections.length < 2"
+                id="connections-help"
+                class="col-span-2 mt-1 text-xs text-muted-foreground"
               >
-                <Plus :size="14" aria-hidden="true" />
-                {{
-                  $t(
-                    connectionsFor(section.protocol).length && section.protocol === 'ssh'
-                      ? 'home.addAnotherAccount'
-                      : section.addKey,
-                  )
-                }}
-              </Button>
-            </header>
-
-            <div
-              v-if="
-                section.protocol !== 'ssh' &&
-                !accountStatus?.ultimate &&
-                connectionsFor(section.protocol).length
-              "
-              class="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground"
-            >
-              <span>{{ $t('desktop.ultimate') }}</span>
-              <Button
-                type="button"
-                size="sm"
-                variant="link"
-                class="h-auto p-0 text-xs"
-                @click="openAccount"
-              >
-                {{ $t('account.open') }}
-              </Button>
+                {{ $t('home.addMethodsHelp') }}
+              </p>
             </div>
-
-            <div
-              v-if="connectionsFor(section.protocol).length"
-              class="divide-y divide-border border-t border-border"
+            <Button
+              v-if="touchTerminal"
+              id="add-connection"
+              type="button"
+              variant="outline"
+              size="sm"
+              class="col-start-2 row-start-1 gap-1.5"
+              :disabled="busy"
+              @click="addSsh"
             >
-              <div
-                v-for="conn in connectionsFor(section.protocol)"
-                :key="conn.id"
-                class="conn-item"
-                :data-conn-id="conn.id"
-                :data-expanded="expandedId === conn.id || undefined"
-              >
-                <div
-                  class="conn-summary flex flex-wrap items-center justify-between gap-2 px-3 py-1.5"
+              <Plus :size="14" aria-hidden="true" /> {{ $t('home.addSsh') }}
+            </Button>
+            <DropdownMenu v-else>
+              <DropdownMenuTrigger as-child>
+                <Button
+                  id="add-connection"
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  class="col-start-2 row-start-1 gap-1.5"
+                  :aria-describedby="visibleConnections.length < 2 ? 'connections-help' : undefined"
+                  :disabled="busy"
                 >
-                  <button
-                    type="button"
-                    class="ui-pressable flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-start"
-                    :aria-expanded="expandedId === conn.id"
-                    @click="toggleExpand(conn.id)"
+                  <Plus :size="14" aria-hidden="true" /> {{ $t('home.addConnection') }}
+                  <ChevronDown :size="13" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" class="min-w-52" @close-auto-focus="onAddMenuClose">
+                <DropdownMenuItem
+                  v-for="protocol in protocols"
+                  :key="protocol"
+                  @select="selectProtocol(protocol)"
+                >
+                  <component :is="protocolIcons[protocol]" :size="15" aria-hidden="true" />
+                  {{ protocol.toUpperCase() }} · {{ $t(descriptions[protocol]) }}
+                  <span
+                    v-if="protocol !== 'ssh' && !accountStatus?.ultimate"
+                    class="ms-auto text-xs text-muted-foreground"
+                    >Ultimate</span
                   >
-                    <ChevronDown
-                      v-if="expandedId === conn.id"
-                      :size="14"
-                      class="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <ChevronRight
-                      v-else
-                      :size="14"
-                      class="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <div class="min-w-0 flex-1">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <strong class="truncate text-sm font-medium">{{
-                          connectionTitle(conn)
-                        }}</strong>
-                        <span class="font-mono text-xs text-muted-foreground">
-                          {{ effectiveDestination(conn) }}
-                        </span>
-                        <Badge v-if="conn.repairIssue" variant="destructive" class="text-[11px]">
-                          {{ $t('home.needsRepair') }}
-                        </Badge>
-                        <Badge
-                          v-else-if="connectionErrors[conn.id]"
-                          variant="destructive"
-                          class="text-[11px]"
-                        >
-                          {{ connectionErrors[conn.id] }}
-                        </Badge>
-                      </div>
-                      <p class="truncate text-xs text-muted-foreground">
-                        {{ routeLabel(conn) }} · {{ credentialLabel(conn) }}
-                      </p>
-                    </div>
-                  </button>
-                  <div class="flex shrink-0 items-center gap-1">
-                    <Button
-                      v-if="conn.protocol === 'ssh'"
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      :disabled="busy || !!conn.repairIssue || isUnsupportedMobileAuth(conn)"
-                      :pending="testingConnId === conn.id"
-                      :pending-label="$t('home.testing')"
-                      @click="testSshConn(conn)"
-                    >
-                      {{ $t('ssh.test') }}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      :disabled="busy"
-                      @click="toggleExpand(conn.id)"
-                    >
-                      {{ $t(expandedId === conn.id ? 'vault.finish' : 'common.edit') }}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      class="text-destructive-text"
-                      :aria-label="`${$t('common.remove')} ${connectionTitle(conn)}`"
-                      :disabled="busy"
-                      @click="removeConnection(conn)"
-                    >
-                      <Trash2 :size="14" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-
-                <!-- Expanded connection fields -->
-                <div
-                  v-if="expandedId === conn.id"
-                  class="conn-body grid gap-3 border-t border-border bg-surface/60 px-3 py-3"
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <div
+            v-if="visibleConnections.length"
+            class="mt-3 divide-y divide-border border-t border-border"
+          >
+            <div
+              v-for="conn in visibleConnections"
+              :key="conn.id"
+              class="connection-entry"
+              :data-protocol="conn.protocol"
+              :data-expanded="expandedId === conn.id || undefined"
+            >
+              <div class="flex min-w-0 items-center gap-1 py-1">
+                <button
+                  :id="'edit-conn-' + conn.id"
+                  type="button"
+                  class="connection-heading ui-pressable"
+                  :disabled="busy"
+                  :aria-expanded="phone ? undefined : expandedId === conn.id"
+                  :aria-controls="'fields-' + conn.id"
+                  @click="toggleExpand(conn.id)"
                 >
-                  <p v-if="conn.repairIssue" class="text-xs text-destructive-text" role="alert">
-                    {{ $t('home.repairHelp', { issue: conn.repairIssue }) }}
-                  </p>
-                  <label v-if="conn.repairIssue" class="flex items-start gap-2 text-xs">
-                    <input
-                      v-model="confirmedRepairs"
-                      type="checkbox"
-                      :value="conn.id"
-                      :disabled="busy"
-                    />
-                    {{ $t('home.confirmRepair') }}
-                  </label>
+                  <component
+                    :is="protocolIcons[conn.protocol]"
+                    :size="16"
+                    aria-hidden="true"
+                    class="shrink-0"
+                  />
+                  <span class="min-w-0 flex-1">
+                    <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span class="font-semibold">{{ conn.protocol.toUpperCase() }}</span>
+                      <span class="truncate text-muted-foreground">{{ connectionName(conn) }}</span>
+                      <Badge v-if="conn.repairIssue" variant="destructive">{{
+                        $t('home.needsRepair')
+                      }}</Badge>
+                    </span>
+                    <span
+                      v-if="connectionSummary(conn)"
+                      class="block truncate text-xs text-muted-foreground"
+                      :title="connectionSummary(conn)"
+                      >{{ connectionSummary(conn) }}</span
+                    >
+                  </span>
+                  <ChevronRight
+                    class="shrink-0 text-muted-foreground"
+                    :size="15"
+                    aria-hidden="true"
+                  />
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="text-muted-foreground hover:text-destructive-text"
+                  :aria-label="$t('home.removeMethod', { name: removalName(conn) })"
+                  :disabled="busy"
+                  @click="removeConnection(conn)"
+                >
+                  <Trash2 :size="15" aria-hidden="true" />
+                </Button>
+              </div>
+              <HostConnectionPanel
+                v-if="expandedId === conn.id"
+                :id="'fields-' + conn.id"
+                :busy="busy"
+                :target="draft.name.trim() || draft.address.trim()"
+                :initial-focus="panelFocus"
+                class="conn-body grid min-w-0 gap-3 pb-3 pt-1"
+                :aria-describedby="connectionErrors[conn.id] ? 'error-' + conn.id : undefined"
+                @back="returnToHost(conn.id)"
+                @input="clearFeedback"
+              >
+                <p v-if="conn.repairIssue" class="text-xs text-destructive-text" role="alert">
+                  {{ $t('home.repairHelp', { issue: conn.repairIssue }) }}
+                </p>
+                <label v-if="conn.repairIssue" class="flex items-start gap-2 text-xs">
+                  <input
+                    v-model="confirmedRepairs"
+                    type="checkbox"
+                    :value="conn.id"
+                    :disabled="busy"
+                  />
+                  {{ $t('home.confirmRepair') }}
+                </label>
+                <p
+                  v-if="connectionErrors[conn.id]"
+                  :id="'error-' + conn.id"
+                  role="alert"
+                  class="text-sm text-destructive-text"
+                >
+                  {{ connectionErrors[conn.id] }}
+                </p>
 
-                  <!-- Common label, host override, port -->
-                  <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5.5rem]">
-                    <div class="grid gap-1">
-                      <Label :for="`conn-label-${conn.id}`">{{ $t('home.connectionLabel') }}</Label>
-                      <Input
-                        :id="`conn-label-${conn.id}`"
-                        v-model="conn.label"
+                <template v-if="conn.protocol === 'ssh'">
+                  <Tabs v-model="sshSubTab" class="grid min-w-0 gap-1">
+                    <TabsList class="login-tabs h-auto w-full flex-wrap justify-start">
+                      <TabsTrigger value="login">{{ $t('home.signInTab') }}</TabsTrigger>
+                      <TabsTrigger value="route">{{ $t('sshRoute.title') }}</TabsTrigger>
+                      <TabsTrigger value="advanced">{{ $t('home.optionsTab') }}</TabsTrigger>
+                      <TabsTrigger v-if="!phone && isSavedConnection(conn.id)" value="forwarding">
+                        {{ $t('forwarding.title') }}
+                      </TabsTrigger>
+                      <TabsTrigger value="ai">{{ $t('assistant.hostTab') }}</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="login" class="grid gap-3">
+                      <div class="account-row">
+                        <div class="grid gap-1">
+                          <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
+                          <Input
+                            :id="`conn-user-${conn.id}`"
+                            v-model="conn.username"
+                            :disabled="busy"
+                            :placeholder="linkedKeychain(conn)?.username || ''"
+                            spellcheck="false"
+                          />
+                        </div>
+                        <div class="grid gap-1">
+                          <Label :for="`conn-port-${conn.id}`">{{ $t('ssh.port') }}</Label>
+                          <Input
+                            :id="`conn-port-${conn.id}`"
+                            v-model.number="conn.port"
+                            type="number"
+                            min="1"
+                            max="65535"
+                            :disabled="busy"
+                            required
+                          />
+                        </div>
+                      </div>
+                      <div class="grid gap-3 sm:grid-cols-2">
+                        <div class="grid gap-1">
+                          <Label for="conn-method">{{ $t('sshAuth.method') }}</Label>
+                          <Select
+                            :model-value="conn.authMethod"
+                            :disabled="busy"
+                            @update:model-value="val => changeSshMethod(conn, val as SshAuthMethod)"
+                          >
+                            <SelectTrigger id="conn-method">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem
+                                v-if="isUnsupportedMobileAuth(conn)"
+                                :value="conn.authMethod"
+                                disabled
+                              >
+                                {{ $t(`sshAuth.${conn.authMethod}`) }}
+                              </SelectItem>
+                              <SelectItem v-for="m in availableSshMethods" :key="m" :value="m">
+                                {{ $t(`sshAuth.${m}`) }}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div
+                          v-if="!isUnsupportedMobileAuth(conn) && conn.authMethod !== 'agent'"
+                          class="grid gap-1"
+                        >
+                          <Label for="conn-keychain">
+                            {{
+                              $t(
+                                conn.authMethod === 'keyFile'
+                                  ? 'sshAuth.passphraseKeychain'
+                                  : conn.authMethod === 'keyboardInteractive'
+                                    ? 'sshAuth.otpKeychain'
+                                    : 'home.keychain',
+                              )
+                            }}
+                          </Label>
+                          <div class="flex items-center gap-2">
+                            <Select
+                              :model-value="conn.secretId || '__prompt__'"
+                              :disabled="busy"
+                              @update:model-value="
+                                val => (conn.secretId = val === '__prompt__' ? null : String(val))
+                              "
+                            >
+                              <SelectTrigger id="conn-keychain" class="min-w-0 flex-1">
+                                <SelectValue :placeholder="$t('home.chooseKeychain')" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem
+                                  v-if="conn.authMethod !== 'savedKey'"
+                                  value="__prompt__"
+                                >
+                                  {{
+                                    $t(
+                                      conn.authMethod === 'password'
+                                        ? 'home.askOnConnect'
+                                        : 'sshAuth.none',
+                                    )
+                                  }}
+                                </SelectItem>
+                                <SelectItem
+                                  v-for="secret in matchingKeychainsFor(conn)"
+                                  :key="secret.id"
+                                  :value="secret.id"
+                                >
+                                  {{ secret.name }}
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <Tooltip>
+                              <TooltipTrigger as-child>
+                                <Button
+                                  id="host-add-keychain"
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  :aria-label="$t('home.addKeychain')"
+                                  :disabled="busy"
+                                  @click="requestAddKeychain(conn)"
+                                >
+                                  <Plus :size="15" aria-hidden="true" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>{{ $t('home.addKeychain') }}</TooltipContent>
+                            </Tooltip>
+                          </div>
+                        </div>
+                      </div>
+                      <p
+                        v-if="isUnsupportedMobileAuth(conn)"
+                        role="alert"
+                        class="text-xs text-destructive-text"
+                      >
+                        {{ $t('sshAuth.desktopOnly') }}
+                      </p>
+
+                      <div
+                        v-if="!touchTerminal && conn.authMethod === 'keyFile'"
+                        class="grid gap-1"
+                      >
+                        <Label :for="`conn-key-file`">{{ $t('sshAuth.identityFile') }}</Label>
+                        <div class="flex gap-2">
+                          <Input
+                            id="conn-key-file"
+                            :model-value="conn.identityFile ?? ''"
+                            :disabled="busy"
+                            @update:model-value="val => (conn.identityFile = String(val) || null)"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            :disabled="busy"
+                            @click="browseKeyFile(conn)"
+                          >
+                            {{ $t('sshAuth.browse') }}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div v-if="!touchTerminal && conn.authMethod === 'agent'" class="grid gap-2">
+                        <div class="grid gap-1">
+                          <Label for="conn-agent-socket">{{ $t('sshAuth.agentSocket') }}</Label>
+                          <div class="flex gap-2">
+                            <Input
+                              id="conn-agent-socket"
+                              :model-value="conn.agentSocket ?? ''"
+                              :disabled="busy"
+                              :placeholder="$t('sshAuth.systemAgent')"
+                              @update:model-value="val => (conn.agentSocket = String(val) || null)"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              :disabled="busy || loadingAgentKeys === conn.id"
+                              @click="loadAgentKeys(conn)"
+                            >
+                              {{ $t('sshAuth.listKeys') }}
+                            </Button>
+                          </div>
+                        </div>
+                        <div v-if="agentKeysByConn[conn.id]?.length" class="grid gap-1">
+                          <Label :for="`conn-agent-id-${conn.id}`">{{
+                            $t('sshAuth.agentIdentity')
+                          }}</Label>
+                          <Select
+                            :model-value="conn.agentIdentity || '__auto__'"
+                            :disabled="busy"
+                            @update:model-value="
+                              val => (conn.agentIdentity = val === '__auto__' ? null : String(val))
+                            "
+                          >
+                            <SelectTrigger :id="`conn-agent-id-${conn.id}`">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="__auto__">{{
+                                $t('sshAuth.automatic')
+                              }}</SelectItem>
+                              <SelectItem
+                                v-for="key in agentKeysByConn[conn.id]"
+                                :key="key.fingerprint"
+                                :value="key.fingerprint"
+                              >
+                                {{ key.comment || key.fingerprint }}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <!-- Host key fingerprint visible right on the SSH connection -->
+                      <div
+                        v-if="isSavedConnection(conn.id)"
+                        class="grid gap-1 rounded border border-border bg-card px-2.5 py-2"
+                      >
+                        <p class="text-xs font-medium">{{ $t('sshRoute.hostKey') }}</p>
+                        <p class="break-all font-mono text-xs text-muted-foreground">
+                          {{ fingerprintByConn[conn.id] || $t('sshRoute.hostKeyFirstUse') }}
+                        </p>
+                        <Button
+                          v-if="fingerprintByConn[conn.id]"
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          class="h-auto justify-self-start p-0 text-xs"
+                          @click="unpinTargetConn = conn"
+                        >
+                          {{ $t('sshRoute.clearKey') }}
+                        </Button>
+                      </div>
+                    </TabsContent>
+                    <TabsContent value="route" class="grid gap-2">
+                      <p
+                        v-if="!routeAllowed && (conn.routeHops.length || conn.useSystemProxy)"
+                        class="text-xs text-muted-foreground"
+                        role="status"
+                      >
+                        {{ $t('sshRoute.skipped') }}
+                      </p>
+                      <label class="flex items-center gap-2 text-xs">
+                        <input
+                          v-model="conn.useSystemProxy"
+                          type="checkbox"
+                          class="ui-field"
+                          :disabled="busy"
+                        />
+                        {{ $t('sshRoute.systemProxy') }}
+                      </label>
+                      <ol
+                        v-if="conn.routeHops.length"
+                        class="divide-y divide-border rounded border border-border bg-card"
+                      >
+                        <li
+                          v-for="(hopId, idx) in conn.routeHops"
+                          :key="hopId"
+                          class="flex items-center justify-between gap-2 px-2 py-1 text-xs"
+                        >
+                          <span class="truncate">{{ sshConnectionName(hopId) }}</span>
+                          <div class="flex items-center gap-0.5">
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              :aria-label="
+                                $t('sshRoute.moveUp', { host: sshConnectionName(hopId) })
+                              "
+                              :disabled="busy || idx === 0"
+                              @click="moveJumpHop(conn, idx, idx - 1)"
+                            >
+                              <ArrowUp :size="13" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              :aria-label="
+                                $t('sshRoute.moveDown', { host: sshConnectionName(hopId) })
+                              "
+                              :disabled="busy || idx === conn.routeHops.length - 1"
+                              @click="moveJumpHop(conn, idx, idx + 1)"
+                            >
+                              <ArrowDown :size="13" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              :aria-label="
+                                $t('sshRoute.removeHop', { host: sshConnectionName(hopId) })
+                              "
+                              :disabled="busy"
+                              @click="conn.routeHops = conn.routeHops.filter(h => h !== hopId)"
+                            >
+                              <X :size="13" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </li>
+                      </ol>
+                      <p v-if="conn.routeHops.length" class="text-xs text-muted-foreground">
+                        {{
+                          [
+                            ...conn.routeHops.map(id => sshConnectionName(id)),
+                            draft.name.trim() || $t('sshRoute.target'),
+                          ].join(' → ')
+                        }}
+                      </p>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <Select
+                          :model-value="jumpSelection[conn.id] || undefined"
+                          :disabled="busy || !availableJumpsFor(conn).length"
+                          @update:model-value="val => (jumpSelection[conn.id] = String(val))"
+                        >
+                          <SelectTrigger
+                            class="min-w-36 flex-1"
+                            :aria-label="$t('sshRoute.addHop')"
+                          >
+                            <SelectValue :placeholder="$t('forwarding.jumpHost')" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem
+                              v-for="item in availableJumpsFor(conn)"
+                              :key="item.id"
+                              :value="item.id"
+                            >
+                              {{ item.display }}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          :disabled="busy || !jumpSelection[conn.id]"
+                          @click="addJumpHop(conn)"
+                        >
+                          {{ $t('sshRoute.add') }}
+                        </Button>
+                      </div>
+                    </TabsContent>
+
+                    <TabsContent value="advanced" class="grid gap-2">
+                      <HostConnectionOptions
+                        v-model:label="conn.label"
+                        v-model:address="conn.hostOverride"
+                        :host="draft.address"
                         :disabled="busy"
-                        :placeholder="$t('home.connectionLabelPlaceholder')"
                       />
-                    </div>
-                    <div class="grid gap-1">
-                      <Label :for="`conn-override-${conn.id}`">{{ $t('home.hostOverride') }}</Label>
-                      <Input
-                        :id="`conn-override-${conn.id}`"
-                        :model-value="conn.hostOverride ?? ''"
-                        :disabled="
-                          busy || Boolean(conn.protocol !== 'ssh' && conn.desktopSshConnectionId)
-                        "
-                        :placeholder="
-                          conn.protocol !== 'ssh' && conn.desktopSshConnectionId
-                            ? '127.0.0.1'
-                            : $t('home.hostOverridePlaceholder', { address: draft.address || '—' })
-                        "
-                        spellcheck="false"
-                        @update:model-value="
-                          val => (conn.hostOverride = String(val).trim() || null)
-                        "
+                      <div class="grid gap-1">
+                        <Label :for="`conn-keepalive-${conn.id}`">{{
+                          $t('hostLibrary.keepalive')
+                        }}</Label>
+                        <Input
+                          :id="`conn-keepalive-${conn.id}`"
+                          :model-value="conn.keepaliveSeconds ?? ''"
+                          type="number"
+                          min="5"
+                          placeholder="30"
+                          :disabled="busy"
+                          @update:model-value="
+                            val => {
+                              const n = Number(val);
+                              conn.keepaliveSeconds =
+                                String(val).trim() && Number.isInteger(n) ? n : null;
+                            }
+                          "
+                        />
+                      </div>
+                      <details
+                        v-if="conn.sshOptions?.length"
+                        class="rounded border border-border bg-card px-2.5 py-1.5 text-xs"
+                      >
+                        <summary class="cursor-pointer font-medium">
+                          {{ $t('hostLibrary.sshOptions') }}
+                        </summary>
+                        <p class="mt-1 text-muted-foreground">
+                          {{ $t('hostLibrary.sshOptionsHelp') }}
+                        </p>
+                        <ul class="mt-1 grid gap-0.5 font-mono">
+                          <li v-for="option in conn.sshOptions" :key="option">{{ option }}</li>
+                        </ul>
+                      </details>
+                    </TabsContent>
+
+                    <TabsContent v-if="!phone && isSavedConnection(conn.id)" value="forwarding">
+                      <ForwardingDialog :inline-connection="asLegacySshConnection(conn)" />
+                    </TabsContent>
+
+                    <TabsContent value="ai" class="grid gap-2">
+                      <AccessLevelPicker
+                        :model-value="parseConnAiPolicy(conn)"
+                        :inherited-policy="assistantConfig.permissionDefaults"
+                        allow-inherit
+                        :disabled="busy"
+                        @update:model-value="val => setConnAiPolicy(conn, val)"
                       />
-                    </div>
+                      <div class="grid gap-1">
+                        <Label :for="`conn-ai-prompt-${conn.id}`">{{
+                          $t('assistant.hostPrompt')
+                        }}</Label>
+                        <textarea
+                          :id="`conn-ai-prompt-${conn.id}`"
+                          :value="conn.aiPrompt ?? ''"
+                          class="ui-field min-h-20 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
+                          maxlength="4000"
+                          :disabled="busy"
+                          @input="
+                            e => (conn.aiPrompt = (e.target as HTMLTextAreaElement).value || null)
+                          "
+                        />
+                      </div>
+                    </TabsContent>
+                  </Tabs>
+                </template>
+                <template v-else>
+                  <div class="account-row">
+                    <template v-if="conn.protocol === 'rdp'">
+                      <div class="grid gap-1">
+                        <Label :for="`conn-user-${conn.id}`">{{ $t('desktop.username') }}</Label>
+                        <Input
+                          :id="`conn-user-${conn.id}`"
+                          v-model="conn.username"
+                          :disabled="busy"
+                          :placeholder="$t('home.windowsUserHint')"
+                          spellcheck="false"
+                          required
+                        />
+                      </div>
+                    </template>
+                    <template v-else>
+                      <div class="grid gap-1">
+                        <Label :for="`conn-vnc-sec-${conn.id}`">{{ $t('desktop.security') }}</Label>
+                        <Select
+                          :model-value="vncSecurityMode(conn)"
+                          :disabled="busy"
+                          @update:model-value="val => setVncSecurityMode(conn, String(val))"
+                        >
+                          <SelectTrigger :id="`conn-vnc-sec-${conn.id}`">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="tls">TLS · VeNCrypt</SelectItem>
+                            <SelectItem value="classic">{{ $t('home.vncClassic') }}</SelectItem>
+                            <SelectItem value="rsaEncrypted">{{
+                              $t('home.vncEncrypted')
+                            }}</SelectItem>
+                            <SelectItem v-if="conn.desktopSshConnectionId" value="rsaLoginOnly">
+                              {{ $t('home.vncLoginOnly') }}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </template>
                     <div class="grid gap-1">
                       <Label :for="`conn-port-${conn.id}`">{{ $t('ssh.port') }}</Label>
                       <Input
@@ -333,443 +736,79 @@
                       />
                     </div>
                   </div>
-                  <p class="font-mono text-xs text-muted-foreground">
-                    {{ $t('home.effectiveDestination', { target: effectiveDestination(conn) }) }}
-                  </p>
-
-                  <!-- SSH-specific fields -->
-                  <template v-if="conn.protocol === 'ssh'">
-                    <div class="grid gap-3 sm:grid-cols-2">
-                      <div class="grid gap-1">
-                        <Label
-                          :for="expandedId === conn.id ? 'conn-method' : `conn-method-${conn.id}`"
-                          >{{ $t('sshAuth.method') }}</Label
-                        >
-                        <Select
-                          :model-value="conn.authMethod"
-                          :disabled="busy"
-                          @update:model-value="val => changeSshMethod(conn, val as SshAuthMethod)"
-                        >
-                          <SelectTrigger
-                            :id="expandedId === conn.id ? 'conn-method' : `conn-method-${conn.id}`"
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem
-                              v-if="isUnsupportedMobileAuth(conn)"
-                              :value="conn.authMethod"
-                              disabled
-                            >
-                              {{ $t(`sshAuth.${conn.authMethod}`) }}
-                            </SelectItem>
-                            <SelectItem v-for="m in availableSshMethods" :key="m" :value="m">
-                              {{ $t(`sshAuth.${m}`) }}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div class="grid gap-1">
-                        <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
-                        <Input
-                          :id="`conn-user-${conn.id}`"
-                          v-model="conn.username"
-                          :disabled="busy"
-                          :placeholder="linkedKeychain(conn)?.username || 'ops'"
-                          spellcheck="false"
-                        />
-                      </div>
-                    </div>
-
-                    <p
-                      v-if="isUnsupportedMobileAuth(conn)"
-                      role="alert"
-                      class="text-xs text-destructive-text"
-                    >
-                      {{ $t('sshAuth.desktopOnly') }}
-                    </p>
-
-                    <div v-if="!touchTerminal && conn.authMethod === 'keyFile'" class="grid gap-1">
-                      <Label :for="`conn-key-file`">{{ $t('sshAuth.identityFile') }}</Label>
-                      <div class="flex gap-2">
-                        <Input
-                          id="conn-key-file"
-                          :model-value="conn.identityFile ?? ''"
-                          :disabled="busy"
-                          @update:model-value="val => (conn.identityFile = String(val) || null)"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          :disabled="busy"
-                          @click="browseKeyFile(conn)"
-                        >
-                          {{ $t('sshAuth.browse') }}
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div v-if="!touchTerminal && conn.authMethod === 'agent'" class="grid gap-2">
-                      <div class="grid gap-1">
-                        <Label for="conn-agent-socket">{{ $t('sshAuth.agentSocket') }}</Label>
-                        <div class="flex gap-2">
-                          <Input
-                            id="conn-agent-socket"
-                            :model-value="conn.agentSocket ?? ''"
-                            :disabled="busy"
-                            :placeholder="$t('sshAuth.systemAgent')"
-                            @update:model-value="val => (conn.agentSocket = String(val) || null)"
-                          />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            :disabled="busy || loadingAgentKeys === conn.id"
-                            @click="loadAgentKeys(conn)"
-                          >
-                            {{ $t('sshAuth.listKeys') }}
-                          </Button>
-                        </div>
-                      </div>
-                      <div v-if="agentKeysByConn[conn.id]?.length" class="grid gap-1">
-                        <Label :for="`conn-agent-id-${conn.id}`">{{
-                          $t('sshAuth.agentIdentity')
-                        }}</Label>
-                        <Select
-                          :model-value="conn.agentIdentity || '__auto__'"
-                          :disabled="busy"
-                          @update:model-value="
-                            val => (conn.agentIdentity = val === '__auto__' ? null : String(val))
-                          "
-                        >
-                          <SelectTrigger :id="`conn-agent-id-${conn.id}`">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="__auto__">{{ $t('sshAuth.automatic') }}</SelectItem>
-                            <SelectItem
-                              v-for="key in agentKeysByConn[conn.id]"
-                              :key="key.fingerprint"
-                              :value="key.fingerprint"
-                            >
-                              {{ key.comment || key.fingerprint }}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    <div
-                      v-if="!isUnsupportedMobileAuth(conn) && conn.authMethod !== 'agent'"
-                      class="grid gap-1"
-                    >
-                      <Label
-                        :for="expandedId === conn.id ? 'conn-keychain' : `conn-keychain-${conn.id}`"
+                  <div
+                    v-if="conn.protocol === 'vnc' && conn.desktopPreferences.rsa !== 'off'"
+                    class="grid gap-1"
+                  >
+                    <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
+                    <Input
+                      :id="`conn-user-${conn.id}`"
+                      v-model="conn.username"
+                      :disabled="busy"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <div class="grid gap-1">
+                    <Label :for="`conn-keychain-${conn.id}`">{{ $t('desktop.password') }}</Label>
+                    <div class="flex items-center gap-2">
+                      <Select
+                        :model-value="conn.secretId || '__prompt__'"
+                        :disabled="busy"
+                        @update:model-value="
+                          val => (conn.secretId = val === '__prompt__' ? null : String(val))
+                        "
                       >
-                        {{
-                          $t(
-                            conn.authMethod === 'keyFile'
-                              ? 'sshAuth.passphraseKeychain'
-                              : conn.authMethod === 'keyboardInteractive'
-                                ? 'sshAuth.otpKeychain'
-                                : 'home.keychain',
-                          )
-                        }}
-                      </Label>
-                      <div class="flex items-center gap-2">
-                        <Select
-                          :model-value="conn.secretId || '__prompt__'"
-                          :disabled="busy"
-                          @update:model-value="
-                            val => (conn.secretId = val === '__prompt__' ? null : String(val))
-                          "
-                        >
-                          <SelectTrigger
-                            :id="
-                              expandedId === conn.id ? 'conn-keychain' : `conn-keychain-${conn.id}`
-                            "
-                            class="min-w-0 flex-1"
+                        <SelectTrigger :id="`conn-keychain-${conn.id}`" class="min-w-0 flex-1">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__prompt__">{{ $t('home.askOnConnect') }}</SelectItem>
+                          <SelectItem
+                            v-for="secret in passwordKeychains"
+                            :key="secret.id"
+                            :value="secret.id"
                           >
-                            <SelectValue :placeholder="$t('home.chooseKeychain')" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem v-if="conn.authMethod !== 'savedKey'" value="__prompt__">
-                              {{
-                                $t(
-                                  conn.authMethod === 'password'
-                                    ? 'home.promptAtConnect'
-                                    : 'sshAuth.none',
-                                )
-                              }}
-                            </SelectItem>
-                            <SelectItem
-                              v-for="secret in matchingKeychainsFor(conn)"
-                              :key="secret.id"
-                              :value="secret.id"
-                            >
-                              {{ secret.name }}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <Tooltip>
-                          <TooltipTrigger as-child>
-                            <Button
-                              :id="expandedId === conn.id ? 'host-add-keychain' : undefined"
-                              type="button"
-                              variant="outline"
-                              size="icon"
-                              :aria-label="$t('home.addKeychain')"
-                              :disabled="busy"
-                              @click="requestAddKeychain(conn)"
-                            >
-                              <Plus :size="15" aria-hidden="true" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>{{ $t('home.addKeychain') }}</TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </div>
-
-                    <!-- Host key fingerprint visible right on the SSH connection -->
-                    <div
-                      v-if="isSavedConnection(conn.id)"
-                      class="grid gap-1 rounded border border-border bg-card px-2.5 py-2"
-                    >
-                      <p class="text-xs font-medium">{{ $t('sshRoute.hostKey') }}</p>
-                      <p class="break-all font-mono text-xs text-muted-foreground">
-                        {{ fingerprintByConn[conn.id] || $t('sshRoute.hostKeyFirstUse') }}
-                      </p>
+                            {{ secret.name }}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
                       <Button
-                        v-if="fingerprintByConn[conn.id]"
                         type="button"
-                        variant="link"
-                        size="sm"
-                        class="h-auto justify-self-start p-0 text-xs"
-                        @click="unpinTargetConn = conn"
+                        variant="outline"
+                        class="gap-1.5 px-2"
+                        :aria-label="$t('home.addKeychain')"
+                        :disabled="busy"
+                        @click="requestAddKeychain(conn)"
                       >
-                        {{ $t('sshRoute.clearKey') }}
+                        <Plus :size="15" aria-hidden="true" />
+                        <span class="hidden sm:inline">{{ $t('home.addKeychain') }}</span>
+                        <span class="sm:hidden">{{ $t('home.addMethod') }}</span>
                       </Button>
                     </div>
-
-                    <!-- SSH advanced tabs: Route, Connection options, Forwarding, AI -->
-                    <Tabs v-model="sshSubTab" class="grid gap-2 pt-1">
-                      <TabsList class="w-full">
-                        <TabsTrigger value="route">{{ $t('sshRoute.title') }}</TabsTrigger>
-                        <TabsTrigger value="advanced">{{ $t('sshRoute.connection') }}</TabsTrigger>
-                        <TabsTrigger v-if="isSavedConnection(conn.id)" value="forwarding">
-                          {{ $t('forwarding.title') }}
-                        </TabsTrigger>
-                        <TabsTrigger value="ai">{{ $t('assistant.hostTab') }}</TabsTrigger>
-                      </TabsList>
-
-                      <TabsContent value="route" class="grid gap-2">
-                        <p
-                          v-if="!routeAllowed && (conn.routeHops.length || conn.useSystemProxy)"
-                          class="text-xs text-muted-foreground"
-                          role="status"
-                        >
-                          {{ $t('sshRoute.skipped') }}
-                        </p>
-                        <label class="flex items-center gap-2 text-xs">
-                          <input
-                            v-model="conn.useSystemProxy"
-                            type="checkbox"
-                            class="ui-field"
-                            :disabled="busy"
-                          />
-                          {{ $t('sshRoute.systemProxy') }}
-                        </label>
-                        <ol
-                          v-if="conn.routeHops.length"
-                          class="divide-y divide-border rounded border border-border bg-card"
-                        >
-                          <li
-                            v-for="(hopId, idx) in conn.routeHops"
-                            :key="hopId"
-                            class="flex items-center justify-between gap-2 px-2 py-1 text-xs"
-                          >
-                            <span class="truncate">{{ sshConnectionName(hopId) }}</span>
-                            <div class="flex items-center gap-0.5">
-                              <Button
-                                type="button"
-                                size="icon-sm"
-                                variant="ghost"
-                                :aria-label="
-                                  $t('sshRoute.moveUp', { host: sshConnectionName(hopId) })
-                                "
-                                :disabled="busy || idx === 0"
-                                @click="moveJumpHop(conn, idx, idx - 1)"
-                              >
-                                <ArrowUp :size="13" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="icon-sm"
-                                variant="ghost"
-                                :aria-label="
-                                  $t('sshRoute.moveDown', { host: sshConnectionName(hopId) })
-                                "
-                                :disabled="busy || idx === conn.routeHops.length - 1"
-                                @click="moveJumpHop(conn, idx, idx + 1)"
-                              >
-                                <ArrowDown :size="13" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="icon-sm"
-                                variant="ghost"
-                                :aria-label="
-                                  $t('sshRoute.removeHop', { host: sshConnectionName(hopId) })
-                                "
-                                :disabled="busy"
-                                @click="conn.routeHops = conn.routeHops.filter(h => h !== hopId)"
-                              >
-                                <X :size="13" aria-hidden="true" />
-                              </Button>
-                            </div>
-                          </li>
-                        </ol>
-                        <p v-if="conn.routeHops.length" class="text-xs text-muted-foreground">
-                          {{
-                            [
-                              ...conn.routeHops.map(id => sshConnectionName(id)),
-                              draft.name.trim() || $t('sshRoute.target'),
-                            ].join(' → ')
-                          }}
-                        </p>
-                        <div class="flex flex-wrap items-center gap-2">
-                          <Select
-                            :model-value="jumpSelection[conn.id] || undefined"
-                            :disabled="busy || !availableJumpsFor(conn).length"
-                            @update:model-value="val => (jumpSelection[conn.id] = String(val))"
-                          >
-                            <SelectTrigger
-                              class="min-w-36 flex-1"
-                              :aria-label="$t('sshRoute.addHop')"
-                            >
-                              <SelectValue :placeholder="$t('forwarding.jumpHost')" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem
-                                v-for="item in availableJumpsFor(conn)"
-                                :key="item.id"
-                                :value="item.id"
-                              >
-                                {{ item.display }}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            :disabled="busy || !jumpSelection[conn.id]"
-                            @click="addJumpHop(conn)"
-                          >
-                            {{ $t('sshRoute.add') }}
-                          </Button>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="advanced" class="grid gap-2">
-                        <div class="grid gap-1">
-                          <Label :for="`conn-keepalive-${conn.id}`">{{
-                            $t('hostLibrary.keepalive')
-                          }}</Label>
-                          <Input
-                            :id="`conn-keepalive-${conn.id}`"
-                            :model-value="conn.keepaliveSeconds ?? ''"
-                            type="number"
-                            min="5"
-                            placeholder="30"
-                            :disabled="busy"
-                            @update:model-value="
-                              val => {
-                                const n = Number(val);
-                                conn.keepaliveSeconds =
-                                  String(val).trim() && Number.isInteger(n) ? n : null;
-                              }
-                            "
-                          />
-                        </div>
-                        <details
-                          v-if="conn.sshOptions?.length"
-                          class="rounded border border-border bg-card px-2.5 py-1.5 text-xs"
-                        >
-                          <summary class="cursor-pointer font-medium">
-                            {{ $t('hostLibrary.sshOptions') }}
-                          </summary>
-                          <p class="mt-1 text-muted-foreground">
-                            {{ $t('hostLibrary.sshOptionsHelp') }}
-                          </p>
-                          <ul class="mt-1 grid gap-0.5 font-mono">
-                            <li v-for="option in conn.sshOptions" :key="option">{{ option }}</li>
-                          </ul>
-                        </details>
-                      </TabsContent>
-
-                      <TabsContent v-if="isSavedConnection(conn.id)" value="forwarding">
-                        <ForwardingDialog :inline-connection="asLegacySshConnection(conn)" />
-                      </TabsContent>
-
-                      <TabsContent value="ai" class="grid gap-2">
-                        <AccessLevelPicker
-                          :model-value="parseConnAiPolicy(conn)"
-                          :inherited-policy="assistantConfig.permissionDefaults"
-                          allow-inherit
-                          :disabled="busy"
-                          @update:model-value="val => setConnAiPolicy(conn, val)"
-                        />
-                        <div class="grid gap-1">
-                          <Label :for="`conn-ai-prompt-${conn.id}`">{{
-                            $t('assistant.hostPrompt')
-                          }}</Label>
-                          <textarea
-                            :id="`conn-ai-prompt-${conn.id}`"
-                            :value="conn.aiPrompt ?? ''"
-                            class="ui-field min-h-20 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
-                            maxlength="4000"
-                            :disabled="busy"
-                            @input="
-                              e => (conn.aiPrompt = (e.target as HTMLTextAreaElement).value || null)
-                            "
-                          />
-                        </div>
-                      </TabsContent>
-                    </Tabs>
-                  </template>
-
-                  <!-- RDP-specific fields -->
-                  <template v-else-if="conn.protocol === 'rdp'">
-                    <div class="grid gap-3 sm:grid-cols-2">
-                      <div class="grid gap-1">
-                        <Label :for="`conn-user-${conn.id}`">{{ $t('desktop.username') }}</Label>
-                        <Input
-                          :id="`conn-user-${conn.id}`"
-                          v-model="conn.username"
-                          :disabled="busy"
-                          placeholder="designer"
-                          spellcheck="false"
-                          required
-                        />
-                      </div>
-                      <div class="grid gap-1">
-                        <Label :for="`conn-res-${conn.id}`">{{ $t('desktop.resolution') }}</Label>
-                        <Select
-                          v-model="conn.desktopResolution"
-                          :disabled="busy || conn.desktopPreferences.span"
-                        >
-                          <SelectTrigger :id="`conn-res-${conn.id}`">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem v-for="res in desktopResolutions" :key="res" :value="res">
-                              {{ res }}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <label class="flex items-center gap-2 text-sm">
+                      <input
+                        v-model="conn.desktopPreferences.viewOnly"
+                        type="checkbox"
+                        class="ui-field"
+                        :disabled="busy"
+                      />
+                      {{ $t('desktop.viewOnly') }}
+                    </label>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      class="disclosure"
+                      :aria-expanded="showDesktopOptions"
+                      :aria-controls="'options-' + conn.id"
+                      @click="showDesktopOptions = !showDesktopOptions"
+                    >
+                      <ChevronRight :size="14" aria-hidden="true" />{{ $t('home.moreOptions') }}
+                    </Button>
+                  </div>
+                  <div v-if="showDesktopOptions" :id="'options-' + conn.id" class="grid gap-3">
                     <div class="grid gap-3 sm:grid-cols-2">
                       <div class="grid gap-1">
                         <Label :for="`conn-route-${conn.id}`">{{ $t('desktop.route') }}</Label>
@@ -793,47 +832,33 @@
                           </SelectContent>
                         </Select>
                       </div>
-                      <div class="grid gap-1">
-                        <Label :for="`conn-keychain-${conn.id}`">{{ $t('home.keychain') }}</Label>
-                        <div class="flex items-center gap-2">
+                      <template v-if="conn.protocol === 'rdp'">
+                        <div class="grid gap-1">
+                          <Label :for="`conn-res-${conn.id}`">{{ $t('desktop.resolution') }}</Label>
                           <Select
-                            :model-value="conn.secretId || '__prompt__'"
-                            :disabled="busy"
-                            @update:model-value="
-                              val => (conn.secretId = val === '__prompt__' ? null : String(val))
-                            "
+                            v-model="conn.desktopResolution"
+                            :disabled="busy || conn.desktopPreferences.span"
                           >
-                            <SelectTrigger :id="`conn-keychain-${conn.id}`" class="min-w-0 flex-1">
+                            <SelectTrigger :id="`conn-res-${conn.id}`">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="__prompt__">{{
-                                $t('home.promptAtConnect')
-                              }}</SelectItem>
-                              <SelectItem
-                                v-for="secret in passwordKeychains"
-                                :key="secret.id"
-                                :value="secret.id"
-                              >
-                                {{ secret.name }}
+                              <SelectItem v-for="res in desktopResolutions" :key="res" :value="res">
+                                {{ res }}
                               </SelectItem>
                             </SelectContent>
                           </Select>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon-sm"
-                            :aria-label="$t('home.addKeychain')"
-                            :disabled="busy"
-                            @click="requestAddKeychain(conn)"
-                          >
-                            <Plus :size="15" aria-hidden="true" />
-                          </Button>
                         </div>
-                      </div>
+                      </template>
                     </div>
-
-                    <div class="flex flex-wrap gap-4 pt-1 text-xs">
+                    <HostConnectionOptions
+                      v-model:label="conn.label"
+                      v-model:address="conn.hostOverride"
+                      :host="draft.address"
+                      :disabled="busy"
+                      :tunneled="!!conn.desktopSshConnectionId"
+                    />
+                    <div v-if="conn.protocol === 'rdp'" class="grid gap-2 text-sm">
                       <label class="flex items-center gap-1.5">
                         <input
                           v-model="conn.desktopPreferences.sound"
@@ -852,171 +877,143 @@
                         />
                         {{ $t('desktop.span') }}
                       </label>
-                      <label class="flex items-center gap-1.5">
-                        <input
-                          v-model="conn.desktopPreferences.viewOnly"
-                          type="checkbox"
-                          class="ui-field"
-                          :disabled="busy"
-                        />
-                        {{ $t('desktop.viewOnly') }}
-                      </label>
                     </div>
-                  </template>
-
-                  <!-- VNC-specific fields -->
-                  <template v-else>
-                    <div class="grid gap-3 sm:grid-cols-2">
-                      <div class="grid gap-1">
-                        <Label :for="`conn-vnc-sec-${conn.id}`">{{ $t('desktop.security') }}</Label>
-                        <Select
-                          :model-value="vncSecurityMode(conn)"
-                          :disabled="busy"
-                          @update:model-value="val => setVncSecurityMode(conn, String(val))"
-                        >
-                          <SelectTrigger :id="`conn-vnc-sec-${conn.id}`">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="tls">TLS · VeNCrypt</SelectItem>
-                            <SelectItem value="classic">Classic VNC</SelectItem>
-                            <SelectItem value="rsaEncrypted">RSA-AES · Encrypted</SelectItem>
-                            <SelectItem v-if="conn.desktopSshConnectionId" value="rsaLoginOnly">
-                              RSA-AES · Sign-in only (SSH)
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div class="grid gap-1">
-                        <Label :for="`conn-route-${conn.id}`">{{ $t('desktop.route') }}</Label>
-                        <Select
-                          :model-value="conn.desktopSshConnectionId || '__direct__'"
-                          :disabled="busy"
-                          @update:model-value="val => setDesktopRoute(conn, String(val))"
-                        >
-                          <SelectTrigger :id="`conn-route-${conn.id}`">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="__direct__">{{ $t('desktop.direct') }}</SelectItem>
-                            <SelectItem
-                              v-for="sshOpt in availableDesktopSshRoutes"
-                              :key="sshOpt.id"
-                              :value="sshOpt.id"
-                            >
-                              SSH · {{ sshOpt.display }}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    <div class="grid gap-3 sm:grid-cols-2">
-                      <div v-if="conn.desktopPreferences.rsa !== 'off'" class="grid gap-1">
-                        <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
-                        <Input
-                          :id="`conn-user-${conn.id}`"
-                          v-model="conn.username"
-                          :disabled="busy"
-                          spellcheck="false"
-                        />
-                      </div>
-                      <div class="grid gap-1">
-                        <Label :for="`conn-keychain-${conn.id}`">{{ $t('home.keychain') }}</Label>
-                        <div class="flex items-center gap-2">
-                          <Select
-                            :model-value="conn.secretId || '__prompt__'"
-                            :disabled="busy"
-                            @update:model-value="
-                              val => (conn.secretId = val === '__prompt__' ? null : String(val))
-                            "
-                          >
-                            <SelectTrigger :id="`conn-keychain-${conn.id}`" class="min-w-0 flex-1">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="__prompt__">{{
-                                $t('home.promptAtConnect')
-                              }}</SelectItem>
-                              <SelectItem
-                                v-for="secret in passwordKeychains"
-                                :key="secret.id"
-                                :value="secret.id"
-                              >
-                                {{ secret.name }}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon-sm"
-                            :aria-label="$t('home.addKeychain')"
-                            :disabled="busy"
-                            @click="requestAddKeychain(conn)"
-                          >
-                            <Plus :size="15" aria-hidden="true" />
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <label class="flex items-center gap-1.5 text-xs">
-                      <input
-                        v-model="conn.desktopPreferences.viewOnly"
-                        type="checkbox"
-                        class="ui-field"
-                        :disabled="busy"
-                      />
-                      {{ $t('desktop.viewOnly') }}
-                    </label>
-                  </template>
-                </div>
-              </div>
+                    <DesktopCertificates />
+                  </div>
+                </template>
+                <template #test>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    class="w-full"
+                    :disabled="busy || !!conn.repairIssue || isUnsupportedMobileAuth(conn)"
+                    :pending="testingConnId === conn.id"
+                    :pending-label="$t('home.testing')"
+                    @click="testSshConn(conn)"
+                    >{{ $t('ssh.test') }}</Button
+                  >
+                  <Button
+                    v-if="isSavedConnection(conn.id)"
+                    id="open-host-forwarding"
+                    type="button"
+                    variant="outline"
+                    :disabled="busy"
+                    @click="
+                      phoneForwarding?.openForHost(
+                        asLegacySshConnection(conn),
+                        'open-host-forwarding',
+                      )
+                    "
+                  >
+                    {{ $t('forwarding.title') }}
+                  </Button>
+                  <p v-if="testStatus" role="status" class="text-sm">{{ testStatus }}</p>
+                  <p v-if="saveError" role="alert" class="text-sm text-destructive-text">
+                    {{ saveError }}
+                  </p>
+                </template>
+              </HostConnectionPanel>
             </div>
           </div>
+          <Button
+            v-if="lastRemoved"
+            type="button"
+            size="sm"
+            variant="link"
+            class="mt-1 max-w-full gap-1.5 px-0 text-xs"
+            :disabled="busy"
+            @click="undoRemove"
+          >
+            <Undo2 :size="14" aria-hidden="true" /><span class="truncate">{{
+              $t('home.undoRemove', { name: removalName(lastRemoved.conn) })
+            }}</span>
+          </Button>
+          <div
+            v-if="showDesktopNotice"
+            class="mt-2 flex items-baseline justify-between gap-3 text-xs text-muted-foreground"
+          >
+            <span>{{ $t('home.desktopPlan') }}</span>
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              class="h-auto px-0 text-xs"
+              :disabled="busy"
+              @click="openAccount"
+              >{{ $t('account.title') }}</Button
+            >
+          </div>
         </section>
-
-        <!-- Test result or save / dependency errors -->
-        <p v-if="testStatus" class="text-xs text-[hsl(var(--status-success))]" role="status">
-          {{ testStatus }}
-        </p>
-        <div
-          v-if="saveError"
-          class="rounded-md border border-[hsl(var(--destructive-text)/0.4)] bg-surface px-3 py-2 text-xs text-destructive-text"
-          role="alert"
-        >
-          {{ saveError }}
-        </div>
       </div>
-
+      <p
+        v-if="testStatus && !phone"
+        class="text-xs text-[hsl(var(--status-success))]"
+        role="status"
+      >
+        {{ testStatus }}
+      </p>
+      <div
+        v-if="saveError && !(phone && expandedId)"
+        class="rounded-md border border-[hsl(var(--destructive-text)/0.4)] bg-surface px-3 py-2 text-xs text-destructive-text"
+        role="alert"
+      >
+        {{ saveError }}
+      </div>
       <DialogFooter
         class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border pt-3"
       >
         <span v-if="saving" class="sr-only" role="status">{{ $t('common.saving') }}</span>
         <Button
-          id="host-editor-cancel"
+          v-if="activeSsh && !phone"
           type="button"
           variant="outline"
+          class="me-auto"
+          :disabled="busy || !!activeSsh.repairIssue || isUnsupportedMobileAuth(activeSsh)"
+          :pending="testingConnId === activeSsh.id"
+          :pending-label="$t('home.testing')"
+          @click="testSshConn(activeSsh)"
+          >{{ $t('ssh.test') }}</Button
+        >
+        <Button
+          id="host-editor-cancel"
+          data-page-cancel
+          type="button"
+          variant="ghost"
           :disabled="saving"
           @click="setOpen(false)"
         >
           {{ $t('dialogOps.cancel') }}
         </Button>
-        <Button
-          id="host-editor-save"
-          type="button"
-          :disabled="busy || hasUnsupportedMobileAuth"
-          :pending="saving"
-          :pending-label="$t('common.saving')"
-          @click="save"
+        <DialogPageAction
+          ><Button
+            id="host-editor-save"
+            type="button"
+            :disabled="busy || hasUnsupportedMobileAuth"
+            :pending="saving"
+            :pending-label="$t('common.saving')"
+            @click="save"
+          >
+            {{ $t('common.save') }}
+          </Button></DialogPageAction
         >
-          {{ $t('common.save') }}
-        </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>
 
+  <ForwardingDialog v-if="touchTerminal" ref="phoneForwarding" />
+  <KeychainDialog
+    ref="keyDialog"
+    @saved="useAddedKeychain"
+    @close-auto-focus="returnFromKeychain"
+  />
+  <DestructiveConfirmDialog
+    :open="confirmLeave"
+    :title="$t('home.leaveTitle')"
+    :message="$t('home.leaveMessage')"
+    :confirm-label="$t('home.leaveAction')"
+    @cancel="confirmLeave = false"
+    @confirm="goToAccount"
+  />
   <DestructiveConfirmDialog
     :open="Boolean(unpinTargetConn)"
     :title="$t('sshRoute.clearKey')"
@@ -1041,7 +1038,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
-  Folder,
+  Undo2,
   Monitor,
   MonitorSmartphone,
   Plus,
@@ -1087,6 +1084,7 @@ import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-di
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -1109,42 +1107,41 @@ import {
   useSecretStore,
   type SshAuthMethod,
 } from '@/store';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
+import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
+import HostConnectionPanel from './host-connection-panel.vue';
+import HostConnectionOptions from './host-connection-options.vue';
 import DesktopCertificates from './desktop/certificates.vue';
 import ForwardingDialog from './forwarding-dialog.vue';
 import HostOrganization from './host-organization.vue';
 
 const emit = defineEmits<{
-  'add-keychain': [type: SecretType];
   'close-auto-focus': [event: Event];
   saved: [host: HostRecord];
 }>();
 
+const phone = usePhoneLayout();
+const phoneForwarding = ref<InstanceType<typeof ForwardingDialog>>();
+const keyDialog = ref<InstanceType<typeof KeychainDialog>>();
 const { t } = useI18n();
 const router = useRouter();
 const connectionStore = useConnectionStore();
 const secretStore = useSecretStore();
 
 const desktopResolutions = ['1280x720', '1600x900', '1920x1080', '2560x1440'];
-const protocolSections = computed(() => {
-  const base: {
-    protocol: ConnectionProtocol;
-    titleKey: string;
-    addKey: string;
-    icon: typeof Terminal;
-  }[] = [{ protocol: 'ssh', titleKey: 'home.sshRowTitle', addKey: 'home.addSsh', icon: Terminal }];
-  if (!touchTerminal) {
-    base.push(
-      { protocol: 'rdp', titleKey: 'home.rdpRowTitle', addKey: 'home.addRdp', icon: Monitor },
-      {
-        protocol: 'vnc',
-        titleKey: 'home.vncRowTitle',
-        addKey: 'home.addVnc',
-        icon: MonitorSmartphone,
-      },
-    );
-  }
-  return base;
-});
+const protocolIcons = { ssh: Terminal, rdp: Monitor, vnc: MonitorSmartphone };
+const descriptions = {
+  ssh: 'home.terminalMethod',
+  rdp: 'home.remoteDesktopMethod',
+  vnc: 'home.screenSharingMethod',
+};
+const protocols = ['ssh', 'rdp', 'vnc'] as const;
 
 const blankHost = (): HostRecord => ({
   id: '',
@@ -1167,7 +1164,9 @@ const editingExisting = ref(false);
 const originalHost = ref<HostRecord | null>(null);
 const draft = ref<HostRecord>(blankHost());
 const expandedId = ref<string | null>(null);
-const sshSubTab = ref('route');
+const panelFocus = ref<string>();
+const sshSubTab = ref('login');
+const showDesktopOptions = ref(false);
 const showOrg = ref(false);
 const groupInput = ref('');
 const tagsInput = ref('');
@@ -1206,9 +1205,19 @@ const loadAgentKeys = async (conn: ConnectionRecord) => {
     loadingAgentKeys.value = null;
   }
 };
+const clearFeedback = () => {
+  testStatus.value = '';
+  saveError.value = '';
+  if (expandedId.value) delete connectionErrors[expandedId.value];
+};
 const onFormEnter = (event: KeyboardEvent) => {
   const target = event.target as HTMLElement | null;
-  if (target instanceof HTMLInputElement && !target.closest('form')) {
+  if (
+    !event.isComposing &&
+    target instanceof HTMLInputElement &&
+    target.type !== 'checkbox' &&
+    !target.closest('form')
+  ) {
     event.preventDefault();
     void save();
   }
@@ -1231,8 +1240,27 @@ const passwordKeychains = computed(() =>
   secretStore.secrets.filter(s => s.type === SecretType.PASSWORD),
 );
 
-const connectionsFor = (protocol: ConnectionProtocol) =>
-  draft.value.connections.filter(c => c.protocol === protocol);
+const visibleConnections = computed(() =>
+  draft.value.connections.filter(conn => !touchTerminal || conn.protocol === 'ssh'),
+);
+const activeSsh = computed(() =>
+  visibleConnections.value.find(c => c.id === expandedId.value && c.protocol === 'ssh'),
+);
+const showDesktopNotice = computed(
+  () => !accountStatus.value?.ultimate && visibleConnections.value.some(c => c.protocol !== 'ssh'),
+);
+const organizationSummary = computed(() => {
+  const environment = draft.value.environment;
+  const label =
+    environment === 'production'
+      ? t('home.envProduction')
+      : environment === 'development'
+        ? t('home.envDevelopment')
+        : environment === 'staging'
+          ? t('home.envStaging')
+          : environment;
+  return [label, groupInput.value, tagsInput.value].filter(Boolean).join(' · ');
+});
 
 const isSavedConnection = (connId: string) =>
   Boolean(originalHost.value?.connections.some(c => c.id === connId));
@@ -1251,7 +1279,7 @@ const allSshPool = computed(() => {
   for (const conn of draftSsh) {
     seen.add(conn.id);
     const label = conn.label.trim() || conn.username.trim();
-    const base = draft.value.name || 'This host';
+    const base = draft.value.name.trim() || t('home.thisHost');
     const display = draftSsh.length > 1 || conn.label.trim() ? `${base} · ${label || 'SSH'}` : base;
     items.push({ id: conn.id, display });
   }
@@ -1280,20 +1308,39 @@ const sshConnectionName = (id: string) =>
   allSshPool.value.find(item => item.id === id)?.display ?? id;
 
 const effectiveDestination = (conn: ConnectionRecord) => {
-  const host =
-    conn.protocol !== 'ssh' && conn.desktopSshConnectionId
-      ? '127.0.0.1'
-      : effectiveHostAddress(draft.value.address, conn);
-  return formatEndpoint(host || '—', conn.port || defaultPortForProtocol(conn.protocol));
+  const address = conn.desktopSshConnectionId
+    ? '127.0.0.1'
+    : conn.hostOverride?.trim() || draft.value.address.trim();
+  return address && conn.port ? formatEndpoint(address, conn.port) : '';
 };
 
-const connectionTitle = (conn: ConnectionRecord) => {
-  const label = conn.label.trim();
+const connectionName = (conn: ConnectionRecord) => {
+  if (conn.label.trim()) return conn.label.trim();
+  const matches = visibleConnections.value.filter(c => c.protocol === conn.protocol);
+  const name = t(descriptions[conn.protocol]);
+  return matches.length > 1 ? name + ' ' + (matches.findIndex(c => c.id === conn.id) + 1) : name;
+};
+
+const removalName = (conn: ConnectionRecord) =>
+  [conn.protocol.toUpperCase(), conn.label.trim() || connectionAccount(conn, secretStore.secrets)]
+    .filter(Boolean)
+    .join(' · ');
+
+const connectionSummary = (conn: ConnectionRecord) => {
+  const endpoint = effectiveDestination(conn);
   const account = connectionAccount(conn, secretStore.secrets);
-  if (label && account) return `${label} (${account})`;
-  if (label) return label;
-  if (account) return account;
-  return conn.protocol.toUpperCase();
+  const route =
+    conn.routeHops.length || conn.desktopSshConnectionId || conn.useSystemProxy
+      ? routeLabel(conn)
+      : '';
+  const target = endpoint && account ? account + '@' + endpoint : endpoint;
+  return [
+    target,
+    route,
+    conn.desktopPreferences.viewOnly && conn.protocol !== 'ssh' ? t('desktop.viewOnly') : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 };
 
 const linkedKeychain = (conn: ConnectionRecord) =>
@@ -1311,15 +1358,6 @@ const matchingKeychainsFor = (conn: ConnectionRecord) => {
       s => s.type === SecretType.PASSWORD || s.type === SecretType.OTP_SEED,
     );
   return [];
-};
-
-const credentialLabel = (conn: ConnectionRecord) => {
-  const linked = linkedKeychain(conn);
-  if (linked) return `${t('home.configured')}: ${linked.name}`;
-  if (conn.protocol === 'ssh' && conn.authMethod === 'agent') return t('sshAuth.agent');
-  if (conn.protocol === 'ssh' && conn.authMethod === 'keyFile')
-    return conn.identityFile || t('sshAuth.keyFile');
-  return t('home.promptAtConnect');
 };
 
 const routeLabel = (conn: ConnectionRecord) => {
@@ -1362,7 +1400,8 @@ const setDesktopRoute = (conn: ConnectionRecord, val: string) => {
 
 const changeSshMethod = (conn: ConnectionRecord, next: SshAuthMethod) => {
   conn.authMethod = next;
-  if (next === 'agent') conn.secretId = null;
+  if (!matchingKeychainsFor(conn).some(key => key.id === conn.secretId)) conn.secretId = null;
+  clearFeedback();
 };
 
 const addConnection = (protocol: ConnectionProtocol) => {
@@ -1377,7 +1416,7 @@ const addConnection = (protocol: ConnectionProtocol) => {
     port: defaultPortForProtocol(protocol),
     username: '',
     secretId: null,
-    authMethod: protocol === 'ssh' && !touchTerminal ? 'password' : 'password',
+    authMethod: 'password',
     identityFile: null,
     agentSocket: null,
     agentIdentity: null,
@@ -1395,9 +1434,52 @@ const addConnection = (protocol: ConnectionProtocol) => {
     revision: 1,
     updatedAt: 0,
   };
+  if (
+    lastRemoved.value?.conn.protocol === protocol &&
+    !isSavedConnection(lastRemoved.value.conn.id)
+  ) {
+    lastRemoved.value = null;
+  }
   draft.value.connections.push(conn);
-  expandedId.value = id;
+  revealConnection(id);
   saveError.value = '';
+  return conn;
+};
+
+const focusField = (id: string) =>
+  nextTick(() => {
+    const field = document.getElementById(id);
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: 'nearest' });
+  });
+
+const revealConnection = (id: string | null, field?: string) => {
+  panelFocus.value = field;
+  expandedId.value = id;
+  sshSubTab.value = 'login';
+  showDesktopOptions.value = false;
+  testStatus.value = '';
+  const conn = draft.value.connections.find(item => item.id === id);
+  if (conn?.protocol === 'ssh' && isSavedConnection(conn.id)) void loadHostFingerprint(conn);
+};
+
+const focusConnection = (conn: ConnectionRecord) =>
+  focusField((conn.protocol === 'vnc' ? 'conn-vnc-sec-' : 'conn-user-') + conn.id);
+
+const addSsh = () => {
+  const conn = addConnection('ssh');
+  if (phone.value) panelFocus.value = 'conn-user-' + conn.id;
+  else void focusConnection(conn);
+};
+let addedFromMenu: ConnectionRecord | undefined;
+const selectProtocol = (protocol: ConnectionProtocol) => {
+  addedFromMenu = addConnection(protocol);
+};
+const onAddMenuClose = (event: Event) => {
+  if (!addedFromMenu) return;
+  event.preventDefault();
+  void focusConnection(addedFromMenu);
+  addedFromMenu = undefined;
 };
 
 const removeConnection = (conn: ConnectionRecord) => {
@@ -1405,24 +1487,29 @@ const removeConnection = (conn: ConnectionRecord) => {
   if (index < 0) return;
   draft.value.connections.splice(index, 1);
   lastRemoved.value = { conn: structuredClone(toRaw(conn)), index };
-  if (expandedId.value === conn.id) expandedId.value = null;
+  if (expandedId.value === conn.id) revealConnection(null);
   delete connectionErrors[conn.id];
+  saveError.value = '';
+  void focusField('add-connection');
 };
 
 const undoRemove = () => {
   if (!lastRemoved.value) return;
   const { conn, index } = lastRemoved.value;
   draft.value.connections.splice(Math.min(index, draft.value.connections.length), 0, conn);
-  expandedId.value = conn.id;
   lastRemoved.value = null;
+  revealConnection(conn.id);
+  if (!phone.value) void focusConnection(conn);
+};
+
+const returnToHost = (id: string) => {
+  saveError.value = '';
+  revealConnection(null);
+  void focusField('edit-conn-' + id);
 };
 
 const toggleExpand = (connId: string) => {
-  expandedId.value = expandedId.value === connId ? null : connId;
-  const conn = draft.value.connections.find(c => c.id === connId);
-  if (conn?.protocol === 'ssh' && expandedId.value === connId) {
-    loadHostFingerprint(conn);
-  }
+  revealConnection(expandedId.value === connId ? null : connId);
 };
 
 const loadHostFingerprint = async (conn: ConnectionRecord) => {
@@ -1477,20 +1564,18 @@ const requestAddKeychain = (conn: ConnectionRecord) => {
           : conn.authMethod === 'keyboardInteractive'
             ? SecretType.OTP_SEED
             : SecretType.PASSWORD;
-  emit('add-keychain', kind);
+  keyDialog.value?.open(undefined, kind);
 };
 
-watch(
-  () => secretStore.secrets.length,
-  (next, prev) => {
-    if (next > prev && pendingKeychainConnId.value) {
-      const conn = draft.value.connections.find(c => c.id === pendingKeychainConnId.value);
-      const newest = secretStore.secrets[secretStore.secrets.length - 1];
-      if (conn && newest) conn.secretId = newest.id;
-      pendingKeychainConnId.value = null;
-    }
-  },
-);
+const useAddedKeychain = (id: string) => {
+  const conn = draft.value.connections.find(item => item.id === pendingKeychainConnId.value);
+  if (conn && matchingKeychainsFor(conn).some(key => key.id === id)) conn.secretId = id;
+};
+const returnFromKeychain = (event: Event) => {
+  event.preventDefault();
+  pendingKeychainConnId.value = null;
+  void focusField('host-add-keychain');
+};
 
 const asLegacySshConnection = (conn: ConnectionRecord) =>
   connectionToSshConnection(draft.value, conn);
@@ -1528,63 +1613,55 @@ const testSshConn = async (conn: ConnectionRecord) => {
   }
 };
 
+const invalidConnection = (
+  conn: ConnectionRecord,
+  message: string,
+  field: string,
+  tab = 'login',
+) => {
+  connectionErrors[conn.id] = message;
+  revealConnection(conn.id, field);
+  sshSubTab.value = tab;
+  if (!phone.value) void focusField(field);
+  return false;
+};
 const validateDraft = (): boolean => {
   fieldErrors.name = undefined;
   fieldErrors.address = undefined;
   for (const key of Object.keys(connectionErrors)) delete connectionErrors[key];
-
   if (!draft.value.name.trim()) {
-    fieldErrors.name = t('ssh.name');
-    document.getElementById('conn-name')?.focus();
+    fieldErrors.name = t('home.nameRequired');
+    void focusField('conn-name');
     return false;
   }
-  const hasAddress = Boolean(draft.value.address.trim());
+  const address = draft.value.address.trim();
   if (
-    !hasAddress &&
-    (!draft.value.connections.length || draft.value.connections.some(c => !c.hostOverride?.trim()))
+    (!address &&
+      (!draft.value.connections.length ||
+        draft.value.connections.some(c => !c.hostOverride?.trim()))) ||
+    /\s/.test(address)
   ) {
-    fieldErrors.address = t('home.defaultAddress');
-    document.getElementById('host-address')?.focus();
+    fieldErrors.address = t('home.addressRequired');
+    void focusField('host-address');
     return false;
   }
-
-  for (const conn of draft.value.connections) {
-    const eff =
-      conn.protocol !== 'ssh' && conn.desktopSshConnectionId
-        ? '127.0.0.1'
-        : effectiveHostAddress(draft.value.address, conn);
-    if (!eff || !conn.port || conn.port < 1 || conn.port > 65535) {
-      connectionErrors[conn.id] = t('desktop.errors.DESKTOP_INVALID');
-      expandedId.value = conn.id;
-      return false;
-    }
-    if (conn.protocol === 'rdp' && !conn.username.trim()) {
-      connectionErrors[conn.id] = t('desktop.username');
-      expandedId.value = conn.id;
-      return false;
-    }
-    if (conn.protocol === 'ssh') {
-      const account = connectionAccount(conn, secretStore.secrets);
-      if (!account && conn.authMethod !== 'password') {
-        connectionErrors[conn.id] = t('secret.username');
-        expandedId.value = conn.id;
-        return false;
-      }
-      if (conn.authMethod === 'savedKey' && !conn.secretId) {
-        connectionErrors[conn.id] = t('sessions.credentialMissing');
-        expandedId.value = conn.id;
-        return false;
-      }
-      if (
-        conn.keepaliveSeconds !== null &&
-        conn.keepaliveSeconds !== undefined &&
-        conn.keepaliveSeconds < 5
-      ) {
-        connectionErrors[conn.id] = t('hostLibrary.keepaliveHelp');
-        expandedId.value = conn.id;
-        return false;
-      }
-    }
+  for (const conn of visibleConnections.value) {
+    if (!Number.isInteger(conn.port) || conn.port < 1 || conn.port > 65535)
+      return invalidConnection(conn, t('home.invalidPort'), 'conn-port-' + conn.id);
+    if (conn.protocol === 'rdp' && !conn.username.trim())
+      return invalidConnection(conn, t('home.windowsUserRequired'), 'conn-user-' + conn.id);
+    if (conn.protocol !== 'ssh') continue;
+    if (!connectionAccount(conn, secretStore.secrets) && conn.authMethod !== 'password')
+      return invalidConnection(conn, t('home.usernameRequired'), 'conn-user-' + conn.id);
+    if (conn.authMethod === 'savedKey' && !conn.secretId)
+      return invalidConnection(conn, t('sessions.credentialMissing'), 'conn-keychain');
+    if (conn.keepaliveSeconds != null && conn.keepaliveSeconds < 5)
+      return invalidConnection(
+        conn,
+        t('hostLibrary.keepaliveHelp'),
+        'conn-keepalive-' + conn.id,
+        'advanced',
+      );
   }
   return true;
 };
@@ -1623,7 +1700,7 @@ const buildPayload = (): HostRecord => {
 
 const confirmedRepairs = ref<string[]>([]);
 const save = async () => {
-  if (saving.value) return;
+  if (busy.value || hasUnsupportedMobileAuth.value) return;
   saveError.value = '';
   testStatus.value = '';
   if (!validateDraft()) return;
@@ -1640,14 +1717,32 @@ const save = async () => {
   }
 };
 
-const openAccount = () => {
+const confirmLeave = ref(false);
+const goToAccount = () => {
+  confirmLeave.value = false;
   show.value = false;
-  router.push({ name: 'Settings', query: { section: 'account' } });
+  void router.push({ name: 'Settings', query: { section: 'account' } });
+};
+const hostDirty = computed(() => {
+  const original = originalHost.value ?? blankHost();
+  return (
+    JSON.stringify(draft.value) !== JSON.stringify(original) ||
+    groupInput.value !== (original.group ?? '') ||
+    tagsInput.value !== (original.tags ?? []).join(', ') ||
+    iconInput.value !== (original.icon ?? '') ||
+    colorInput.value !== (original.color ?? '') ||
+    confirmedRepairs.value.length > 0
+  );
+});
+const openAccount = () => {
+  if (hostDirty.value) {
+    confirmLeave.value = true;
+  } else goToAccount();
 };
 
 const focusName = (event: Event) => {
   event.preventDefault();
-  nextTick(() => document.getElementById('conn-name')?.focus());
+  if (!phone.value) nextTick(() => document.getElementById('conn-name')?.focus());
 };
 
 const setOpen = (next: boolean) => {
@@ -1671,6 +1766,12 @@ const open = (
   saveError.value = '';
   testStatus.value = '';
   confirmedRepairs.value = [];
+  confirmLeave.value = false;
+  addedFromMenu = undefined;
+  panelFocus.value = undefined;
+  sshSubTab.value = 'login';
+  showDesktopOptions.value = false;
+  showOrg.value = false;
   lastRemoved.value = null;
   fieldErrors.name = undefined;
   fieldErrors.address = undefined;
@@ -1684,10 +1785,12 @@ const open = (
     tagsInput.value = (host.tags ?? []).join(', ');
     iconInput.value = host.icon ?? '';
     colorInput.value = host.color ?? '';
-    showOrg.value = Boolean(host.group || host.tags?.length || host.icon || host.color);
+
     expandedId.value =
       options?.expandConnectionId ??
-      (host.connections.length === 1 ? host.connections[0].id : null);
+      (!phone.value && visibleConnections.value.length === 1
+        ? visibleConnections.value[0].id
+        : null);
     if (expandedId.value) {
       const expandedConn = draft.value.connections.find(c => c.id === expandedId.value);
       if (expandedConn?.protocol === 'ssh') void loadHostFingerprint(expandedConn);
@@ -1704,11 +1807,10 @@ const open = (
     tagsInput.value = '';
     iconInput.value = '';
     colorInput.value = '';
-    showOrg.value = false;
     expandedId.value = null;
   }
 
-  if (options?.addProtocol) {
+  if (options?.addProtocol && (!touchTerminal || options.addProtocol === 'ssh')) {
     addConnection(options.addProtocol);
   }
   void loadAssistantProvider().catch(() => {});
@@ -1722,11 +1824,81 @@ defineExpose({ open });
 </script>
 
 <style scoped>
-.protocol-section {
-  overflow: hidden;
+#host-connection-form {
+  margin-inline: -4px;
+  padding: 2px 4px;
+  grid-template-columns: minmax(0, 1fr);
 }
-
-.protocol-header {
-  background: hsl(var(--surface));
+.connections {
+  border-top: 1px solid hsl(var(--border));
+  padding-block-start: 1rem;
+}
+.disclosure {
+  justify-self: start;
+  margin-inline-start: -0.5rem;
+  max-width: 100%;
+  min-width: 0;
+  gap: 0.375rem;
+  color: hsl(var(--muted-foreground));
+}
+.disclosure[aria-expanded='true'],
+.disclosure:hover {
+  color: hsl(var(--foreground));
+}
+.disclosure[aria-expanded='true'] > svg,
+.connection-heading[aria-expanded='true'] > svg:last-child {
+  transform: rotate(90deg);
+}
+.connection-heading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  gap: 0.75rem;
+  padding: 0.375rem 0.5rem;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 2.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  text-align: start;
+  border-radius: 0.375rem;
+}
+.connection-heading:hover {
+  background: var(--list-hover-bg);
+}
+.connection-entry[data-expanded] .connection-heading > svg:first-child {
+  color: hsl(var(--primary));
+}
+.account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6rem;
+  gap: 0.75rem;
+}
+.conn-body :deep(.ui-field[role='combobox']),
+#host-environment {
+  text-align: start;
+}
+.conn-body :deep(.login-tabs > [role='tab']) {
+  flex: 1 1 auto;
+  padding-inline: 0.5rem;
+}
+.conn-body :deep(.grid > *) {
+  min-width: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure > svg,
+  .connection-heading > svg:last-child {
+    transition: transform var(--motion-fast) var(--motion-ease-out);
+  }
+}
+@media (max-width: 420px) {
+  .account-row {
+    grid-template-columns: minmax(0, 1fr) 5rem;
+  }
+  .conn-body :deep(.login-tabs > [role='tab']) {
+    font-size: 0.8125rem;
+  }
 }
 </style>

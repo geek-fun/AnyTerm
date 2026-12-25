@@ -1,5 +1,6 @@
 <template>
   <PopoverRoot
+    :modal="phone"
     :open="!!mode"
     @update:open="
       open => {
@@ -30,6 +31,7 @@
     </PopoverAnchor>
     <PopoverPortal>
       <PopoverContent
+        :data-mobile-surface="phone ? 'sheet' : undefined"
         class="command-library"
         data-non-modal
         align="end"
@@ -164,6 +166,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { invoke } from '@tauri-apps/api/core';
 import { Braces, History, Pencil, Plus } from 'lucide-vue-next';
 import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot } from 'radix-vue';
@@ -184,6 +187,7 @@ const props = defineProps<{
   canInsert: boolean;
   insertCommand: (_command: string) => boolean;
 }>();
+const phone = usePhoneLayout();
 const app = useAppStore();
 const mode = ref<LibraryMode>();
 const query = ref('');

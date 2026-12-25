@@ -54,7 +54,7 @@ const remove = async () => {
         ><ShieldCheck :size="14" aria-hidden="true" />{{ $t('desktop.certificates') }}</Button
       >
     </DialogTrigger>
-    <DialogContent class="max-w-lg">
+    <DialogContent mobile="page" class="max-w-lg">
       <DialogTitle>{{ $t('desktop.certificates') }}</DialogTitle>
       <DialogDescription>{{ $t('desktop.certHelp') }}</DialogDescription>
       <p v-if="error" role="alert" class="text-destructive-text">{{ $t(error) }}</p>

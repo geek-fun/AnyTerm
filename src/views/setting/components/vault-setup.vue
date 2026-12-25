@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { KeyRound, ShieldCheck } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,6 +14,7 @@ import { useVaultStore } from '@/store/vaultStore';
 import VaultForm from './vault-form.vue';
 import VaultGeneratedPassword from './vault-generated-password.vue';
 
+const phone = usePhoneLayout();
 const vault = useVaultStore();
 const selectedMode = ref<VaultMode>('standard');
 const step = ref<'setup' | 'generated' | 'recovery' | 'saved'>();
@@ -73,10 +75,15 @@ const back = async () => {
 </script>
 
 <template>
-  <Dialog :open="!!step" @update:open="open => !open && finish()">
+  <Dialog
+    :open="!!step"
+    @update:open="open => !open && (phone && step === 'generated' ? back() : finish())"
+  >
     <DialogContent
       v-if="step"
-      :show-close="false"
+      mobile="page"
+      :mobile-root="step !== 'generated'"
+      :show-close="phone && step === 'generated' && !vault.busy"
       class="vault-dialog vault-setup"
       @interact-outside.prevent
       @close-auto-focus.prevent="focusPage"

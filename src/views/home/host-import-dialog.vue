@@ -1,6 +1,7 @@
 <template>
   <Dialog :open="show" @update:open="setOpen">
     <DialogContent
+      mobile="page"
       :show-close="!pending"
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto"
       @close-auto-focus="onClose"
@@ -59,18 +60,20 @@
       <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
       <p class="sr-only" role="status">{{ pending ? $t(`hostLibrary.${pending}`) : '' }}</p>
       <DialogFooter class="flex-wrap">
-        <Button variant="outline" :disabled="!!pending" @click="setOpen(false)">
+        <Button variant="outline" data-page-cancel :disabled="!!pending" @click="setOpen(false)">
           {{ $t('dialogOps.cancel') }}
         </Button>
-        <Button
-          id="host-import-submit"
-          :disabled="!!pending || !canImport"
-          :pending="pending === 'importing'"
-          :pending-label="$t('hostLibrary.importing')"
-          @click="save"
+        <DialogPageAction
+          ><Button
+            id="host-import-submit"
+            :disabled="!!pending || !canImport"
+            :pending="pending === 'importing'"
+            :pending-label="$t('hostLibrary.importing')"
+            @click="save"
+          >
+            {{ $t('hostLibrary.importHosts') }}
+          </Button></DialogPageAction
         >
-          {{ $t('hostLibrary.importHosts') }}
-        </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>
@@ -82,6 +85,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogDescription,
   DialogFooter,
   DialogHeader,

@@ -2,6 +2,7 @@
   <Dialog :open="!!challenge" @update:open="open => !open && cancel()">
     <DialogContent
       v-if="challenge"
+      :mobile="challenge.kind === 'hostKey' ? 'dialog' : 'sheet'"
       :show-close="!submitting"
       @interact-outside.prevent
       @open-auto-focus.prevent="focusPrompt"
