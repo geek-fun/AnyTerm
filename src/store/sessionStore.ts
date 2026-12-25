@@ -883,7 +883,18 @@ export const useSessionStore = defineStore('terminalSessions', {
         session.windowMode = 'embedded';
       }
     },
-    setDesktopDiagnostics(id: string, diagnostics: DesktopDiagnostics) {
+    setQuickDesktopTitle(id: string, name: string, address: string) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (!isDesktopSession(session) || !session.quickConnect) return;
+      session.hostName = name;
+      session.effectiveEndpoint = address;
+    },
+    setQuickDesktopProtocol(id: string, protocol: DesktopSession['kind']) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (!isDesktopSession(session) || !session.quickConnect) return;
+      session.kind = protocol;
+    },
+    setDesktopDiagnostics(id: string, diagnostics: DesktopDiagnostics | undefined) {
       const session = this.sessions.find(entry => entry.id === id);
       if (isDesktopSession(session)) session.diagnostics = diagnostics;
     },

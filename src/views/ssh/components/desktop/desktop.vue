@@ -14,11 +14,15 @@ import type { DesktopDiagnostics, DesktopTerminationInfo, Target } from './profi
 const props = defineProps<{
   initialSession: string;
   active: boolean;
+  focusedPane: boolean;
+  address: string;
+  modeTarget?: string;
   sessionRecord?: DesktopSession;
   hasSshOnHost?: boolean;
 }>();
 const emit = defineEmits<{
-  title: [name: string];
+  title: [name: string, address: string];
+  protocol: [protocol: Target['protocol']];
   'open-same-host': [kind: 'ssh' | 'add-ssh' | 'files' | 'monitoring'];
 }>();
 const sessionStore = useSessionStore();
@@ -69,7 +73,7 @@ const syncStoreStatus = (
 
 const stop = (reason = '', termInfo?: DesktopTerminationInfo) => {
   const id = current;
-  autoConnect.value = false;
+  autoConnect.value = changingMode.value = false;
   current = '';
   queue = [];
   sending = pending.value = connected.value = false;
@@ -114,16 +118,22 @@ const input = async (events: InputEvent[]) => {
   try {
     while (id === current && queue.length)
       await invoke('desktop_input', { id, events: queue.splice(0, 128) });
-  } catch {
-    if (id === current) stop('VNC_CLOSED');
+  } catch (error) {
+    // A mode change in another window can overtake input already in flight.
+    if (id === current) {
+      queue = [];
+      if (String(error) !== 'DESKTOP_VIEW_ONLY') stop('VNC_CLOSED');
+    }
   } finally {
     if (id === current) sending = false;
   }
 };
 
+const changingMode = ref(false);
 const toggleViewOnly = async () => {
   const id = current;
-  if (!connected.value || !id) return;
+  if (!connected.value || !id || changingMode.value) return;
+  changingMode.value = true;
   try {
     // Packet 10 confirms the change to every attached view after native cleanup.
     await invoke('desktop_set_view_only', { id, enabled: !viewOnly.value });
@@ -135,8 +145,15 @@ const toggleViewOnly = async () => {
 const openNativeWindow = async (mode: 'mini' | 'window', displayId?: number) => {
   if (!connected.value || !current) return;
   const title =
-    (props.sessionRecord?.hostName || endpoint.value || 'Desktop') +
-    (displayId != null ? ` · Display ${displayId + 1}` : '');
+    [
+      ...new Set(
+        [
+          props.sessionRecord?.hostName,
+          props.address,
+          displayId != null ? `Display ${displayId + 1}` : undefined,
+        ].filter(Boolean),
+      ),
+    ].join(' · ') || 'Desktop';
   try {
     const label = await invoke<string>('desktop_open_window', {
       sessionId: current,
@@ -195,7 +212,12 @@ const receive = async (id: string, data: ArrayBuffer) => {
         setup.value?.clearAccess();
         syncStoreStatus('connected');
         await nextTick();
-        if (id === current && props.active && windowMode.value === 'embedded') {
+        if (
+          id === current &&
+          props.active &&
+          props.focusedPane &&
+          windowMode.value === 'embedded'
+        ) {
           screen.value?.focus();
         }
         return;
@@ -234,13 +256,20 @@ const receive = async (id: string, data: ArrayBuffer) => {
         ) as DesktopDiagnostics;
         diagnostics.value = stats;
         if (props.sessionRecord) sessionStore.setDesktopDiagnostics(props.sessionRecord.id, stats);
-        return;
+        // Both native loops wait for the primary view to consume each stats packet.
+        break;
       }
       case 10: {
         const state = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 1))) as {
           viewOnly: boolean;
         };
+        const gainedControl = viewOnly.value && !state.viewOnly;
         viewOnly.value = Boolean(state.viewOnly);
+        changingMode.value = false;
+        if (gainedControl && props.active && props.focusedPane && windowMode.value === 'embedded') {
+          await nextTick();
+          if (id === current && props.active && props.focusedPane) screen.value?.focus();
+        }
         if (viewOnly.value) {
           resources.value.folder = false;
           resources.value.microphone = false;
@@ -259,6 +288,8 @@ const receive = async (id: string, data: ArrayBuffer) => {
 
 const connect = (target: Target, label: string) => {
   if (current || pending.value || connected.value) return;
+  diagnostics.value = undefined;
+  if (props.sessionRecord) sessionStore.setDesktopDiagnostics(props.sessionRecord.id, undefined);
   endpoint.value = label;
   rdp.value = target.protocol === 'rdp';
   const nextViewOnly = Boolean(target.viewOnly ?? target.preferences.viewOnly ?? viewOnly.value);
@@ -284,7 +315,7 @@ const connect = (target: Target, label: string) => {
           : target.tls
             ? 'tls'
             : 'plain';
-  emit('title', target.protocol.toUpperCase() + ' · ' + (target.name || label));
+  emit('title', target.name || label, label);
   const id = ulid();
   current = id;
   pending.value = true;
@@ -425,6 +456,7 @@ defineExpose({
       @clear="error = ''"
       @cancel="stop()"
       @connect="connect"
+      @protocol="emit('protocol', $event)"
       @update:view-only="
         val => {
           viewOnly = val;
@@ -450,8 +482,12 @@ defineExpose({
       </div>
     </div>
     <DesktopScreen
-      v-show="connected && !isDetachedToNativeWindow"
       ref="screen"
+      :mode-target="modeTarget"
+      :address="address"
+      :focused-pane="focusedPane"
+      :changing-mode="changingMode"
+      :hidden="isDetachedToNativeWindow"
       :active="active && !isDetachedToNativeWindow"
       :connected="connected"
       :rdp="rdp"

@@ -3,6 +3,7 @@ mod frame;
 mod profiles;
 mod ra2;
 mod rdp;
+mod rtt;
 mod security;
 mod tiles;
 mod windows;
@@ -296,7 +297,10 @@ pub(crate) struct Target {
     password: Zeroizing<String>,
 }
 
-async fn transport(ssh: &SshSessions, target: &Target) -> Result<(Stream, String)> {
+async fn transport(
+    ssh: &SshSessions,
+    target: &Target,
+) -> Result<(Stream, String, Option<std::net::TcpStream>)> {
     let host = target
         .profile
         .host
@@ -328,13 +332,33 @@ async fn transport(ssh: &SshSessions, target: &Target) -> Result<(Stream, String
         Ok((
             Box::new(channel.into_stream()),
             format!("{protocol}/ssh/{label}/{port}"),
+            None,
         ))
     } else {
         let stream = TcpStream::connect((host.as_str(), port))
             .await
-            .map_err(|_| Error::other("VNC_CONNECT"))?;
+            .map_err(|err| {
+                #[cfg(target_os = "macos")]
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::EHOSTUNREACH | libc::EACCES | libc::EPERM)
+                ) {
+                    return Error::other("DESKTOP_NETWORK_PERMISSION");
+                }
+                let _ = err;
+                Error::other("VNC_CONNECT")
+            })?;
         stream.set_nodelay(true)?;
-        Ok((Box::new(stream), format!("{protocol}/direct/{host}/{port}")))
+        let observer = if target.profile.protocol == Protocol::Rdp {
+            rtt::observe(&stream)
+        } else {
+            None
+        };
+        Ok((
+            Box::new(stream),
+            format!("{protocol}/direct/{host}/{port}"),
+            observer,
+        ))
     }
 }
 
@@ -804,7 +828,7 @@ pub(crate) async fn desktop_open(
                 .await
                 .map_err(Error::other)?;
         }
-        let (stream, endpoint) = timeout(CONNECT_TIMEOUT, transport(&ssh, &target))
+        let (stream, endpoint, observer) = timeout(CONNECT_TIMEOUT, transport(&ssh, &target))
             .await
             .map_err(|_| Error::other("VNC_TIMEOUT"))??;
         match target.profile.protocol {
@@ -835,7 +859,7 @@ pub(crate) async fn desktop_open(
                 let result = tokio::task::spawn_blocking(move || {
                     tokio::runtime::Handle::current().block_on(async move {
                         tokio::select! {
-                            result = rdp::run(app, stream, endpoint, target, views_for_conn, view_only_for_conn, ack, input) => result,
+                            result = rdp::run(app, stream, observer, endpoint, target, views_for_conn, view_only_for_conn, ack, input) => result,
                             _ = stopped => Ok(()),
                         }
                     })

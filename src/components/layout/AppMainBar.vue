@@ -16,6 +16,7 @@ import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
 
 defineProps<{
   pageTitle?: string;
+  desktopActive?: boolean;
   showWindowControls: boolean;
 }>();
 
@@ -48,7 +49,7 @@ const launch = (event: Event) => {
     >
       <slot name="title">
         <h1
-          v-if="pageTitle"
+          v-if="pageTitle && !desktopActive"
           class="text-sm font-semibold tracking-[-0.015em] min-w-0 select-none truncate"
           :title="pageTitle"
           data-tauri-drag-region
@@ -78,6 +79,7 @@ const launch = (event: Event) => {
     </div>
 
     <div
+      v-if="!desktopActive"
       class="app-main-bar-shell-actions flex shrink-0 items-center gap-1"
       :class="{ 'pr-1.5': showWindowControls }"
     >

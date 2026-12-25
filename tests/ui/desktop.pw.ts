@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
+const controls = async (page: Page) => {
+  const button = page.getByRole('button', { name: /^(Desktop controls|桌面操作)$/ });
+  if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+};
 const defer = (page: Page) => page.evaluate(() => window.anytermFixture.defer('desktop_open'));
 const reject = (page: Page, code: string) =>
   page.evaluate(value => window.anytermFixture.settle('desktop_open', value), code);
@@ -36,6 +40,10 @@ for (const protocol of ['VNC', 'RDP']) {
   }) => {
     await standalone(page);
     await page.getByRole('button', { name: protocol, exact: true }).click();
+    await expect(page.locator('.session-tab-select')).toHaveAttribute(
+      'data-session-kind',
+      protocol.toLowerCase(),
+    );
     await expect(page.locator('.setup')).not.toContainText(/Ultimate|Sign in with GEEKFUN/);
     await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
     if (protocol === 'RDP') await page.getByLabel('Windows account').fill('demo');
@@ -136,6 +144,7 @@ test('checks the certificate before connecting and preserves account, profile an
   await packet(page, [1, 5, 0, 3, 32]);
   const screen = page.locator('canvas[data-desktop-input]');
   await expect(screen).toBeFocused();
+  await controls(page);
   const share = page.getByRole('button', { name: 'Share text' });
   await expect(share).toBeDisabled();
   await packet(page, [4, 1]);
@@ -151,6 +160,7 @@ test('checks the certificate before connecting and preserves account, profile an
   await expect
     .poll(() => events(page))
     .toContainEqual({ kind: 'key', down: true, keysym: 97, scan: 30 });
+  await controls(page);
   await page.getByRole('button', { name: 'Disconnect desktop' }).click();
   await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
   await expect(page.getByLabel('Windows account')).toHaveValue('EXAMPLE\\user');
@@ -217,15 +227,20 @@ for (const compact of [false, true]) {
       await page.keyboard.press('Control+Alt+g');
       await page.keyboard.up('Shift');
       await expect(canvas).not.toBeFocused();
+      await expect(
+        page.getByRole('button', { name: /^(Desktop controls|桌面操作)$/ }),
+      ).toBeFocused();
       await expect
         .poll(() => events(page))
         .toContainEqual(expect.objectContaining({ kind: 'key', keysym: 65505, down: false }));
       expect(await events(page)).toContainEqual(
         expect.objectContaining({ kind: 'pointer', mask: 1 }),
       );
+      await controls(page);
       await page.getByRole('button', { name: '1:1' }).click();
       await expect(canvas).toHaveCSS('width', '1536px');
       await page.getByRole('button', { name: compact ? '拖动平移' : 'Drag to pan' }).click();
+      await expect(page.locator('.desktop-menu')).toBeHidden();
       await page.mouse.move(fitted.x + 240, fitted.y + 220);
       await page.mouse.down();
       await page.mouse.move(fitted.x + 140, fitted.y + 140, { steps: 3 });
@@ -236,6 +251,7 @@ for (const compact of [false, true]) {
       await packet(page, [2, 65]);
       expect(await calls(page, 'write_terminal_clipboard')).toHaveLength(0);
       await page.evaluate(() => window.anytermFixture.setClipboard('local'));
+      await controls(page);
       await page.getByRole('button', { name: compact ? '共享文本' : 'Share text' }).click();
       await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'local' });
       await packet(page, [2, 65, 233]);
@@ -344,6 +360,7 @@ test('keeps RDP device consent session-only and uses explicit clipboard actions'
   await expect(page.getByText(/Shared folder ·/)).toBeVisible();
   const status = { state: 'idle', files: true, receive: true, bytes: 0 };
   await update(page, 6, status);
+  await controls(page);
   await page.getByRole('button', { name: 'Files available' }).press('Enter');
   expect(await calls(page, 'desktop_offer')).toHaveLength(0);
   await page.getByRole('button', { name: 'Receive files' }).click();
@@ -379,7 +396,9 @@ test('keeps RDP device consent session-only and uses explicit clipboard actions'
   await expect.poll(() => calls(page, 'desktop_offer')).toHaveLength(2);
   await update(page, 6, { ...status, state: 'offered', receive: false });
   await expect(page.getByText(/Ready to paste on/)).toBeVisible();
+  await controls(page);
   await page.getByRole('button', { name: 'Stop sharing' }).click();
+  await controls(page);
   await page.getByRole('button', { name: 'Switch to view only' }).click();
   await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
   await expect(page.getByText(/Shared folder ·/)).toHaveCount(0);
@@ -387,6 +406,7 @@ test('keeps RDP device consent session-only and uses explicit clipboard actions'
   await expect(page.getByTestId('desktop-view-only-badge')).toHaveCount(0);
   await expect(page.getByText(/Shared folder ·/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Unmute microphone' })).toHaveCount(0);
+  await controls(page);
   await page.getByRole('button', { name: 'Disconnect desktop' }).click();
   await expect(mic).not.toBeChecked();
   await expect(page.getByText('Reports')).toHaveCount(0);
@@ -412,6 +432,7 @@ test('switches displays and selects a fallback region without leaking drag event
   ]);
   const select = page.getByRole('combobox', { name: 'Remote display' });
   const canvas = page.locator('canvas[data-desktop-input]');
+  await controls(page);
   await select.selectOption('1');
   await expect(canvas).toBeFocused();
   const crop = page.locator('.crop');
@@ -420,6 +441,7 @@ test('switches displays and selects a fallback region without leaking drag event
     x: number;
   };
   expect(pointer.x).toBeGreaterThan(900);
+  await controls(page);
   await select.selectOption('select');
   const bounds = (await crop.boundingBox())!;
   const count = async () =>
@@ -430,11 +452,16 @@ test('switches displays and selects a fallback region without leaking drag event
   await page.mouse.move(bounds.x + 180, bounds.y + 180);
   await expect(page.locator('.selection')).toBeVisible();
   await page.mouse.up();
+  await controls(page);
   await expect(select).toHaveValue('custom');
   expect(await count()).toBe(before);
+  await controls(page);
   await select.selectOption('select');
   await page.keyboard.press('Escape');
+  await controls(page);
   await expect(select).toHaveValue('all');
+  await page.keyboard.press('Escape');
+  await canvas.focus();
   await page.evaluate(() =>
     Object.assign(Reflect.get(window, '__TAURI_INTERNALS__'), {
       metadata: { currentWindow: { label: 'main' } },
@@ -489,14 +516,16 @@ test('restores a spanned desktop and reports microphone access in a compact Chin
   await button('静音麦克风').press('Enter');
   await expect(page.getByText('麦克风已静音')).toBeVisible();
   await packet(page, [4, 1]);
+  await controls(page);
   await button('剪贴板传输').press('Enter');
   await expect(button('接收文件')).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(button('剪贴板传输')).toBeFocused();
+  await page.keyboard.press('Escape');
   await button('全屏').click();
   await expect(page.locator('.desktop.full')).toBeVisible();
-  await button('显示桌面控制栏').click();
-  await expect(button('显示桌面控制栏')).toHaveAttribute('aria-expanded', 'true');
+  await button('桌面操作').click();
+  await expect(button('桌面操作')).toHaveAttribute('aria-expanded', 'true');
   await button('断开桌面连接').click();
   await expect.poll(() => calls(page, 'plugin:window|set_position')).toHaveLength(2);
   expect(await calls(page, 'plugin:window|set_decorations')).toMatchObject([
@@ -505,4 +534,125 @@ test('restores a spanned desktop and reports microphone access in a compact Chin
   ]);
   expect(await calls(page, 'plugin:window|set_size')).toHaveLength(2);
   await expect(page.getByRole('switch', { name: '共享麦克风' })).not.toBeChecked();
+});
+
+test('two desktops keep address, latency, controls and input with their own session', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.evaluate(() =>
+    Object.assign(Reflect.get(window, '__TAURI_INTERNALS__'), {
+      metadata: { currentWindow: { label: 'main' } },
+    }),
+  );
+  const connect = async (name: string, host: string, protocol: string) => {
+    const form = page.locator('.setup:visible');
+    await form.getByRole('button', { name: protocol, exact: true }).click();
+    await form.getByLabel('Profile name').fill(name);
+    await form.getByLabel('Host', { exact: true }).fill(host);
+    if (protocol === 'RDP') await form.getByLabel('Windows account').fill('demo');
+    await form.getByLabel('Password', { exact: true }).fill('fixture');
+    await defer(page);
+    await form.getByRole('button', { name: 'Connect', exact: true }).click();
+    await packet(page, [1, 5, 0, 3, 32]);
+    await expect(page.locator('canvas[data-desktop-input]:visible')).toBeFocused();
+  };
+  await connect('Studio', '192.0.2.14', 'RDP');
+  const studio = page.locator('.session-tab').filter({ hasText: 'Studio' });
+  const studioBar = page.locator('.desktop-actions:visible').filter({ hasText: '192.0.2.14:3389' });
+  await expect(studioBar).toContainText('RDP');
+  await expect(studio).not.toContainText('192.0.2.14');
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('menuitem', { name: 'Remote desktop' }).click();
+  await connect('Lab', 'lab.example', 'VNC');
+  const lab = page.locator('.session-tab').filter({ hasText: 'Lab' });
+  const labBar = page.locator('.desktop-actions:visible').filter({ hasText: 'lab.example:5900' });
+  await expect(labBar).toContainText('VNC');
+  await expect(studioBar).toHaveCount(0);
+  await page.evaluate(() => {
+    const send = (index: number, latencyMs: number) =>
+      window.anytermFixture.desktopPacket(
+        [9, ...new TextEncoder().encode(JSON.stringify({ latencyMs, bytesPerSec: 200, fps: 8 }))],
+        index,
+      );
+    send(1, 38);
+    send(0, 6);
+    send(1, 41);
+  });
+  await expect(labBar).toContainText('41 ms');
+  await expect(
+    page.locator('.session-tab .desktop-actions, #app-main-bar-actions .desktop-actions'),
+  ).toHaveCount(0);
+  await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
+  await studio.locator('.session-tab-select').click();
+  await expect(labBar).toHaveCount(0);
+  await expect(studioBar).toContainText('6 ms');
+  const reading = studioBar.getByRole('button', { name: /Diagnostics · Latency 6 ms/ });
+  const expand = studioBar.getByRole('button', { name: 'Full screen' });
+  const original = await expand.boundingBox();
+  await page.evaluate(() => {
+    const send = (ms: number) =>
+      window.anytermFixture.desktopPacket(
+        [
+          9,
+          ...new TextEncoder().encode(
+            JSON.stringify({ latencyMs: ms, bytesPerSec: 1234, fps: 24 }),
+          ),
+        ],
+        0,
+      );
+    send(235);
+  });
+  await expect(studioBar).toContainText('235 ms');
+  expect(await expand.boundingBox()).toEqual(original);
+  await page.evaluate(() =>
+    window.anytermFixture.desktopPacket(
+      [
+        9,
+        ...new TextEncoder().encode(JSON.stringify({ latencyMs: 6, bytesPerSec: 1234, fps: 24 })),
+      ],
+      0,
+    ),
+  );
+  const box = (await reading.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect
+    .poll(() => reading.evaluate(el => getComputedStyle(el, '::after').opacity))
+    .toBe('1');
+  await page.mouse.up();
+  await expect(page.getByRole('dialog', { name: 'Diagnostics' })).toContainText('192.0.2.14:3389');
+  await page.keyboard.press('Escape');
+  await expect(reading).toBeFocused();
+  await expand.click();
+  const full = page.locator('.desktop.full');
+  await expect(full.getByRole('button', { name: /Diagnostics · Latency 6 ms/ })).toBeVisible();
+  const canvas = full.locator('canvas');
+  expect((await full.locator('.viewport').boundingBox())!.height).toBe(page.viewportSize()!.height);
+  await expect(canvas).toBeFocused();
+  await canvas.dispatchEvent('keydown', { code: 'Escape', key: 'Escape', ctrlKey: true });
+  await canvas.dispatchEvent('keyup', { code: 'Escape', key: 'Escape', ctrlKey: true });
+  await expect
+    .poll(async () => (await events(page)).filter((e: any) => e.kind === 'key'))
+    .toMatchObject([
+      { scan: 29, down: true },
+      { scan: 1, down: true },
+      { scan: 1, down: false },
+      { scan: 29, down: false },
+    ]);
+  await full.getByRole('button', { name: 'Exit full screen' }).click();
+  await controls(page);
+  await page.getByRole('button', { name: 'Switch to view only' }).click();
+  await expect(studio.getByTestId('desktop-view-only-badge')).toBeVisible();
+  const [first] = (await calls(page, 'desktop_open')) as { id: string }[];
+  expect(await calls(page, 'desktop_set_view_only')).toEqual([{ id: first.id, enabled: true }]);
+  await lab.locator('.session-tab-select').click();
+  await expect(lab.getByTestId('desktop-view-only-badge')).toHaveCount(0);
+  await expect(studio.getByRole('img', { name: 'View only' })).toBeVisible();
+  await expect(labBar).toContainText('41 ms');
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await expect(page.locator('.sidebar')).toHaveCSS('width', '178px');
+  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
+  await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
 });

@@ -144,12 +144,16 @@ test('a detached RDP window accepts the initial size and view-only state during 
     '/index.html?session=example&mode=window&protocol=rdp&security=tls#/desktop-window',
   );
   await expect.poll(() => calls(page, 'desktop_attach_view')).toHaveLength(1);
-  const toolbar = page.locator('.toolbar');
+  await page.getByRole('button', { name: /Diagnostics · Latency/ }).click();
+  const toolbar = page.getByRole('dialog', { name: 'Diagnostics' });
   await expect(toolbar).toContainText('RDP');
   await expect(toolbar).toContainText(/1280\s*×\s*800/);
   await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
+  expect(await calls(page, 'desktop_input')).not.toContainEqual(
+    expect.objectContaining({ events: [{ kind: 'ack' }] }),
+  );
 });
-test('closing a desktop during setup allows a fresh launch', async ({ page }) => {
+const openSavedDesktop = async (page: Page, secretId: string | null = null) => {
   await page.addInitScript(installDesktopFixture, {
     ultimate: true,
     initialHostRecords: [
@@ -176,7 +180,7 @@ test('closing a desktop during setup allows a fresh launch', async ({ page }) =>
             effectiveHost: 'studio.example',
             port: 3389,
             username: 'artist',
-            secretId: null,
+            secretId,
             authMethod: 'password',
             routeHops: [],
             useSystemProxy: false,
@@ -195,7 +199,47 @@ test('closing a desktop during setup allows a fresh launch', async ({ page }) =>
   });
   await page.goto('/');
 
-  const rdp = page.locator('button[data-protocol="rdp"]');
+  await page.evaluate(() => window.anytermFixture.defer('desktop_open'));
+  return page.locator('button[data-protocol="rdp"]');
+};
+
+for (const code of ['RDP_AUTH', 'VNC_CONNECT', 'DESKTOP_NETWORK_PERMISSION']) {
+  test('saved desktop has a usable retry target after ' + code, async ({ page }) => {
+    await (await openSavedDesktop(page, 'key-1')).click();
+    await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+    await page.evaluate(error => window.anytermFixture.settle('desktop_open', error), code);
+    await expect(page.getByRole('alert')).toBeVisible();
+    const retry =
+      code === 'RDP_AUTH'
+        ? page.getByRole('combobox', { name: 'Keychain', exact: true })
+        : page.getByRole('button', { name: 'Connect', exact: true });
+    await expect(retry).toBeFocused();
+    if (code === 'DESKTOP_NETWORK_PERMISSION')
+      await expect(page.getByRole('alert')).toContainText('Local Network');
+  });
+}
+
+test('a matching keychain still requires explicit selection for an unlinked desktop', async ({
+  page,
+}) => {
+  await (await openSavedDesktop(page)).click();
+  const key = page.getByRole('combobox', { name: 'Keychain', exact: true });
+  await expect(key).toBeVisible();
+  const connect = page.getByRole('button', { name: 'Connect', exact: true });
+  await connect.click();
+  await expect(page.getByRole('alert')).toContainText('Windows password');
+  expect(await calls(page, 'desktop_open')).toHaveLength(0);
+  await key.selectOption({ index: 1 });
+  await connect.click();
+  await expect
+    .poll(() => calls(page, 'desktop_open'))
+    .toMatchObject([{ target: { keychainId: 'key-1' } }]);
+  expect(await calls(page, 'save_host_record')).toHaveLength(0);
+  expect(await calls(page, 'save_desktop_profile')).toHaveLength(0);
+});
+
+test('closing a desktop during setup allows a fresh launch', async ({ page }) => {
+  const rdp = await openSavedDesktop(page);
   await rdp.click();
   const tab = page.locator('.session-tab-close');
   await expect(tab).toBeVisible();

@@ -7,7 +7,7 @@
     class="app-shell"
     :class="{ 'app-shell--ready': shellReady }"
     :data-traffic-lights="reserveTrafficLights || undefined"
-    :data-sidebar-collapsed="app.sidebarCollapsed"
+    :data-sidebar-collapsed="sidebarCollapsed"
     :data-pane-open="rightPane.config.value.open || undefined"
     :style="{
       '--right-pane-gap': rightPane.config.value.open ? `${rightPane.config.value.gapPx}px` : '0px',
@@ -17,7 +17,10 @@
         : lastRightPaneWidthCss,
     }"
   >
-    <AppSidebar :show-compact-window-controls="compactShell && showWindowControls" />
+    <AppSidebar
+      v-model:collapsed="sidebarCollapsed"
+      :show-compact-window-controls="compactShell && showWindowControls"
+    />
     <div
       ref="mainTrack"
       class="app-main-track"
@@ -35,6 +38,7 @@
       <main class="app-main">
         <AppMainBar
           :page-title="pageTitle"
+          :desktop-active="desktopActive"
           :show-window-controls="
             !compactShell && showWindowControls && !rightPane.config.value.open
           "
@@ -162,6 +166,17 @@ watch(
   { deep: true, immediate: true },
 );
 const compactShell = useMediaQuery('(max-width: 790px)');
+const desktopActive = computed(
+  () => route.name === 'Terminal' && isDesktopSession(sessions.activeSession),
+);
+const desktopRail = ref(true);
+const sidebarCollapsed = computed({
+  get: () => (desktopActive.value && !touchTerminal ? desktopRail.value : app.sidebarCollapsed),
+  set: (collapsed: boolean) => {
+    if (desktopActive.value && !touchTerminal) desktopRail.value = collapsed;
+    else app.sidebarCollapsed = collapsed;
+  },
+});
 const reducedMotion = usePreferredReducedMotion();
 const shellElement = ref<HTMLElement>();
 const mobileViewport = window.visualViewport;

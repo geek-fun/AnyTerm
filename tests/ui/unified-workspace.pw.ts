@@ -229,7 +229,8 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
   await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
 
-  // Open SSH alongside the still-connected RDP desktop via same-host toolbar shortcut!
+  await page.getByRole('button', { name: 'Desktop controls' }).click();
+  // Open SSH alongside the still-connected RDP desktop via same-host menu shortcut!
   await page.getByRole('button', { name: 'SSH', exact: true }).click();
   await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(1);
   await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
@@ -278,7 +279,7 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await expect(page.locator('.session-header')).toContainText('staging');
   await expect(page.locator('.session-header')).toContainText('Staging Jump');
 
-  // Step 5: Assistant dock scope isolation — switching to Desktop shows Assistant unavailable.
+  // Step 5: The desktop reclaims the assistant panel without changing the terminal preference.
   const assistantToggle = page.getByRole('button', { name: 'Toggle Assistant panel' });
   if ((await assistantToggle.getAttribute('aria-pressed')) !== 'true') {
     await assistantToggle.click();
@@ -289,9 +290,10 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   // Switch back to the mixed Design workstation tab and focus RDP desktop pane.
   await page.locator('.session-tab-select').first().click();
   await page.locator('canvas[data-desktop-input]').click();
-  await expect(
-    page.getByText('Assistant is only available for eligible SSH or local terminal sessions.'),
-  ).toBeVisible();
+  await expect(assistantToggle).toHaveCount(0);
+  await expect(page.locator('.terminal-dock:visible')).toHaveCount(0);
+  await expect(page.locator('.terminal-pane[data-kind=rdp] .desktop-actions')).toBeVisible();
+  await expect(page.locator('#app-main-bar-actions .desktop-actions')).toHaveCount(0);
 
   // Step 6: Layout snapshot v2 excludes secrets and sensitive payloads and restores deliberately.
   const layoutRaw = await page.evaluate(() => localStorage.getItem('anyterm.workspaceLayout.v2'));
@@ -567,7 +569,8 @@ test('regression 3: view-only desktop beside terminal blocks all remote input, c
   await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
   await page.evaluate(() => window.anytermFixture.desktopPacket([4, 1]));
 
-  await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
+  await expect(page.locator('.session-tab').getByTestId('desktop-view-only-badge')).toBeVisible();
+  await page.getByRole('button', { name: 'Desktop controls' }).click();
   await expect(page.getByRole('button', { name: 'Share text' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Send Ctrl + Alt + Delete' })).toBeDisabled();
 
@@ -600,6 +603,25 @@ test('regression 3: view-only desktop beside terminal blocks all remote input, c
     .poll(() => calls(page, 'desktop_set_view_only'))
     .toEqual([{ id: expect.any(String), enabled: false }]);
   await expect(page.getByTestId('desktop-view-only-badge')).toHaveCount(0);
+  await expect(canvas).toBeFocused();
+  await sendDesktopJson(page, 9, { latencyMs: 7, bytesPerSec: 3000, fps: 8 });
+  await canvas.click({ button: 'right' });
+  await canvas.dblclick();
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() => desktopEvents(page))
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'pointer', mask: 4 }),
+        expect.objectContaining({ kind: 'key', down: true, keysym: 0xff1b }),
+        expect.objectContaining({ kind: 'key', down: false, keysym: 0xff1b }),
+      ]),
+    );
+  const clicks = (await desktopEvents(page))
+    .filter(e => e.kind === 'pointer')
+    .map(e => (e as { mask: number }).mask);
+  expect(clicks.filter(mask => mask === 1)).toHaveLength(2);
+  expect(clicks.at(-1)).toBe(0);
 });
 
 test('regression 4: local user takeover keeps local user in control across wait and layout restore', async ({
@@ -655,7 +677,8 @@ test('regression 4: local user takeover keeps local user in control across wait 
   await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
   await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
 
-  // Desktop-only host offers Add SSH right from the desktop toolbar without interrupting the desktop!
+  await page.getByRole('button', { name: 'Desktop controls' }).click();
+  // Desktop-only host offers Add SSH right from the desktop menu without interrupting the desktop!
   await expect(page.getByRole('button', { name: 'Add SSH' })).toBeVisible();
   await page.getByRole('button', { name: 'Add SSH' }).click();
   await expect(page.getByRole('dialog', { name: 'Edit host' })).toBeVisible();
@@ -759,9 +782,30 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
   await page.locator('button[data-protocol="rdp"]').click();
   await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
   await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
+  const screen = page.locator('canvas[data-desktop-input]');
+  await expect(screen).toBeFocused();
+  await expect(
+    page.locator('.terminal-dock:visible, .desktop footer, .desktop .toolbar'),
+  ).toHaveCount(0);
+  const viewport = await page.locator('.desktop .viewport').boundingBox();
+  const pane = await page.locator('.terminal-pane:visible').boundingBox();
+  const bar = await page.locator('.desktop .desktop-actions').boundingBox();
+  expect(bar?.height).toBe(24);
+  expect(viewport!.height + bar!.height).toBe(pane?.height);
+  expect(viewport!.y + viewport!.height).toBe(bar?.y);
+  expect(viewport?.width).toEqual(pane?.width);
+  const diagnostics = page.getByRole('button', { name: /Diagnostics · Latency/ });
+  await diagnostics.press('Enter');
   await expect(page.getByText(/Latency: Unavailable/)).toBeVisible();
 
-  await sendDesktopJson(page, 9, { latencyMs: 14, bytesPerSec: 12288, fps: 24 });
+  const acknowledgements = async () =>
+    (await desktopEvents(page)).filter(event => event.kind === 'ack').length;
+  const before = await acknowledgements();
+  for (const latencyMs of [null, 14]) {
+    await sendDesktopJson(page, 9, { latencyMs, bytesPerSec: 12288, fps: 24 });
+  }
+  await expect.poll(acknowledgements).toBe(before + 2);
+  await expect(diagnostics).toHaveText('14 ms');
   await expect(page.getByText(/Latency: 14 ms/)).toBeVisible();
   await expect(page.getByText(/FPS: 24/)).toBeVisible();
 
@@ -769,6 +813,9 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
     { id: 0, x: 0, y: 0, width: 640, height: 800 },
     { id: 1, x: 640, y: 0, width: 640, height: 800 },
   ]);
+  await page.keyboard.press('Escape');
+  await expect(diagnostics).toBeFocused();
+  await page.getByRole('button', { name: 'Desktop controls' }).click();
   await page.getByRole('button', { name: 'Move to window' }).click();
   await expect(page.getByRole('menuitem', { name: 'Open display 2 in window' })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Mini window' }).click();
@@ -776,6 +823,8 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
     .poll(() => calls(page, 'desktop_open_window'))
     .toEqual([expect.objectContaining({ mode: 'mini', displayId: null })]);
   await expect(page.getByRole('button', { name: 'Return to workspace' })).toBeVisible();
+  await expect(screen).toBeHidden();
+  await expect(diagnostics).toHaveCount(0);
   await page.getByRole('button', { name: 'Recover off-screen windows' }).click();
   await expect.poll(() => calls(page, 'desktop_recover_windows')).toHaveLength(1);
   await page.getByRole('button', { name: 'Return to workspace' }).click();
@@ -783,6 +832,7 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
   await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
 
+  await page.getByRole('button', { name: 'Desktop controls' }).click();
   // Open SSH alongside, verify split separator keyboard resize, detach to separate tab, and MCP share revocation!
   await page.getByRole('button', { name: 'SSH', exact: true }).click();
   await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(1);
