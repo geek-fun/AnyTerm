@@ -47,8 +47,9 @@
         >
           <template #leading><WorkspaceBar /></template>
         </AppMainBar>
+        <LockedWorkspace v-if="showWorkspaceLock" />
         <div
-          v-if="vault.status?.locked && !vault.status.needsSetup && !viewingVault"
+          v-else-if="vault.status?.locked && !vault.status.needsSetup && !viewingVault"
           class="vault-notice"
         >
           <span role="status">{{ $t('vault.locked') }}</span>
@@ -58,7 +59,12 @@
             </RouterLink>
           </Button>
         </div>
-        <div ref="viewport" class="app-main-body">
+        <div
+          v-show="!showWorkspaceLock"
+          ref="viewport"
+          class="app-main-body"
+          :inert="showWorkspaceLock"
+        >
           <RouterView v-slot="{ Component }">
             <KeepAlive :include="cachedViews">
               <component :is="Component" />
@@ -104,6 +110,7 @@ import {
   usePlatform,
   useWindowControls,
 } from '@/composables';
+import LockedWorkspace from './components/locked-workspace.vue';
 import AppSidebar from './components/the-aside.vue';
 import {
   isDesktopSession,
@@ -439,7 +446,7 @@ const actions = computed<PaletteAction[]>(() => [
 ]);
 
 const onShortcut = (event: KeyboardEvent) => {
-  if (event.defaultPrevented || ignoreShortcutEvent(event)) return;
+  if (showWorkspaceLock.value || event.defaultPrevented || ignoreShortcutEvent(event)) return;
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (target?.closest('[data-shortcut-input]')) return;
   if (
@@ -518,6 +525,9 @@ onMounted(() => {
   }
 });
 const vault = useVaultStore();
+const showWorkspaceLock = computed(
+  () => vault.workspaceLocked && route.name === 'Terminal' && sessions.tabs.length > 0,
+);
 const onVisibility = () => {
   document.documentElement.toggleAttribute('data-private', document.hidden);
   if (!document.hidden && isTauri()) {

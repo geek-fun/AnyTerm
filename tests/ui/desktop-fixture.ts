@@ -20,7 +20,7 @@ type Fixture = {
   }) => void;
   lockVault: () => void;
   setLocalShells: (_shells: { id: string; name: string; wsl?: boolean }[]) => void;
-  setClipboard: (_text: string) => void;
+  setClipboard: (_text: string | null) => void;
   localExit: (_pane: number) => void;
   terminalOutput: (_text: string, _pane?: number) => void;
   emitSessionEvent: (_event: string, _pane: number) => void;
@@ -376,7 +376,7 @@ export const installDesktopFixture = ({
   const desktopPins = [
     { endpoint: 'rdp/direct/desktop.example.test/3389', fingerprint: 'AB'.repeat(32) },
   ];
-  let clipboard = '';
+  let clipboard: string | null = '';
   const settlers = new Map<string, (_failure?: string) => void>();
   const callbacks = new Map<number, (_payload: unknown) => void>();
   const listeners = new Map<string, Set<number>>();

@@ -35,7 +35,12 @@ export const bindTouchKeyboard = (
         return;
     }
     event.stopImmediatePropagation();
-    if (!enabled()) return;
+    // Late IME edits can arrive after a tab switch or lock. Never prepend them to the next key.
+    if (!enabled()) {
+      if (event.cancelable) event.preventDefault();
+      reset();
+      return;
+    }
     switch (event.type) {
       case 'compositionstart':
         composing = true;

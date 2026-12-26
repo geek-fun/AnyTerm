@@ -175,6 +175,123 @@ test.describe('tablet', () => {
     viewport: { width: 834, height: 1050 },
     userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
   });
+  test('iPad sends live input to the focused SSH tab and keeps drafting opt-in per pane', async ({
+    page,
+  }) => {
+    await launch(page);
+    await connect(page);
+    const live = page.locator('.terminal-pane[data-focused=true] .xterm-helper-textarea');
+    const draft = page.getByRole('textbox', { name: 'Command draft' });
+    const writes = () =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([command]) => command === 'ssh_write')
+          .map(([, args]) => args as { sessionId: string; data: string }),
+      );
+    await expect(draft).toHaveCount(0);
+    await expect(live).toBeFocused();
+    await page.keyboard.type('a');
+    await expect.poll(writes).toHaveLength(1);
+    await button(page, 'Command Mode').tap();
+    await draft.fill('still editing');
+    await button(page, 'New session').tap();
+    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await expect(page.locator('.session-tab-select')).toHaveCount(2);
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(draft).toHaveCount(0);
+    await expect(live).toBeFocused();
+    await page.keyboard.type('b');
+    await expect.poll(writes).toHaveLength(2);
+    const [first, second] = await writes();
+    expect(first.data).toBe('a');
+    expect(second.data).toBe('b');
+    expect(first.sessionId).not.toBe(second.sessionId);
+    await page.setViewportSize({ width: 520, height: 840 });
+    await expect(button(page, 'Command Mode')).toBeVisible();
+    await expect(draft).toHaveCount(0);
+    await page.setViewportSize({ width: 1180, height: 768 });
+    await page.locator('.session-tab-select').first().tap();
+    await expect(draft).toHaveValue('still editing');
+    await page.locator('.session-tab-close').first().tap();
+    await expect(page.locator('.session-tab-select')).toHaveCount(1);
+    await expect(live).toBeFocused();
+    await page.keyboard.type('c');
+    await expect
+      .poll(writes)
+      .toMatchObject([first, second, { sessionId: second.sessionId, data: 'c' }]);
+  });
+
+  test('iOS offers a deliberate retry after local network access becomes available', async ({
+    page,
+  }) => {
+    await launch(page);
+    await page.evaluate(() => window.anytermFixture.defer('ssh_connect'));
+    await button(page, 'Connect to Example host').tap();
+    await expect
+      .poll(() => page.evaluate(() => window.anytermFixture.calls.includes('ssh_connect')))
+      .toBe(true);
+    await page.evaluate(() =>
+      window.anytermFixture.settle(
+        'ssh_connect',
+        'SSH_CONNECT_FAILED: No route to host (os error 65)',
+      ),
+    );
+    await expect(page.getByRole('alert')).toContainText('Local Network');
+    await button(page, 'Reconnect').tap();
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(page.locator('.session-tab-select')).toHaveCount(1);
+    await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+  });
+
+  test('a mobile vault lock protects live input and restores the same SSH session in place', async ({
+    page,
+  }) => {
+    await launch(page, { hasVaultPassword: true, hasRecovery: true });
+    await connect(page);
+    const field = page.locator('.xterm-helper-textarea');
+    const writes = () =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([cmd]) => cmd === 'ssh_write')
+          .map(([, args]) => (args as { data: string }).data),
+      );
+    await expect(field).toBeFocused();
+    await page.keyboard.type('a');
+    await expect.poll(writes).toEqual(['a']);
+    await page.evaluate(() => window.anytermFixture.lockVault());
+    const password = page.locator('#vault-passphrase');
+    await expect(password).toBeFocused();
+    await expect(field).toBeHidden();
+    await expect(page.locator('.app-main-body')).toHaveJSProperty('inert', true);
+    await field.evaluate(node => {
+      (node as HTMLTextAreaElement).value = 'x';
+      node.dispatchEvent(new InputEvent('input', { data: 'x', bubbles: true }));
+    });
+    await button(page, 'Use Recovery Key').tap();
+    await expect(button(page, 'Choose Recovery Key')).toBeVisible();
+    await button(page, 'Cancel').tap();
+    await password.fill('incorrect');
+    await button(page, 'Unlock vault').tap();
+    await expect(page.getByRole('alert')).toContainText('Could not unlock');
+    await expect(field).toBeHidden();
+    await password.fill('test fixture passphrase');
+    await page.evaluate(() => window.anytermFixture.defer('vault_unlock'));
+    await button(page, 'Unlock vault').tap();
+    await expect(button(page, 'Working…')).toHaveAttribute('aria-busy', 'true');
+    await expect(field).toBeHidden();
+    await page.evaluate(() => window.anytermFixture.settle('vault_unlock'));
+    await expect(field).toBeFocused();
+    await page.keyboard.type('b');
+    await expect.poll(writes).toEqual(['a', 'b']);
+    expect(
+      await page.evaluate(() =>
+        window.anytermFixture.calls.filter(name =>
+          ['ssh_connect', 'ssh_disconnect'].includes(name),
+        ),
+      ),
+    ).toEqual(['ssh_connect']);
+  });
+
   test('split view changes presentation without losing keychain fields or duplicating Save', async ({
     page,
   }) => {
