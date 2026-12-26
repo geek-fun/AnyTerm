@@ -71,6 +71,7 @@ export const installDesktopFixture = ({
   monitoringHosts = 0,
   backgroundJob = false,
   platform = undefined as 'macos' | 'windows' | 'linux' | undefined,
+  initialTransfers = [] as unknown[],
   initialHostRecords = undefined as unknown[] | undefined,
 }) => {
   let profileEmail = 'demo@example.test';
@@ -1027,6 +1028,8 @@ export const installDesktopFixture = ({
           case 'remove_desktop_profile':
           case 'use_webview_clipboard_shortcuts':
             return;
+          case 'transfer_list':
+            return initialTransfers;
           case 'list_host_records':
             if (failHostLoad) {
               failHostLoad = false;

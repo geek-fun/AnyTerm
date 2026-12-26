@@ -23,7 +23,7 @@ test('reconnect and Files use the edited SSH endpoint', async ({ page }) => {
   await edit.locator('#host-address').fill('new.example.test');
   await edit.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(edit).toBeHidden();
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await page.locator('.session-tab-select').click();
   await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
   await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(2);
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();

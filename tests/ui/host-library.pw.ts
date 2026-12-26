@@ -1,3 +1,4 @@
+import { focusStep } from './keyboard';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -185,9 +186,7 @@ test('compact Simplified Chinese import exposes the PuTTY sources and restores f
   await expect(all).toBeVisible();
   await expect(dialog.locator('#host-import-preview')).toBeFocused();
   // macOS WebKit uses Option+Tab to include non-text controls in keyboard traversal.
-  await page.keyboard.press(
-    browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab',
-  );
+  await page.keyboard.press(focusStep(browserName));
   await expect(all).toBeFocused();
   await expect(all).toHaveCSS('outline-width', '2px');
   await page.keyboard.press('Space');

@@ -60,7 +60,7 @@ All supported features are available without signing in to GEEKFUN or purchasing
 - **One machine, multiple connections** — save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host)
 - **Host cards** show the address, operating system, environment, tags and current session status. AnyTerm detects the system and available version on successful SSH connections and tests using a separate channel for read-only queries. RDP can report the platform during sign-in. VNC shares the host’s existing system information. The system logo replaces the fallback icon when recognized. Search finds hosts by system and tags, including labels hidden behind a count.
 - **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
-- **Unified Sessions & mixed splits** — work across SSH, local shells, SFTP Files, RDP, and VNC in one tab strip and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`) with swap, move between tabs, maximize, and detach without disconnecting
+- **Global tabs & mixed splits** — work across SSH, local shells, SFTP Files, RDP, and VNC in a shared tab strip across pages and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`) with swap, move between tabs, maximize, and detach without disconnecting
 
 Use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
 
@@ -76,7 +76,7 @@ Open **Session activity** in an SSH pane to review command output, attach to a r
 
 ### Remote desktop
 
-Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **Sessions → + → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
+Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **New session → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
 
 ### Assistant and MCP
 

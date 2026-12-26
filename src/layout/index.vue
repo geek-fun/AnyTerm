@@ -44,7 +44,9 @@
           "
           @palette="togglePalette"
           @local-shell="openLocalShell"
-        />
+        >
+          <template #leading><WorkspaceBar /></template>
+        </AppMainBar>
         <div
           v-if="vault.status?.locked && !vault.status.needsSetup && !viewingVault"
           class="vault-notice"
@@ -120,6 +122,8 @@ import { launchSavedConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
+import WorkspaceBar from '@/components/terminal/workspace-bar.vue';
+import { provideWorkspaceTabs } from '@/components/terminal/workspaceTabs';
 import CommandPalette from '@/components/terminal/command-palette.vue';
 import ShortcutsDialog from '@/components/terminal/shortcuts-dialog.vue';
 import {
@@ -153,6 +157,7 @@ const { t } = useLang();
 const hostStore = useConnectionStore();
 const secretStore = useSecretStore();
 const sessions = useSessionStore();
+const workspace = provideWorkspaceTabs();
 useJobEvents();
 watch(
   () => [
@@ -381,7 +386,7 @@ const actions = computed<PaletteAction[]>(() => [
     label: t('terminalExperience.newConnection'),
     run: () => router.push({ name: 'Home', query: { addHost: '1' } }),
   },
-  ...(['Home', 'Terminal', 'Monitoring', 'Agents', 'Settings'] as const).map(name => ({
+  ...(['Home', 'Monitoring', 'Agents', 'Settings'] as const).map(name => ({
     id: `view-${name}`,
     label: t(`navigation.${name.toLowerCase()}`),
     run: () => router.push({ name }),
@@ -397,10 +402,28 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => router.push({ name: 'Settings', query: { section: 'terminal' } }),
   },
   { id: 'keyboard-shortcuts', label: t('terminalExperience.shortcuts'), run: showShortcuts },
+  ...workspace.tabViews.value.map((tab, index) => ({
+    id: 'tab-' + tab.id,
+    label: t('sessions.switchTo', { name: tab.name }),
+    detail: [
+      tab.icon === 'local'
+        ? t('localTerminal.title')
+        : tab.icon === 'files'
+          ? 'SFTP'
+          : tab.icon.toUpperCase(),
+      '#' + (index + 1),
+    ].join(' · '),
+    run: () => workspace.selectPane(tab.focusedId),
+  })),
   ...terminalActions.value,
   ...(touchTerminal
     ? []
     : [
+        {
+          id: 'desktop',
+          label: t('desktop.open'),
+          run: () => workspace.openQuickDesktop(),
+        },
         {
           id: 'new-local-terminal',
           label: t('localTerminal.openDefault'),

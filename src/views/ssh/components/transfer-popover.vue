@@ -89,7 +89,15 @@ const action = async (job: Transfer, command: string) => {
 </script>
 
 <template>
-  <PopoverRoot v-model:open="opened" :modal="phone">
+  <PopoverRoot
+    v-if="
+      transfers.length ||
+      opened ||
+      ($route.name === 'Terminal' && sessions.activeSession?.kind === 'files')
+    "
+    v-model:open="opened"
+    :modal="phone"
+  >
     <PopoverTrigger as-child>
       <Button
         variant="ghost"

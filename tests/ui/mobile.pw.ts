@@ -1,3 +1,4 @@
+import { focusStep } from './keyboard';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -35,15 +36,19 @@ test('phone retains separate SSH drafts across host navigation and rotation', as
   await draft.fill('echo first');
   await button(page, 'New session').tap();
   await page.getByRole('menuitem', { name: 'Example host' }).tap();
-  await expect(page.locator('.session-tab')).toHaveCount(2);
+  await expect(button(page, 'Open tabs (2)')).toBeVisible();
   await expect(draft).toHaveValue('');
   await draft.fill('echo second');
   await page.getByRole('link', { name: 'Browse hosts' }).tap();
   await expect(button(page, 'Choose SSH connection for Example host')).toBeVisible();
-  await page.getByRole('link', { name: 'Sessions', exact: true }).tap();
+  await button(page, 'Open tabs (2)').tap();
+  const sheet = page.locator('.tab-picker[data-mobile-surface="sheet"]');
+  await expect(sheet).toBeVisible();
+  await sheet.locator('.picker-select').last().tap();
   await expect(draft).toHaveValue('echo second');
   await page.setViewportSize({ width: 844, height: 390 });
-  await page.locator('.session-tab-select').first().tap();
+  await button(page, 'Open tabs (2)').tap();
+  await sheet.locator('.picker-select').first().tap();
   await expect(draft).toHaveValue('echo first');
   await expect(draft).toBeInViewport({ ratio: 1 });
   expect(
@@ -103,7 +108,7 @@ for (const accept of [true, false]) {
     },
   );
 }
-test('touch selection opens the existing terminal copy menu', async ({ page }) => {
+test('touch selection opens the existing terminal copy menu', async ({ page, browserName }) => {
   await launch(page);
   await connect(page);
   const screen = page.locator('.xterm-screen');
@@ -112,15 +117,35 @@ test('touch selection opens the existing terminal copy menu', async ({ page }) =
   await expect(page.locator('.xterm-rows')).toContainText('selection test');
   const rect = await screen.boundingBox();
   if (!rect) throw Error('Terminal not laid out');
-  const session = await page.context().newCDPSession(page);
-  const start = { x: rect.x + 5, y: rect.y + 8 };
-  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
-  await page.waitForTimeout(500);
-  await session.send('Input.dispatchTouchEvent', {
-    type: 'touchMove',
-    touchPoints: [{ ...start, x: start.x + 72 }],
-  });
-  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  if (browserName === 'chromium') {
+    const session = await page.context().newCDPSession(page);
+    const start = { x: rect.x + 5, y: rect.y + 8 };
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+    await page.waitForTimeout(500);
+    await session.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ ...start, x: start.x + 72 }],
+    });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    // WebKit has no CDP touch injector. Drive the same long-press handlers with touch coordinates.
+    await screen.evaluate(async target => {
+      const rect = target.getBoundingClientRect();
+      const fire = (type: string, offset: number) => {
+        const point = { clientX: rect.x + offset, clientY: rect.y + 8 };
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.assign(event, {
+          touches: type === 'touchend' ? [] : [point],
+          changedTouches: [point],
+        });
+        target.dispatchEvent(event);
+      };
+      fire('touchstart', 5);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      fire('touchmove', 77);
+      fire('touchend', 77);
+    });
+  }
   await expect(
     page.locator('.terminal-context-menu').getByText('Copy', { exact: true }),
   ).toBeVisible();
@@ -195,7 +220,7 @@ test.describe('tablet', () => {
     await expect(page.locator('.sidebar')).toBeVisible();
     await page.getByRole('link', { name: 'Agents', exact: true }).tap();
     await expect(page.locator('#audit-title')).toBeVisible();
-    await page.getByRole('link', { name: 'Sessions', exact: true }).tap();
+    await page.locator('.session-tab-select').tap();
     await expect(page.locator('.session-tab')).toHaveCount(1);
   });
 });
@@ -301,7 +326,7 @@ test('landscape software keyboard preserves multiple PTY rows and restores the s
     .toBeGreaterThanOrEqual(4);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await expect(page.locator('.session-tab')).toHaveCount(1);
+  await expect(button(page, 'Open tabs (1)')).toBeVisible();
 });
 
 for (const importedAuth of ['keyFile', 'agent'] as const) {
@@ -335,6 +360,7 @@ for (const importedAuth of ['keyFile', 'agent'] as const) {
 
 test('provider retry and keyboard activation work without reopening the sheet', async ({
   page,
+  browserName,
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
   await launch(page, { mobileGoogle: true });
@@ -363,8 +389,8 @@ test('provider retry and keyboard activation work without reopening the sheet', 
   }
   const register = sheet.locator('button[aria-pressed=false]');
   await register.focus();
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press(focusStep(browserName));
+  await page.keyboard.press(focusStep(browserName, true));
   await expect(register).toBeFocused();
   await expect(register).toHaveCSS('outline-style', 'solid');
   await page.keyboard.press('Enter');
@@ -777,4 +803,120 @@ test.describe('iPhone', () => {
       'save_host_record',
     );
   });
+});
+
+test('Android Back dismisses the switcher, leaves the terminal running and restores Hosts after the last close', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 650 });
+  await launch(page);
+  await connect(page);
+  await expect(page.locator('.sidebar')).toBeHidden();
+  const picker = button(page, 'Open tabs (1)');
+  const sheet = page.locator('.tab-picker[data-mobile-surface="sheet"]');
+  const draft = page.getByRole('textbox', { name: 'Command draft' });
+  await draft.fill('pwd');
+  await picker.tap();
+  await expect(sheet.locator('.picker-select')).toHaveAttribute('aria-pressed', 'true');
+  await androidBack(page);
+  await expect(sheet).toBeHidden();
+  await expect(draft).toHaveValue('pwd');
+  await androidBack(page);
+  await expect(page.locator('.sidebar a')).toHaveCount(4);
+  await expect(page.locator('.home-actions')).toBeVisible();
+  const search = page.getByRole('searchbox');
+  await expect(search).toBeInViewport({ ratio: 1 });
+  const box = (await picker.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.x + box.width).toBeLessThanOrEqual((await search.boundingBox())!.x);
+  await page.getByRole('link', { name: 'Agents', exact: true }).tap();
+  await picker.tap();
+  await expect(sheet.locator('.picker-select')).toHaveAttribute('aria-pressed', 'false');
+  await sheet.locator('.picker-select').tap();
+  await expect(draft).toHaveValue('pwd');
+  await page.getByRole('link', { name: 'Browse hosts' }).tap();
+  await picker.tap();
+  const close = sheet.getByRole('button', { name: 'Close Example host' });
+  await expect(close).toBeInViewport({ ratio: 1 });
+  expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await close.tap();
+  await expect(picker).toHaveCount(0);
+  await expect(page.locator('.sidebar')).toBeVisible();
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Home');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.anytermFixture.calls.filter(cmd => cmd === 'ssh_disconnect').length,
+      ),
+    )
+    .toBe(1);
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.calls.filter(cmd => cmd === 'ssh_connect').length,
+    ),
+  ).toBe(1);
+});
+
+test('mobile quick connect is reachable without an open tab and never exposes a local shell or remote desktop', async ({
+  page,
+}) => {
+  await launch(page);
+  const create = button(page, 'New session');
+  await create.tap();
+  await expect(page.getByRole('menuitem', { name: /Default shell|Remote desktop/ })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
+  const dialog = page.getByRole('dialog', { name: /Quick connect/ });
+  await expect(dialog).toHaveAttribute('data-mobile-surface', 'sheet');
+  await androidBack(page);
+  await expect(create).toBeFocused();
+  await create.tap();
+  await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
+  await dialog.getByLabel('Host', { exact: true }).fill('dev.example');
+  await dialog.getByLabel('Username').fill('ops');
+  await dialog.getByRole('button', { name: 'Connect', exact: true }).tap();
+  await expect(button(page, 'Open tabs (1)')).toBeVisible();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_host_record');
+  await button(page, 'Close dev.example').tap();
+  await expect(page.locator('.home-actions')).toBeVisible();
+});
+
+test('a narrow phone keeps tabs, transfers and tools separate during an upload', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await launch(page, {
+    initialTransfers: [
+      {
+        id: 'sample',
+        hostId: 'host-1',
+        host: 'example.test',
+        direction: 'upload',
+        status: 'running',
+        local: '/sample.txt',
+        remote: '/sample.txt',
+        bytes: 0,
+        total: 10,
+        error: null,
+      },
+    ],
+  });
+  await connect(page);
+  const header = page.getByRole('banner');
+  const targets = await header
+    .locator('button:visible, a:visible')
+    .evaluateAll(els => els.map(el => el.getBoundingClientRect()).sort((a, b) => a.x - b.x));
+  for (const [index, target] of targets.entries()) {
+    expect(target.x).toBeGreaterThanOrEqual(targets[index - 1]?.right ?? 0);
+    expect(target.right).toBeLessThanOrEqual(320);
+  }
+  await button(page, 'Session tools').tap();
+  await expect(page.getByRole('menuitem', { name: 'Toggle Assistant panel' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await button(page, 'Close Example host').tap();
+  await expect(page.locator('#workspace-switcher')).toHaveCount(0);
+  await button(page, 'Transfers').tap();
+  await expect(page.locator('.transfer-popover')).toContainText('sample.txt');
 });

@@ -1,7 +1,8 @@
 import { createSharedComposable, useMediaQuery } from '@vueuse/core';
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import { isTauri } from '@tauri-apps/api/core';
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { touchTerminal } from './usePlatform';
 
 export const usePhoneLayout = createSharedComposable(() => {
@@ -18,6 +19,8 @@ const back = () =>
 
 export const useMobileNavigation = () => {
   if (!touchTerminal) return;
+  const route = useRoute();
+  const router = useRouter();
   const layers = '[data-mobile-surface], .app-dialog, .app-popover, .command-library';
   const android = /Android/i.test(navigator.userAgent) && isTauri();
   let listener: ReturnType<typeof onBackButtonPress> | undefined;
@@ -27,15 +30,19 @@ export const useMobileNavigation = () => {
   };
   const sync = () => {
     const open = document.querySelector(layers);
-    if (!open) detach();
+    if (!open && route.name !== 'Terminal') detach();
     else if (!listener) {
-      listener = onBackButtonPress(back);
+      listener = onBackButtonPress(() => {
+        if (document.querySelector(layers)) back();
+        else if (route.name === 'Terminal') void router.replace({ name: 'Home' });
+      });
       void listener.catch(() => {
         listener = undefined;
       });
     }
   };
-  // The app uses memory routing. Only take over Android Back while a portal is mounted.
+  // Back dismisses the top layer before leaving a live workspace. Never disconnect on Back.
+  if (android) watch(() => route.name, sync, { flush: 'post' });
   const observer = new MutationObserver(sync);
   let start: Touch | undefined;
   const begin = (event: TouchEvent) => {

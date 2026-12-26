@@ -100,7 +100,6 @@ import {
   PanelTopClose,
   PanelTopOpen,
   Settings,
-  Terminal,
 } from 'lucide-vue-next';
 import { useMediaQuery } from '@vueuse/core';
 import { Button } from '@/components/ui/button';
@@ -169,7 +168,6 @@ const toggleLabel = computed(() => {
 });
 const navigation = [
   { name: 'Home', icon: House, label: 'navigation.home' },
-  { name: 'Terminal', icon: Terminal, label: 'navigation.terminal' },
   { name: 'Monitoring', icon: Activity, label: 'navigation.monitoring' },
   { name: 'Agents', icon: Bot, label: 'navigation.agents' },
 ];

@@ -168,7 +168,7 @@ test('a persistent watchlist refreshes five hosts independently and opens the ch
   await expect.poll(async () => (await monitorCalls(page, 'ssh_monitor_stop')).length).toBe(10);
 
   await healthy.getByRole('button', { name: 'Open terminal for Worker 4' }).click();
-  await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible();
+  await expect(page.locator('.session-tab[data-active=true]')).toContainText('Worker 4');
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   expect(
     await page.evaluate(() =>

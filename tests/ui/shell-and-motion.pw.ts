@@ -1,7 +1,8 @@
+import { focusStep } from './keyboard';
 import { expect, test } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
-test('all five routes share a unified 40px top bar and desktop right columns reach y=0', async ({
+test('navigation pages and open tabs share a unified 40px top bar and desktop right columns reach y=0', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -92,6 +93,7 @@ test('all five routes share a unified 40px top bar and desktop right columns rea
 
 test('macOS keeps the sidebar control beside the traffic lights as the rail shrinks', async ({
   page,
+  browserName,
 }) => {
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -119,9 +121,10 @@ test('macOS keeps the sidebar control beside the traffic lights as the rail shri
   expect((await title.boundingBox())!.x).toBeGreaterThanOrEqual(anchor.x + anchor.width + 8);
   expect((await home.boundingBox())!.y).toBe(48);
   await expect(page.locator('.app-shell')).toHaveCSS('transition-duration', '0s');
-  await page.keyboard.press('Tab');
+  await toggle.focus();
+  await page.keyboard.press(focusStep(browserName));
   await expect(home).toBeFocused();
-  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press(focusStep(browserName, true));
   await expect(toggle).toBeFocused();
   await expect(toggle).toHaveCSS('outline-width', '2px');
   await page.keyboard.press('Enter');
@@ -148,7 +151,7 @@ test('compact macOS keeps the toggle above the full-width navigation and centers
   await toggle.click();
   expect(await page.getByRole('button', { name: '显示导航文字' }).boundingBox()).toEqual(anchor);
   const links = nav.getByRole('link');
-  await expect(links).toHaveCount(4);
+  await expect(links).toHaveCount(3);
   for (const link of await links.all()) {
     const box = (await link.boundingBox())!;
     const icon = (await link.locator('svg').boundingBox())!;
@@ -166,7 +169,8 @@ test('empty Home renders minimal landing state without redundant table headers o
   await expect(page.getByRole('button', { name: 'Import hosts', exact: true })).toBeVisible();
   await expect(page.locator('#home-hosts table')).toHaveCount(0);
   await expect(page.locator('#home-keychains ul.keychain-list')).toHaveCount(0);
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Sessions', exact: true })).toHaveCount(0);
+  await expect(page.locator('.session-tabs')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Open SFTP', exact: true })).toHaveCount(0);
 });
 

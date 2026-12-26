@@ -1,3 +1,4 @@
+import { useSessionStore } from '@/store/sessionStore';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 export default createRouter({
@@ -23,7 +24,7 @@ export default createRouter({
           path: 'terminal',
           alias: '/ssh',
           name: 'Terminal',
-          meta: { titleKey: 'navigation.terminal' },
+          beforeEnter: () => useSessionStore().tabs.length > 0 || { name: 'Home' },
           component: () => import('../views/ssh/index.vue'),
         },
         {

@@ -1,3 +1,4 @@
+import { focusStep } from './keyboard';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture } from './sftp-fixture';
@@ -89,9 +90,9 @@ test('switches through local, SSH, and Files tabs in order and closes the select
   await expect(terminal(page)).toBeFocused();
   await expect.poll(() => argsFor(page, 'ssh_disconnect')).toHaveLength(2);
   await page.keyboard.press(platformTab('W'));
-  await expect(page.getByRole('link', { name: 'Browse hosts' })).toBeFocused();
+  await expect(page.locator('#home-add-item')).toBeFocused();
   await page.keyboard.press(platformTab('W'));
-  await expect(page.getByRole('button', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await expect(page.locator('#home-add-item')).toBeVisible();
 });
 
 test('keeps shell input, composition, modes, and repeat separate from app shortcuts', async ({
@@ -134,6 +135,7 @@ test('keeps shell input, composition, modes, and repeat separate from app shortc
 
 test('preserves upgraded overrides and edits, removes, and resets bindings from the reference', async ({
   page,
+  browserName,
 }) => {
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 620, height: 580 });
@@ -148,7 +150,7 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
       );
   });
   await page.goto('/');
-  await page.locator('#app-navigation').getByRole('link', { name: 'Sessions' }).click();
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
   const help = page.getByRole('button', { name: 'Keyboard shortcuts' });
   await help.focus();
   await page.keyboard.press('Space');
@@ -175,7 +177,7 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
   await page.keyboard.press('Enter');
   await page.keyboard.press(primary('P'));
   await expect(page.getByRole('alert')).toContainText('Already assigned to Command palette');
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(focusStep(browserName));
   await expect(
     page.getByRole('button', { name: 'Remove shortcut for Find in terminal' }),
   ).toBeFocused();
@@ -196,7 +198,8 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
   await page.getByRole('link', { name: 'General', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language' }).click();
   await page.getByRole('option', { name: '简体中文' }).click();
-  await page.locator('#app-navigation').getByRole('link', { name: '会话' }).click();
+  await page.getByRole('link', { name: '主机', exact: true }).click();
+  await page.getByRole('button', { name: '连接 Example host' }).click();
   await page.getByRole('button', { name: '键盘快捷键' }).click();
   await expect(page.getByRole('dialog', { name: '键盘快捷键' })).toContainText('粘贴到终端');
 });
@@ -333,7 +336,7 @@ test('uses Windows and Linux combinations with a non-US key layout', async ({ pa
       shiftKey: true,
     });
   await expect(change.locator('../..')).toContainText('Ctrl+Shift+Z');
-  await page.locator('#app-navigation').getByRole('link', { name: 'Sessions' }).click();
+  await page.locator('.session-tab-select').click();
   await terminal(page).focus();
   await terminal(page).dispatchEvent('keydown', {
     key: 'Z',

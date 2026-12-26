@@ -883,5 +883,6 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
   await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '主机', exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: '会话', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '会话', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '新建会话' })).toBeVisible();
 });

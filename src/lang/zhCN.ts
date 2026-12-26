@@ -475,7 +475,6 @@ export const zhCN = {
   navigation: {
     main: '主导航',
     home: '主机',
-    terminal: '会话',
     monitoring: '监控',
     agents: '智能体',
     settings: '设置',
@@ -773,9 +772,8 @@ export const zhCN = {
     },
   },
   sessions: {
-    mobileEmpty: '连接已保存的 SSH 主机。',
-    empty: '没有活跃会话',
-    emptyDescription: '打开已保存的主机、本地 Shell，或发起临时 SSH、RDP、VNC 连接。',
+    switchTabs: '已打开的标签页（{count}）',
+    switchTo: '切换到 {name}',
     browseHosts: '浏览主机',
     shell: '工作区',
     tabs: '活跃会话',
