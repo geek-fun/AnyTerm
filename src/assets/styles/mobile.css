@@ -283,6 +283,18 @@ html[data-mobile] .command-editor .command-actions button {
     flex: 0 1 auto;
   }
 }
+/* iPad software keyboards can leave only ten rows after rotation. Keep the
+   identity visible and give the extra padding back to the PTY. */
+html[data-mobile] [data-keyboard-compact] .terminal-pane-root .input-bar {
+  padding-block: 1px;
+}
+html[data-mobile] [data-keyboard-compact] .terminal-session .session-header {
+  padding-block: 0;
+  min-height: 32px;
+}
+html[data-mobile] [data-keyboard-compact] .terminal-keys {
+  padding-block: 0;
+}
 /* Landscape keyboards can leave less than 180px for both toolbars and xterm. */
 html[data-mobile] .app-shell[data-session][data-short] {
   grid-template-columns: minmax(0, 1fr);

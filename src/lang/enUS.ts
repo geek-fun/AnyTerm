@@ -118,6 +118,38 @@ export const enUS = {
     needPassword: 'Use a linked sign-in method or reset your password first.',
     storage: 'Unlock your device and try again.',
   },
+  terminalDisplay: {
+    details: 'Connection details',
+    login: 'SSH login',
+    environment: 'Environment',
+    identity: 'Reported shell identity',
+    directory: 'Working directory',
+    trust:
+      'The shell reports this information. Files and agent access stay on the original connection.',
+
+    title: 'Text and contrast',
+    reset: 'Reset text settings',
+    family: 'Font family',
+    fallback: 'System monospace',
+    help: 'Use an installed font, such as JetBrainsMono Nerd Font. Symbols Nerd Font Mono and PowerlineSymbols are used when available.',
+    invalid: 'Enter one installed font name.',
+    fontSize: 'Font size (px)',
+    lineHeight: 'Line height',
+    letterSpacing: 'Letter spacing (px)',
+    minimumContrastRatio: 'Min. contrast',
+    width: 'Character width',
+    graphemes: 'Unicode 15 · Emoji clusters',
+    widthHelp:
+      'Width applies to new terminals. Match older programs if columns drift. Set contrast to 1 for original colors.',
+    highlight: 'Highlight commands as I type',
+    highlightHelp:
+      'Colors plain commands, options, paths and strings at a recognized prompt. Keeps shell colors and full-screen apps intact.',
+    unknown: 'Unknown',
+    uncertain: 'Unverified',
+    context:
+      'SSH login {login} · Reported shell {shell}. Shell output does not change the file or agent target.',
+    newline: 'Insert line break',
+  },
   terminalInput: {
     command: 'Command Mode',
     terminal: 'Terminal Mode',

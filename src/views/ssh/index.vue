@@ -195,7 +195,54 @@
                 >
                   {{ activeSession.environment }}
                 </Badge>
-                <strong class="session-target-endpoint">{{ activeTargetEndpoint }}</strong>
+                <strong class="session-target-endpoint" dir="ltr">{{
+                  activeTargetEndpoint
+                }}</strong>
+                <Popover v-if="shellStatus && activeSession.kind === 'ssh'" :key="activeSession.id">
+                  <PopoverTrigger as-child>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      class="shell-context"
+                      :class="{ elevated: shellStatus.root, uncertain: shellStatus.uncertain }"
+                      :title="shellStatus.description"
+                      :aria-label="$t('terminalDisplay.details')"
+                      dir="ltr"
+                    >
+                      <span class="shell-account">{{ shellStatus.account }}</span>
+                      <span v-if="shellStatus.directory" class="shell-directory">{{
+                        shellStatus.directory
+                      }}</span>
+                      <ChevronDown :size="12" class="shrink-0" aria-hidden="true" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="start"
+                    :aria-label="$t('terminalDisplay.details')"
+                    class="shell-detail"
+                  >
+                    <dl>
+                      <dt>{{ $t('terminalDisplay.login') }}</dt>
+                      <dd>
+                        <bdi>{{ activeTargetEndpoint }}</bdi>
+                      </dd>
+                      <template v-if="activeSession.environment">
+                        <dt>{{ $t('terminalDisplay.environment') }}</dt>
+                        <dd>{{ activeSession.environment }}</dd>
+                      </template>
+                      <dt>{{ $t('terminalDisplay.identity') }}</dt>
+                      <dd>
+                        <bdi>{{ shellStatus.identity }}</bdi>
+                      </dd>
+                      <dt>{{ $t('terminalDisplay.directory') }}</dt>
+                      <dd>
+                        <bdi>{{ shellStatus.directory || $t('terminalDisplay.unknown') }}</bdi>
+                      </dd>
+                    </dl>
+                    <p>{{ $t('terminalDisplay.trust') }}</p>
+                  </PopoverContent>
+                </Popover>
                 <span
                   v-if="activeTargetRoute"
                   class="session-target-route text-xs text-muted-foreground"
@@ -1031,6 +1078,7 @@
 </template>
 
 <script setup lang="ts">
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Activity,
   ArrowDownUp,
@@ -1589,6 +1637,31 @@ const activeTargetEndpoint = computed(() => {
     return user ? `${user}@${s.connection.host}` : s.connection.host;
   }
   return s.effectiveEndpoint || s.hostName;
+});
+
+const shellStatus = computed(() => {
+  const session = activeSession.value;
+  const pane = activeTerminal.value;
+  if (session?.kind !== 'ssh' || session.status !== 'connected' || pane?.sessionId !== session.id)
+    return;
+  const target = pane.hostHint || pane.hopTarget;
+  const user = pane.userHint || t('terminalDisplay.unknown');
+  const label = [user, target].filter(Boolean).join('@');
+  const root = pane.elevated;
+  const prefix = pane.uncertain ? t('terminalDisplay.uncertain') : 'Shell';
+  const account = root && user !== 'root' ? 'root · ' + label : `${prefix} · ${label}`;
+  const directory = pane.displayDirectory;
+  return {
+    account,
+    identity: pane.uncertain || root ? account : label,
+    directory,
+    root,
+    uncertain: pane.uncertain,
+    description: t('terminalDisplay.context', {
+      login: activeTargetEndpoint.value,
+      shell: [account, directory].filter(Boolean).join(' · '),
+    }),
+  };
 });
 
 const activeTargetRoute = computed(() => {
@@ -2427,6 +2500,63 @@ function reconnect() {
   white-space: nowrap;
 }
 
+.shell-detail {
+  max-height: min(420px, 65dvh);
+  overflow: auto;
+}
+.shell-detail dt,
+.shell-detail p {
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+}
+.shell-detail dd {
+  margin: 2px 0 10px;
+  font-family: monospace;
+  overflow-wrap: anywhere;
+}
+.shell-context {
+  display: flex;
+  gap: 5px;
+  padding: 0 4px;
+  height: 26px;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--workspace-divider);
+}
+.shell-account,
+.shell-directory {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+.shell-directory {
+  flex: 0 4 auto;
+  max-width: 22ch;
+  font-family: monospace;
+}
+.shell-context:is(.elevated, .uncertain) {
+  flex-shrink: 0;
+  max-width: 52%;
+}
+.shell-context:is(.elevated, .uncertain) .shell-account {
+  color: hsl(var(--destructive));
+  font-weight: 600;
+}
+@media (max-width: 940px) {
+  .shell-context {
+    flex-shrink: 0;
+    max-width: 52%;
+  }
+  .shell-directory {
+    display: none;
+  }
+}
 .session-target-route {
   min-width: 0;
   flex: 0 2 auto;

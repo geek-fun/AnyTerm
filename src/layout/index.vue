@@ -203,6 +203,7 @@ if (touchTerminal && mobileViewport) {
     if (!shellElement.value || mobileViewport.scale !== 1) return;
     document.documentElement.style.setProperty('--visual-height', mobileViewport.height + 'px');
     document.documentElement.style.setProperty('--visual-top', mobileViewport.offsetTop + 'px');
+    shellElement.value.toggleAttribute('data-keyboard-compact', mobileViewport.height < 430);
     shellElement.value.toggleAttribute('data-short', mobileViewport.height < 245);
     shellElement.value.style.height = `${mobileViewport.height}px`;
     shellElement.value.style.top = `${mobileViewport.offsetTop}px`;

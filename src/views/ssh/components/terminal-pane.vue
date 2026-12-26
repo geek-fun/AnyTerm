@@ -87,6 +87,18 @@
           @click="press(key)"
           >{{ key }}</Button
         >
+        <Button
+          v-if="bracketed"
+          type="button"
+          variant="secondary"
+          size="sm"
+          :aria-label="$t('terminalDisplay.newline')"
+          :title="$t('terminalDisplay.newline')"
+          :disabled="!connected"
+          @pointerdown.prevent
+          @click="insertNewline"
+          >⇧↵</Button
+        >
       </div>
     </div>
     <Button
@@ -137,10 +149,13 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Terminal } from '@xterm/xterm';
 import { SearchAddon } from '@xterm/addon-search';
 import { toast } from 'vue-sonner';
+import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
+import { terminalOptions, defaultAnsi } from '@/common/terminalDisplay';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as TerminalIcon, TextCursorInput } from 'lucide-vue-next';
 import { useVaultStore } from '@/store/vaultStore';
 import { isIPad, touchTerminal } from '@/composables/usePlatform';
+import { commandHighlight } from './command-highlight';
 import CommandInput from './command-input.vue';
 import { bindTouchSelection } from './touch-selection';
 import { bindTouchKeyboard } from './touch-keyboard';
@@ -166,12 +181,7 @@ import {
 } from '@/store';
 import { Button } from '@/components/ui/button';
 import { completionShortcut } from '@/common/terminalShortcuts';
-import {
-  commandHopHint,
-  integrateShell,
-  historyCompletion,
-  sameSshTarget,
-} from './shell-integration';
+import { integrateShell, historyCompletion, sameSshTarget } from './shell-integration';
 import { evaluateShellTargetContext } from '@/common/hosts';
 import { notifyCompletion } from '@/common/terminalJobs';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
@@ -261,8 +271,7 @@ const terminalTheme = () => {
     cursor: foreground,
     background: readToken('--terminal-background'),
     selectionBackground: readToken('--terminal-selection'),
-    brightBlack: readToken('--terminal-muted'),
-    red: readToken('--terminal-error'),
+    ...defaultAnsi,
     ...scheme?.colors,
     ...(scheme && { cursor: scheme.colors.cursor ?? scheme.colors.foreground }),
   };
@@ -271,12 +280,15 @@ const theme = shallowRef(terminalTheme());
 const cursorMotion = matchMedia('(prefers-reduced-motion: no-preference)');
 const terminal = new Terminal({
   cursorBlink: cursorMotion.matches,
-  fontSize: 13,
-  fontFamily: 'Menlo, Consolas, "Courier New", monospace',
+  ...terminalOptions(app.terminalDisplay),
   theme: theme.value,
   scrollback: app.terminalScrollback,
   allowProposedApi: true,
 });
+// Width changes apply to new panes only. Changing cell geometry in a populated
+// buffer would invalidate cursor positions, markers and wrapped lines.
+terminal.loadAddon(new UnicodeGraphemesAddon());
+terminal.unicode.activeVersion = app.terminalDisplay.width;
 const updateCursorMotion = () => (terminal.options.cursorBlink = cursorMotion.matches);
 const fitAddon = new FitAddon();
 terminal.loadAddon(fitAddon);
@@ -332,7 +344,7 @@ const returnToSavedCwd = () => {
   restoredCwd.value = '';
 };
 const settings = computed(() => app.shellSettings[hostId] ?? defaultShellSettings);
-const enabled = () => !!hostId && settings.value.mode !== 'off' && !disposed && !disconnected;
+const enabled = () => !local && settings.value.mode !== 'off' && !disposed && !disconnected;
 const hosts = useConnectionStore();
 const tmux = ref<Multiplexer[]>([]);
 const discovering = ref(false);
@@ -389,27 +401,35 @@ const updateInput = () => {
 terminal.onWriteParsed(updateInput);
 terminal.buffer.onBufferChange(() => {
   shell.markInput();
+  capture.clear();
+  highlight.clear();
+  completion.value = '';
   updateInput();
 });
 const history = shallowRef<string[]>([]);
 const completion = ref('');
 let dismissed = '';
+const highlight = commandHighlight(terminal);
 const suggest = () => {
   const prefix = capture.prefix();
+  const atPrompt =
+    terminal.buffer.active.type === 'normal' &&
+    enabled() &&
+    shell.prompt.value &&
+    !commandMode.value &&
+    !store.activeTab?.broadcast;
+  if (atPrompt && settings.value.highlight) highlight.draw(prefix, theme.value);
+  else highlight.clear();
   if (prefix !== dismissed) dismissed = '';
   completion.value =
-    enabled() &&
-    app.terminalHistoryEnabled &&
-    shell.prompt.value &&
-    !store.activeTab?.broadcast &&
-    prefix !== dismissed
+    atPrompt && app.terminalHistoryEnabled && prefix !== dismissed
       ? historyCompletion(prefix, history.value)
       : '';
 };
 let revision = 0;
 const refreshHistory = async () => {
   const request = ++revision;
-  if (!enabled() || !app.terminalHistoryEnabled) {
+  if (!hostId || !enabled() || !app.terminalHistoryEnabled) {
     history.value = [];
     return;
   }
@@ -423,14 +443,38 @@ const refreshHistory = async () => {
     suggest();
   }
 };
-watch(() => store.activeTab?.broadcast, suggest);
+watch(
+  [() => store.activeTab?.broadcast, () => settings.value.highlight, commandMode, theme],
+  suggest,
+);
 const acceptCompletion = () => {
   suggest();
   if (!completion.value || !canPaste()) return;
   pasteIntoPane(completion.value);
   completion.value = '';
 };
+// A bare CR can submit a prompt or approve a dialog. Insert one bracketed line
+// break only when the focused application negotiated paste, even in broadcast mode.
+const insertNewline = () => {
+  if (!canPaste() || commandMode.value || !terminal.modes.bracketedPasteMode) return;
+  clearModifier();
+  terminal.focus();
+  send('\x1b[200~\n\x1b[201~', false);
+};
 terminal.attachCustomKeyEventHandler(event => {
+  if (
+    event.key === 'Enter' &&
+    event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.isComposing &&
+    terminal.modes.bracketedPasteMode
+  ) {
+    event.preventDefault();
+    if (event.type === 'keydown' && !event.repeat) insertNewline();
+    return false;
+  }
   if (commandMode.value) return false;
   if (!completion.value || event.type !== 'keydown' || event.isComposing) return true;
   if (
@@ -454,15 +498,7 @@ terminal.attachCustomKeyEventHandler(event => {
 let historyError = false;
 const capture = captureCommands(terminal, command => {
   shell.submitted(command);
-  if (props.session.kind === 'ssh') {
-    const hop = commandHopHint(command);
-    if (hop.host || hop.user || hop.unverified) {
-      store.updateShellHint(sessionId, {
-        host: hop.host ?? (hop.unverified ? 'unverified' : undefined),
-        user: hop.user,
-      });
-    }
-  }
+  shell.observeCommand(command);
   if (!app.terminalHistoryEnabled || props.session.kind !== 'ssh') return;
   const connectionId = props.session.connection.id;
   if (!connectionId) return;
@@ -475,16 +511,16 @@ const capture = captureCommands(terminal, command => {
     });
 });
 watch(
-  [shell.cwd, shell.hostHint, shell.userHint],
-  ([cwd, hostHint, userHint]) => {
+  [shell.cwd, shell.hostHint, shell.userHint, shell.uncertain],
+  ([cwd, hostHint, userHint, uncertain]) => {
     if (props.session.kind !== 'ssh') return;
     const expectedHost = props.session.connection.host;
     const expectedUser = props.session.username || props.session.connection.username;
     const match = evaluateShellTargetContext(expectedHost, expectedUser, hostHint, userHint);
     store.updateShellHint(sessionId, {
-      host: hostHint || undefined,
-      user: userHint || undefined,
-      cwd: match.state !== 'mismatch' && cwd ? cwd : undefined,
+      host: uncertain ? 'unverified' : hostHint,
+      user: userHint,
+      cwd: !uncertain && match.state !== 'mismatch' ? cwd : '',
     });
   },
   { flush: 'post' },
@@ -492,6 +528,7 @@ watch(
 watch([() => app.terminalHistoryEnabled, () => settings.value.mode], () => {
   capture.clear();
   completion.value = '';
+  highlight.clear();
   if (!enabled()) shell.reset();
   updateInput();
   void refreshHistory();
@@ -685,7 +722,11 @@ const trackInput = (data: string, recordInput = true) => {
   shell.markInput();
   canRun.value = false;
   if (app.terminalHistoryEnabled || enabled()) {
-    capture.input(data, recordInput);
+    highlight.clear();
+    // A CLI may echo its own prompts in the normal buffer. Do not save those
+    // replies as shell commands, even if their text appears verbatim.
+    if (shell.commandRunning()) capture.clear();
+    else capture.input(data, recordInput);
     completion.value = '';
   }
 };
@@ -783,6 +824,7 @@ const copyFromMenu = (event: ClipboardEvent) => {
   if (text) event.clipboardData?.setData('text/plain', text);
 };
 const canPaste = () =>
+  !vault.workspaceLocked &&
   props.active &&
   props.focused &&
   !disposed &&
@@ -794,7 +836,11 @@ const pasteClipboard = (text: string) => {
 };
 
 terminal.onData(data => {
-  if ((vault.workspaceLocked || commandMode.value) && broadcastableInput(data)) return;
+  if (
+    (vault.workspaceLocked || commandMode.value || !props.active || !props.focused) &&
+    broadcastableInput(data)
+  )
+    return;
   if (transfers?.busy()) {
     if (data === '\x03') transfers.stop();
     return;
@@ -844,6 +890,14 @@ watch(
   { flush: 'post' },
 );
 onActivated(() => nextTick(() => fit(props.focused)));
+
+watch(
+  () => terminalOptions(app.terminalDisplay),
+  options => {
+    terminal.options = options;
+    if (opened) void nextTick(() => fit());
+  },
+);
 
 const updateTheme = () => {
   theme.value = terminalTheme();
@@ -902,6 +956,10 @@ defineExpose({
   cwd: shell.cwd,
   hostHint: shell.hostHint,
   userHint: shell.userHint,
+  elevated: shell.elevated,
+  uncertain: shell.uncertain,
+  hopTarget: shell.hopTarget,
+  displayDirectory: shell.displayDirectory,
   blocks: shell.blocks,
   tmux,
   discover,
@@ -937,6 +995,7 @@ onUnmounted(() => {
   disposeSelection?.();
   keyboard?.dispose();
   window.removeEventListener('blur', clearModifier);
+  highlight.clear();
   shell.dispose();
   clearTimeout(retry);
   unlistenExit?.();
@@ -1052,7 +1111,7 @@ onMounted(async () => {
           ...(quickTarget ? { quickTarget } : {}),
           ...(props.session.tmux
             ? { tmux: props.session.tmux }
-            : ['bash', 'zsh', 'fish'].includes(settings.value.mode)
+            : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)
               ? { integration: settings.value.mode }
               : {}),
         },
@@ -1151,8 +1210,8 @@ onMounted(async () => {
   padding: 2px;
 }
 .input-bar button {
-  min-height: 40px;
-  min-width: 40px;
+  min-height: 44px;
+  min-width: 44px;
   gap: 5px;
 }
 .terminal-keys button[aria-pressed='true'] {

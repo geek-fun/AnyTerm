@@ -21,6 +21,7 @@ pub(crate) enum Shell {
     Bash,
     Zsh,
     Fish,
+    Pwsh,
 }
 
 // The remote name is display-only. Only numeric tmux identifiers are sent back.
@@ -145,9 +146,12 @@ pub(crate) fn launch(shell: Shell) -> String {
         Shell::Bash => {
             let init = r#"
 [[ ! -r ~/.bashrc ]] || source ~/.bashrc
+__anyterm_user=$(command id -un 2>/dev/null) || __anyterm_user=""
 __anyterm_prompt() {
   local rc=$?
-  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "${PWD//\\/\\\\}"
+  local dir=$PWD
+  [[ $dir != *[[:cntrl:]]* ]] || dir=''
+  printf '\033]133;D;%s\007\033]633;P;AnyTermIdentity=%s;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "$EUID" "$__anyterm_user" "${dir//\\/\\\\}"
   return "$rc"
 }
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
@@ -172,9 +176,12 @@ cat >"$dir/.zshrc" <<'AT_ZSH'
 ZDOTDIR=$AT_ORIGINAL_ZDOTDIR
 unset AT_ORIGINAL_ZDOTDIR
 [[ ! -r "$ZDOTDIR/.zshrc" ]] || source "$ZDOTDIR/.zshrc"
+__anyterm_user=$(command id -un 2>/dev/null) || __anyterm_user=""
 __anyterm_precmd() {
   local rc=$?
-  printf '\033]133;D;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "${PWD//\\/\\\\}"
+  local dir=$PWD
+  [[ $dir != *[[:cntrl:]]* ]] || dir=''
+  printf '\033]133;D;%s\007\033]633;P;AnyTermIdentity=%s;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$rc" "$EUID" "$__anyterm_user" "${dir//\\/\\\\}"
   return "$rc"
 }
 __anyterm_preexec() { printf '\033]133;C\007'; }
@@ -189,8 +196,38 @@ zsh -i
 "#;
             format!("exec sh -c {}", quote(script))
         }
+        Shell::Pwsh => {
+            // Preserve the profile's prompt and PSReadLine bindings in this process.
+            let init = r#"
+$global:AnyTermPrompt = $function:prompt
+if (Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction SilentlyContinue) {
+  $global:AnyTermReadLine = $function:PSConsoleHostReadLine
+  function global:PSConsoleHostReadLine {
+    $line = & $global:AnyTermReadLine
+    if ($null -ne $line) { [Console]::Write("`e]133;C`a") }
+    return $line
+  }
+}
+function global:prompt {
+  $ok = $?
+  $text = & $global:AnyTermPrompt
+  $dir = $PWD.Path.Replace('\','\\')
+  if ($dir -match '\p{Cc}') { $dir = '' }
+  $user = [Environment]::UserName
+  $rc = [int](!$ok)
+  return ("`e]133;D;$rc`a`e]633;P;AnyTermIdentity=;$user`a`e]633;P;Cwd=$dir`a`e]133;A`a$text`e]133;B`a")
+}
+"#;
+            let bytes: Vec<_> = init.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            format!(
+                "pwsh -NoLogo -NoExit -EncodedCommand {}",
+                data_encoding::BASE64.encode(&bytes)
+            )
+        }
         Shell::Fish => {
             let script = r#"
+set -g __anyterm_user (command id -un)
+set -g __anyterm_uid (command id -u)
 function __anyterm_start --on-event fish_preexec
   printf '\033]133;C\007'
 end
@@ -198,7 +235,9 @@ function __anyterm_end --on-event fish_postexec
   printf '\033]133;D;%s\007' $status
 end
 function __anyterm_prompt --on-event fish_prompt
-  printf '\033]633;P;Cwd=%s\007\033]133;A\007' (string replace -a '\\' '\\\\' -- "$PWD")
+  set -l dir "$PWD"
+  string match -qr '[[:cntrl:]]' -- "$dir"; and set dir ''
+  printf '\033]633;P;AnyTermIdentity=%s;%s\007\033]633;P;Cwd=%s\007\033]133;A\007' "$__anyterm_uid" "$__anyterm_user" (string replace -a '\\' '\\\\' -- "$dir")
 end
 functions --copy fish_prompt __anyterm_original_prompt
 function fish_prompt
@@ -243,6 +282,32 @@ pub(crate) fn notify_terminal_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shell_reports_are_opt_in_and_process_local() {
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
+            let script = launch(shell);
+            assert!(script.contains("P;AnyTermIdentity="));
+            assert!(script.contains("P;Cwd="));
+            assert!(script.contains("id -un"));
+            assert!(script.contains("[[:cntrl:]]"));
+        }
+        let cmd = launch(Shell::Pwsh);
+        let encoded = cmd
+            .strip_prefix("pwsh -NoLogo -NoExit -EncodedCommand ")
+            .unwrap();
+        let decoded = data_encoding::BASE64.decode(encoded.as_bytes()).unwrap();
+        let script = String::from_utf16(
+            &decoded
+                .chunks_exact(2)
+                .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(script.contains("P;AnyTermIdentity="));
+        assert!(script.contains("& $global:AnyTermPrompt"));
+        assert!(!script.contains("$PROFILE"));
+    }
+
     #[tokio::test]
     #[ignore = "requires an isolated Linux SSH fixture with bash, zsh, fish and tmux"]
     async fn shell_markers_and_reattach() {
@@ -302,6 +367,8 @@ mod tests {
             let mut channel = open(&handle, launch(shell)).await;
             let prompt = wait_for(&mut channel, "\x1b]133;B").await;
             assert!(prompt.contains("\x1b]133;A"), "{prompt:?}");
+            assert!(prompt.contains("\x1b]633;P;AnyTermIdentity="));
+            assert!(prompt.contains(";anytermtest\x07"));
             channel
                 .data(&b"cd /tmp; echo sample; false\r"[..])
                 .await
