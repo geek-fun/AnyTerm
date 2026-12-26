@@ -4,7 +4,7 @@
 
 # AnyTerm
 
-**Lightweight SSH client & terminal for macOS, Windows and Linux — one native desktop app for your SSH connections.**
+**Unified remote workspace for developers and AI agents on macOS, Windows, and Linux — SSH, SFTP, RDP, VNC, monitoring, and scoped agent access in one native app.**
 
 **Privacy-first. Your data, your keys. Open source.**
 
@@ -53,31 +53,33 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 
 ## Key Features
 
-### Connections
+All supported features are available without signing in to GEEKFUN or purchasing a subscription. Account management is optional under **Settings → Account**. Your remote hosts and model providers may require their own credentials.
 
-- **Connection manager** — save each host with a name, port and credential, then edit or remove it at any time
-- **Connect from the list** — pick a saved connection and it opens in a terminal tab
-- **Tabs** — keep up to 10 tabs open and switch between them without leaving the app
+### Hosts & Connections
 
-Use **Home → + → Import hosts** to preview an AnyTerm JSON file, named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
+- **One machine, multiple connections** — save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host)
+- **Host cards** show the address, operating system, environment, tags and current session status. AnyTerm detects the system and available version on successful SSH connections and tests using a separate channel for read-only queries. RDP can report the platform during sign-in. VNC shares the host’s existing system information. The system logo replaces the fallback icon when recognized. Search finds hosts by system and tags, including labels hidden behind a count.
+- **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
+- **Global tabs & mixed splits** — work across SSH, local shells, SFTP Files, RDP, and VNC in a shared tab strip across pages and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`) with swap, move between tabs, maximize, and detach without disconnecting
+
+Use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
 
 Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **OpenSSH · ~/.ssh/config** in **Import hosts** and click **Preview**. Keep passwords and private keys in AnyTerm Keychains. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
 
-**Export hosts** writes an AnyTerm JSON file with connection settings, groups, tags, markers, and jump routes. Keychains and private key material stay on the original machine. After importing on another machine, link the appropriate keychains and update any local file paths.
+**Export hosts** writes an AnyTerm unified JSON file with host and connection settings, operating system labels, groups, tags, markers, and jump routes. Keychains and private key material stay on the original machine. After importing on another machine, link the appropriate keychains and update any local file paths.
 
-### Terminal
+### Sessions & Terminal
 
-- **xterm.js terminal** — type a command and AnyTerm runs it on the remote host over SSH, printing the output in the tab
+- **xterm.js terminal & SFTP target safety** — every pane identifies its effective account, environment, endpoint, and route; SFTP Files always displays its actual file destination and warns on shell gateway/container mismatch before writes
 
 Open **Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
 
 ### Remote desktop
 
-Open **Terminal → + → Remote desktop** to use VNC or RDP in a separate tab with **Ultimate**. Connect directly or use an open SSH session to reach a desktop on the server’s loopback interface. Save profiles with a password keychain or enter your password each time. Switch displays or select an area on either protocol. RDP also supports audio playback, microphone sharing, a shared folder and clipboard file transfers. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing and supported authentication methods.
+Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **New session → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
 
 ### Assistant and MCP
 
-- Sign in with GEEKFUN under **Settings → Account** and check that Ultimate is active. Regular SSH connections work without signing in.
 - Configure a model in **Settings → Assistant**. Open a connected terminal to chat with the assistant. You can preview redacted terminal output before attaching it. A proposed command can be copied or inserted into a shell with bracketed paste.
 - **Compact context** summarizes earlier messages for the model. The token count in the assistant panel shows the current context usage.
 - Add blocked command patterns in **Settings → Assistant → Command safety**. They apply to assistant suggestions and MCP command requests.

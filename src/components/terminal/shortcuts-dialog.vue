@@ -1,6 +1,10 @@
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="shortcuts-dialog" @close-auto-focus="emit('restore-focus', $event)">
+    <DialogContent
+      mobile="page"
+      class="shortcuts-dialog"
+      @close-auto-focus="emit('restore-focus', $event)"
+    >
       <DialogHeader>
         <DialogTitle>{{ $t('terminalExperience.shortcuts') }}</DialogTitle>
         <DialogDescription>{{ $t('terminalShortcuts.referenceHelp') }}</DialogDescription>

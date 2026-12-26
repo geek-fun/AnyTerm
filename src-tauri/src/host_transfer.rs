@@ -1,4 +1,8 @@
-use crate::storage::{self, AuthMethod, Host, HostDetails, HostTarget};
+use crate::storage::{
+    self,
+    unified::{ConnectionProtocol, ConnectionRecord, DesktopPreferences, HostRecord},
+    AuthMethod, Host, HostDetails, HostTarget,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(any(desktop, test))]
 use std::io::Write;
@@ -24,6 +28,7 @@ const WRITE_FAILED: &str = "HOST_EXPORT_WRITE_FAILED";
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_HOSTS: usize = 10_000;
 const VERSION: u32 = 1;
+const UNIFIED_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +44,50 @@ pub(crate) enum Source {
 pub(crate) struct Archive {
     version: u32,
     hosts: Vec<PortableHost>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PortableConnection {
+    id: String,
+    #[serde(default)]
+    label: String,
+    protocol: ConnectionProtocol,
+    #[serde(default)]
+    host_override: Option<String>,
+    port: u16,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    auth_method: AuthMethod,
+    #[serde(default)]
+    identity_file: Option<String>,
+    #[serde(default)]
+    agent_socket: Option<String>,
+    #[serde(default)]
+    agent_identity: Option<String>,
+    #[serde(default)]
+    keepalive_seconds: Option<u32>,
+    #[serde(default)]
+    route_hops: Vec<String>,
+    #[serde(default)]
+    use_system_proxy: bool,
+    #[serde(default)]
+    ssh_options: Vec<String>,
+    #[serde(default)]
+    ai_prompt: Option<String>,
+    #[serde(default)]
+    desktop_tls: bool,
+    #[serde(default = "default_portable_resolution")]
+    desktop_resolution: String,
+    #[serde(default)]
+    desktop_ssh_connection_id: Option<String>,
+    #[serde(default)]
+    desktop_preferences: DesktopPreferences,
+}
+
+fn default_portable_resolution() -> String {
+    "1920x1080".to_owned()
 }
 
 // An explicit list of connection settings. Vault and keychain identifiers never enter this format.
@@ -59,6 +108,8 @@ struct PortableHost {
     route_hops: Vec<String>,
     #[serde(default)]
     use_system_proxy: bool,
+    #[serde(default)]
+    connections: Vec<PortableConnection>,
     #[serde(flatten)]
     details: HostDetails,
 }
@@ -78,10 +129,12 @@ impl PortableHost {
             keepalive_seconds: None,
             route_hops: Vec::new(),
             use_system_proxy: false,
+            connections: Vec::new(),
             details: HostDetails::default(),
         }
     }
 
+    #[cfg(test)]
     fn from_saved(host: Host, username: String, ids: &HashMap<String, String>) -> Self {
         let target = host.target;
         let mut details = host.details;
@@ -103,7 +156,104 @@ impl PortableHost {
                 .filter_map(|id| ids.get(id).cloned())
                 .collect(),
             use_system_proxy: target.use_system_proxy,
+            connections: Vec::new(),
             details,
+        }
+    }
+
+    fn from_host_record(
+        host: HostRecord,
+        host_id: String,
+        conn_ids: &HashMap<String, String>,
+        usernames: &HashMap<String, String>,
+    ) -> Self {
+        let first_ssh = host
+            .connections
+            .iter()
+            .find(|c| c.protocol == ConnectionProtocol::Ssh);
+        let fallback_port = first_ssh
+            .or_else(|| host.connections.first())
+            .map_or(22, |c| c.port);
+        let fallback_user = first_ssh
+            .and_then(|c| usernames.get(&c.id).cloned())
+            .or_else(|| host.connections.first().map(|c| c.username.clone()))
+            .unwrap_or_default();
+        let connections = host
+            .connections
+            .iter()
+            .map(|c| {
+                let mut ssh_options = c.ssh_options.clone();
+                ssh_options.retain(|line| openssh::can_store(line));
+                PortableConnection {
+                    id: conn_ids[&c.id].clone(),
+                    label: c.label.clone(),
+                    protocol: c.protocol,
+                    host_override: c.host_override.clone(),
+                    port: c.port,
+                    username: usernames
+                        .get(&c.id)
+                        .cloned()
+                        .unwrap_or_else(|| c.username.clone()),
+                    auth_method: c.auth_method,
+                    identity_file: c.identity_file.clone(),
+                    agent_socket: c.agent_socket.clone(),
+                    agent_identity: c.agent_identity.clone(),
+                    keepalive_seconds: c.keepalive_seconds,
+                    route_hops: c
+                        .route_hops
+                        .iter()
+                        .filter_map(|hop| conn_ids.get(hop).cloned())
+                        .collect(),
+                    use_system_proxy: c.use_system_proxy,
+                    ssh_options,
+                    ai_prompt: c.ai_prompt.clone(),
+                    desktop_tls: c.desktop_tls,
+                    desktop_resolution: c.desktop_resolution.clone(),
+                    desktop_ssh_connection_id: c
+                        .desktop_ssh_connection_id
+                        .as_ref()
+                        .and_then(|id| conn_ids.get(id).cloned()),
+                    desktop_preferences: c.desktop_preferences.clone(),
+                }
+            })
+            .collect();
+        let route_hops = first_ssh
+            .map(|c| {
+                c.route_hops
+                    .iter()
+                    .filter_map(|hop| conn_ids.get(hop).cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            id: host_id,
+            name: host.name,
+            host: host.address,
+            port: fallback_port,
+            username: fallback_user,
+            auth_method: first_ssh.map_or(AuthMethod::Password, |c| c.auth_method),
+            identity_file: first_ssh.and_then(|c| c.identity_file.clone()),
+            agent_socket: first_ssh.and_then(|c| c.agent_socket.clone()),
+            agent_identity: first_ssh.and_then(|c| c.agent_identity.clone()),
+            keepalive_seconds: first_ssh.and_then(|c| c.keepalive_seconds),
+            route_hops,
+            use_system_proxy: first_ssh.is_some_and(|c| c.use_system_proxy),
+            connections,
+            details: HostDetails {
+                group: host.group,
+                tags: host.tags,
+                color: host.color,
+                icon: host.icon,
+                ssh_options: Vec::new(),
+                ai_prompt: None,
+                ai_permissions: None,
+                host_id: None,
+                host_name: None,
+                label: None,
+                environment: host.environment,
+                operating_system: host.operating_system,
+                repair_issue: None,
+            },
         }
     }
 }
@@ -116,8 +266,15 @@ impl Archive {
         }
     }
 
+    fn new_unified(hosts: Vec<PortableHost>) -> Self {
+        Self {
+            version: UNIFIED_VERSION,
+            hosts,
+        }
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
-        if self.version != VERSION {
+        if !matches!(self.version, VERSION | UNIFIED_VERSION) {
             return Err("HOST_IMPORT_VERSION");
         }
         if self.hosts.len() > MAX_HOSTS {
@@ -128,27 +285,76 @@ impl Archive {
         if ids.len() != self.hosts.len() {
             return Err(INVALID);
         }
+        let mut all_conn_ids: HashSet<&str> = HashSet::new();
+        let mut ssh_ids = HashSet::new();
+        for host in &self.hosts {
+            if host.connections.is_empty() {
+                if !all_conn_ids.insert(&host.id) {
+                    return Err(INVALID);
+                }
+                ssh_ids.insert(host.id.as_str());
+            } else {
+                for conn in &host.connections {
+                    if conn.protocol == ConnectionProtocol::Ssh {
+                        ssh_ids.insert(conn.id.as_str());
+                    }
+                    if !all_conn_ids.insert(&conn.id) {
+                        return Err(INVALID);
+                    }
+                }
+            }
+        }
         let has_text =
             |value: &str| !value.trim().is_empty() && !value.contains(['\r', '\n', '\0']);
         for host in &self.hosts {
-            let mut seen = HashSet::new();
             if !has_text(&host.id)
                 || !has_text(&host.name)
-                || !has_text(&host.host)
+                || (!has_text(&host.host) && host.connections.is_empty())
                 || host.username.contains(['\r', '\n', '\0'])
-                || host.port == 0
-                || host.keepalive_seconds.is_some_and(|seconds| seconds < 5)
-                || host
-                    .route_hops
-                    .iter()
-                    .any(|hop| *hop == host.id || !ids.contains(hop) || !seen.insert(hop))
             {
                 return Err(INVALID);
+            }
+            if host.connections.is_empty() {
+                let mut seen = HashSet::new();
+                if host.port == 0
+                    || host.keepalive_seconds.is_some_and(|seconds| seconds < 5)
+                    || host.route_hops.iter().any(|hop| {
+                        *hop == host.id || !ssh_ids.contains(hop.as_str()) || !seen.insert(hop)
+                    })
+                {
+                    return Err(INVALID);
+                }
+            } else {
+                for conn in &host.connections {
+                    let mut seen = HashSet::new();
+                    let effective_host = conn
+                        .host_override
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&host.host);
+                    if !has_text(&conn.id)
+                        || !has_text(effective_host)
+                        || conn.username.contains(['\r', '\n', '\0'])
+                        || conn.port == 0
+                        || conn.keepalive_seconds.is_some_and(|seconds| seconds < 5)
+                        || conn.route_hops.iter().any(|hop| {
+                            *hop == conn.id || !ssh_ids.contains(hop.as_str()) || !seen.insert(hop)
+                        })
+                        || conn.desktop_ssh_connection_id.as_deref().is_some_and(|id| {
+                            !ssh_ids.contains(id)
+                                || conn.protocol == ConnectionProtocol::Ssh
+                                || effective_host != "127.0.0.1"
+                        })
+                    {
+                        return Err(INVALID);
+                    }
+                }
             }
         }
         Ok(())
     }
 
+    #[cfg(test)]
     fn into_saved(self) -> Result<Vec<Host>, &'static str> {
         self.validate()?;
         let ids: HashMap<_, _> = self
@@ -186,6 +392,154 @@ impl Archive {
             })
             .collect();
         Ok(hosts)
+    }
+
+    pub(crate) fn into_saved_records(self) -> Result<Vec<HostRecord>, &'static str> {
+        self.validate()?;
+        let mut conn_ids: HashMap<String, String> = HashMap::new();
+        for host in &self.hosts {
+            if host.connections.is_empty() {
+                conn_ids.insert(host.id.clone(), Uuid::new_v4().to_string());
+            } else {
+                for conn in &host.connections {
+                    conn_ids.insert(conn.id.clone(), Uuid::new_v4().to_string());
+                }
+            }
+        }
+        let mut records = Vec::with_capacity(self.hosts.len());
+        for mut host in self.hosts {
+            let new_host_id = Uuid::new_v4().to_string();
+            let connections = if host.connections.is_empty() {
+                host.details
+                    .ssh_options
+                    .retain(|line| openssh::can_store(line));
+                let target = HostTarget {
+                    host: host.host.clone(),
+                    port: host.port,
+                    username: host.username,
+                    secret_id: None,
+                    auth_method: host.auth_method,
+                    identity_file: host.identity_file,
+                    agent_socket: host.agent_socket,
+                    agent_identity: host.agent_identity,
+                    keepalive_seconds: host.keepalive_seconds,
+                    route_hops: host
+                        .route_hops
+                        .iter()
+                        .map(|hop| conn_ids[hop].clone())
+                        .collect(),
+                    use_system_proxy: host.use_system_proxy,
+                }
+                .normalized();
+                vec![ConnectionRecord {
+                    id: conn_ids[&host.id].clone(),
+                    host_id: new_host_id.clone(),
+                    label: String::new(),
+                    protocol: ConnectionProtocol::Ssh,
+                    host_override: None,
+                    effective_host: target.host.clone(),
+                    port: target.port,
+                    username: target.username,
+                    secret_id: None,
+                    auth_method: target.auth_method,
+                    identity_file: target.identity_file,
+                    agent_socket: target.agent_socket,
+                    agent_identity: target.agent_identity,
+                    route_hops: target.route_hops,
+                    use_system_proxy: target.use_system_proxy,
+                    keepalive_seconds: target.keepalive_seconds,
+                    ssh_options: host.details.ssh_options,
+                    ai_prompt: host.details.ai_prompt,
+                    ai_permissions: None,
+                    desktop_tls: false,
+                    desktop_resolution: default_portable_resolution(),
+                    desktop_ssh_connection_id: None,
+                    desktop_preferences: DesktopPreferences::default(),
+                    repair_issue: None,
+                    revision: 1,
+                    updated_at: 0,
+                }]
+            } else {
+                host.connections
+                    .into_iter()
+                    .map(|mut conn| {
+                        conn.ssh_options.retain(|line| openssh::can_store(line));
+                        let eff = conn
+                            .host_override
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(&host.host)
+                            .to_owned();
+                        let target = HostTarget {
+                            host: eff.clone(),
+                            port: conn.port,
+                            username: conn.username,
+                            secret_id: None,
+                            auth_method: conn.auth_method,
+                            identity_file: conn.identity_file,
+                            agent_socket: conn.agent_socket,
+                            agent_identity: conn.agent_identity,
+                            keepalive_seconds: conn.keepalive_seconds,
+                            route_hops: conn
+                                .route_hops
+                                .iter()
+                                .map(|hop| conn_ids[hop].clone())
+                                .collect(),
+                            use_system_proxy: conn.use_system_proxy,
+                        }
+                        .normalized();
+                        ConnectionRecord {
+                            id: conn_ids[&conn.id].clone(),
+                            host_id: new_host_id.clone(),
+                            label: conn.label,
+                            protocol: conn.protocol,
+                            host_override: conn.host_override,
+                            effective_host: eff,
+                            port: target.port,
+                            username: target.username,
+                            secret_id: None,
+                            auth_method: target.auth_method,
+                            identity_file: target.identity_file,
+                            agent_socket: target.agent_socket,
+                            agent_identity: target.agent_identity,
+                            route_hops: target.route_hops,
+                            use_system_proxy: target.use_system_proxy,
+                            keepalive_seconds: target.keepalive_seconds,
+                            ssh_options: conn.ssh_options,
+                            ai_prompt: conn.ai_prompt,
+                            ai_permissions: None,
+                            desktop_tls: conn.desktop_tls,
+                            desktop_resolution: conn.desktop_resolution,
+                            desktop_ssh_connection_id: conn
+                                .desktop_ssh_connection_id
+                                .as_ref()
+                                .map(|id| conn_ids[id].clone()),
+                            desktop_preferences: conn.desktop_preferences,
+                            repair_issue: None,
+                            revision: 1,
+                            updated_at: 0,
+                        }
+                    })
+                    .collect()
+            };
+            records.push(HostRecord {
+                id: new_host_id,
+                name: host.name,
+                address: host.host,
+                environment: host.details.environment,
+                operating_system: host.details.operating_system,
+                group: host.details.group,
+                tags: host.details.tags,
+                color: host.details.color,
+                icon: host.details.icon,
+                favorite: false,
+                managed_device_id: None,
+                revision: 1,
+                updated_at: 0,
+                connections,
+            });
+        }
+        Ok(records)
     }
 }
 
@@ -310,8 +664,22 @@ pub(crate) async fn preview_host_import(
 #[tauri::command]
 pub(crate) async fn import_hosts(app: AppHandle, archive: Archive) -> Result<Vec<Host>, String> {
     let hosts = storage::blocking(app.clone(), move |storage| {
-        storage.write_hosts(archive.into_saved()?)?;
+        storage.write_host_records(archive.into_saved_records()?)?;
         storage.hosts()
+    })
+    .await?;
+    crate::mcp_bridge::refresh_grants(&app).await;
+    Ok(hosts)
+}
+
+#[tauri::command]
+pub(crate) async fn import_host_records(
+    app: AppHandle,
+    archive: Archive,
+) -> Result<Vec<HostRecord>, String> {
+    let hosts = storage::blocking(app.clone(), move |storage| {
+        storage.write_host_records(archive.into_saved_records()?)?;
+        storage.host_records()
     })
     .await?;
     crate::mcp_bridge::refresh_grants(&app).await;
@@ -321,23 +689,48 @@ pub(crate) async fn import_hosts(app: AppHandle, archive: Archive) -> Result<Vec
 #[tauri::command]
 pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String> {
     let archive = storage::blocking(app.clone(), |storage| {
-        let hosts = storage.hosts()?;
+        let hosts = storage.host_records()?;
         if hosts.len() > MAX_HOSTS {
             return Err(TOO_LARGE);
         }
-        let ids = hosts
-            .iter()
-            .enumerate()
-            .map(|(index, host)| (host.id.clone(), (index + 1).to_string()))
-            .collect();
-        let hosts = hosts
+        let mut conn_ids = HashMap::new();
+        let mut usernames = HashMap::new();
+        let mut conn_index = 0usize;
+        for host in &hosts {
+            for conn in &host.connections {
+                if conn.repair_issue.is_some() {
+                    return Err("CONNECTION_NEEDS_REPAIR");
+                }
+                conn_index += 1;
+                conn_ids.insert(conn.id.clone(), format!("c{conn_index}"));
+                if conn.protocol == ConnectionProtocol::Ssh {
+                    let target = HostTarget {
+                        host: conn.effective_host.clone(),
+                        port: conn.port,
+                        username: conn.username.clone(),
+                        secret_id: conn.secret_id.clone(),
+                        auth_method: conn.auth_method,
+                        identity_file: conn.identity_file.clone(),
+                        agent_socket: conn.agent_socket.clone(),
+                        agent_identity: conn.agent_identity.clone(),
+                        route_hops: conn.route_hops.clone(),
+                        use_system_proxy: conn.use_system_proxy,
+                        keepalive_seconds: conn.keepalive_seconds,
+                    };
+                    usernames.insert(conn.id.clone(), storage.export_username(&target)?);
+                } else {
+                    usernames.insert(conn.id.clone(), conn.username.clone());
+                }
+            }
+        }
+        let portable = hosts
             .into_iter()
-            .map(|host| {
-                let username = storage.export_username(&host.target)?;
-                Ok(PortableHost::from_saved(host, username, &ids))
+            .enumerate()
+            .map(|(index, host)| {
+                PortableHost::from_host_record(host, (index + 1).to_string(), &conn_ids, &usernames)
             })
-            .collect::<Result<_, &'static str>>()?;
-        Ok(Archive::new(hosts))
+            .collect();
+        Ok(Archive::new_unified(portable))
     })
     .await?;
     tauri::async_runtime::spawn_blocking(move || {

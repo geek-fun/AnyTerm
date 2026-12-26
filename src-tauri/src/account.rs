@@ -1,4 +1,4 @@
-use crate::{device_identity, mcp_bridge};
+use crate::device_identity;
 use reqwest::{Client, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
@@ -21,7 +21,6 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(600);
 const UNAVAILABLE: &str = "ACCOUNT_UNAVAILABLE";
 const SIGN_IN_REQUIRED: &str = "ACCOUNT_SIGN_IN_REQUIRED";
-const ULTIMATE_REQUIRED: &str = "ACCOUNT_ULTIMATE_REQUIRED";
 
 static API: LazyLock<Api> = LazyLock::new(|| {
     #[cfg(debug_assertions)]
@@ -158,18 +157,6 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Entitlement {
-    checked_at: Instant,
-    expires_at: OffsetDateTime,
-}
-
-impl Entitlement {
-    fn active(self) -> bool {
-        self.checked_at.elapsed() < CHECK_INTERVAL && self.expires_at > OffsetDateTime::now_utc()
-    }
-}
-
 #[derive(Default)]
 struct Login {
     state: Option<(String, Instant)>,
@@ -199,25 +186,24 @@ struct Session {
 }
 
 impl Session {
-    fn entitlement(&self) -> Option<Entitlement> {
-        if self.error.is_some() {
-            return None;
-        }
-        Some(Entitlement {
-            checked_at: self.checked_at?,
-            expires_at: self.plan.as_ref()?.expiry()?,
-        })
-    }
-
-    fn allowed(&self) -> bool {
-        self.entitlement().is_some_and(Entitlement::active)
+    fn plan_active(&self) -> bool {
+        self.refresh_token.is_some()
+            && self.error.is_none()
+            && self
+                .checked_at
+                .is_some_and(|checked| checked.elapsed() < CHECK_INTERVAL)
+            && self
+                .plan
+                .as_ref()
+                .and_then(Plan::expiry)
+                .is_some_and(|expiry| expiry > OffsetDateTime::now_utc())
     }
 
     fn view(&self, signing_in: bool) -> AccountView {
         AccountView {
             signed_in: self.refresh_token.is_some(),
             signing_in,
-            ultimate: self.allowed(),
+            ultimate: self.plan_active(),
             expires_at: self
                 .plan
                 .as_ref()
@@ -231,20 +217,6 @@ impl Session {
 pub(crate) struct Runtime {
     session: AsyncMutex<Session>,
     login: Mutex<Login>,
-    entitlement: Mutex<Option<Entitlement>>,
-}
-
-impl Runtime {
-    fn update_entitlement(&self, session: &Session) {
-        *self.entitlement.lock().unwrap() = session.entitlement();
-    }
-
-    fn has_current_entitlement(&self) -> bool {
-        self.entitlement
-            .lock()
-            .unwrap()
-            .is_some_and(Entitlement::active)
-    }
 }
 
 #[derive(Serialize)]
@@ -359,23 +331,6 @@ async fn sync(app: &AppHandle, session: &mut Session, force: bool) -> Result<(),
     Ok(())
 }
 
-pub(crate) async fn require(app: &AppHandle) -> Result<(), &'static str> {
-    let runtime = app.state::<Runtime>();
-    let mut session = runtime.session.lock().await;
-    let result = sync(app, &mut session, false).await;
-    runtime.update_entitlement(&session);
-    result?;
-    if session.allowed() {
-        Ok(())
-    } else {
-        Err(ULTIMATE_REQUIRED)
-    }
-}
-
-pub(crate) fn check_current(app: &AppHandle) -> bool {
-    app.state::<Runtime>().has_current_entitlement()
-}
-
 fn parse_callback(url: &Url) -> Option<(String, String)> {
     if url.scheme() != "anyterm"
         || url.host_str() != Some("auth")
@@ -429,7 +384,7 @@ async fn finish_sign_in(app: AppHandle, url: Url) {
         Ok::<_, &'static str>((plan, refresh_token))
     }
     .await;
-    let active = match activated {
+    match activated {
         Ok((plan, refresh_token)) => {
             *session = Session {
                 loaded: true,
@@ -440,19 +395,11 @@ async fn finish_sign_in(app: AppHandle, url: Url) {
                 checked_at: Some(Instant::now()),
                 error: None,
             };
-            session.allowed()
         }
-        Err(error) => {
-            session.error = Some(error);
-            false
-        }
-    };
-    runtime.update_entitlement(&session);
+        Err(error) => session.error = Some(error),
+    }
     drop(session);
     let _ = app.emit(AUTH_EVENT, ());
-    if active {
-        mcp_bridge::restore(app.clone());
-    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_focus();
     }
@@ -497,11 +444,9 @@ pub(crate) async fn get_anyterm_account(
     force: bool,
 ) -> Result<AccountView, String> {
     let mut session = runtime.session.lock().await;
-    let was_allowed = session.allowed();
     if !session.loaded || session.refresh_token.is_some() {
         let _ = sync(&app, &mut session, force).await;
     }
-    runtime.update_entitlement(&session);
     let signing_in = runtime
         .login
         .lock()
@@ -509,14 +454,7 @@ pub(crate) async fn get_anyterm_account(
         .state
         .as_ref()
         .is_some_and(|(_, issued)| issued.elapsed() < SIGN_IN_WINDOW);
-    let view = session.view(signing_in);
-    drop(session);
-    if view.ultimate && !was_allowed {
-        mcp_bridge::restore(app);
-    } else if !view.ultimate && mcp_bridge::is_running(&app) {
-        mcp_bridge::stop(&app);
-    }
-    Ok(view)
+    Ok(session.view(signing_in))
 }
 
 #[tauri::command]
@@ -530,21 +468,13 @@ pub(crate) async fn sign_out_anyterm(
     } else {
         load_lease(&app).await?
     };
-    *runtime.entitlement.lock().unwrap() = None;
-    if let Err(error) = save_lease(&app, None).await {
-        runtime.update_entitlement(&session);
-        return Err(error.into());
-    }
+    save_lease(&app, None).await?;
     runtime.login.lock().unwrap().state = None;
     *session = Session {
         loaded: true,
         ..Session::default()
     };
     drop(session);
-    app.state::<crate::desktop::Sessions>().shutdown();
-    app.state::<crate::desktop::Folders>().clear();
-    app.state::<crate::agent::Runtime>().cancel_all();
-    mcp_bridge::stop(&app);
     let _ = app.emit(AUTH_EVENT, ());
     if let Some(refresh) = refresh {
         tauri::async_runtime::spawn(API.logout(refresh));
@@ -591,37 +521,34 @@ mod tests {
     }
 
     #[test]
-    fn feature_access_requires_a_fresh_active_subscription() {
+    fn account_view_reports_only_a_fresh_active_plan() {
         let mut session = Session {
+            refresh_token: Some("fixture".into()),
             checked_at: Some(Instant::now()),
             plan: Some(Plan {
                 ultimate_expires_at: Some("2200-01-01T00:00:00Z".into()),
             }),
             ..Session::default()
         };
-        assert!(session.allowed());
+        assert!(session.view(false).ultimate);
+        let token = session.refresh_token.take();
+        assert!(!session.view(false).ultimate);
+        session.refresh_token = token;
         session.checked_at = Some(Instant::now() - CHECK_INTERVAL);
-        assert!(!session.allowed());
+        assert!(!session.view(false).ultimate);
         session.checked_at = Some(Instant::now());
         session.plan.as_mut().unwrap().ultimate_expires_at = Some("2000-01-01T00:00:00Z".into());
-        assert!(!session.allowed());
+        assert!(!session.view(false).ultimate);
         session.plan.as_mut().unwrap().ultimate_expires_at = Some("undetermined".into());
-        assert!(!session.allowed());
+        assert!(!session.view(false).ultimate);
     }
 
-    #[tokio::test]
-    async fn holding_the_session_lock_does_not_revoke_a_valid_entitlement() {
-        let runtime = Runtime::default();
-        let mut session = runtime.session.lock().await;
-        session.checked_at = Some(Instant::now());
-        session.plan = Some(Plan {
-            ultimate_expires_at: Some("2200-01-01T00:00:00Z".into()),
-        });
-        runtime.update_entitlement(&session);
-        assert!(runtime.has_current_entitlement());
-        session.plan = None;
-        runtime.update_entitlement(&session);
-        assert!(!runtime.has_current_entitlement());
+    #[test]
+    fn signed_out_status_never_claims_an_active_plan() {
+        let view = Session::default().view(false);
+        assert!(!view.signed_in);
+        assert!(!view.ultimate);
+        assert!(view.expires_at.is_none());
     }
 
     #[tokio::test]

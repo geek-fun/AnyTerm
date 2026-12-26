@@ -8,9 +8,9 @@
           size="icon"
           class="sidebar-toggle text-muted-foreground hover:text-foreground"
           :aria-label="$t(toggleLabel)"
-          :aria-expanded="!app.sidebarCollapsed"
+          :aria-expanded="!rail"
           aria-controls="app-navigation"
-          @click="app.sidebarCollapsed = !app.sidebarCollapsed"
+          @click="rail = !rail"
         >
           <component :is="toggleIcon" :size="18" aria-hidden="true" />
         </Button>
@@ -100,13 +100,11 @@ import {
   PanelTopClose,
   PanelTopOpen,
   Settings,
-  Terminal,
 } from 'lucide-vue-next';
 import { useMediaQuery } from '@vueuse/core';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { mcpState } from '@/common/mcp';
-import { useAppStore } from '@/store';
 import WindowControls from '@/components/layout/WindowControls.vue';
 import { useLiquidIndicator } from '@/composables';
 import { touchTerminal } from '@/composables/usePlatform';
@@ -115,9 +113,9 @@ defineProps<{
   showCompactWindowControls?: boolean;
 }>();
 const route = useRoute();
-const app = useAppStore();
+const rail = defineModel<boolean>('collapsed', { required: true });
 const compact = useMediaQuery('(max-width: 790px)');
-const collapsed = computed(() => app.sidebarCollapsed && !(touchTerminal && compact.value));
+const collapsed = computed(() => rail.value && !(touchTerminal && compact.value));
 const asideRef = ref<HTMLElement | null>(null);
 const getActiveLink = () =>
   asideRef.value?.querySelector<HTMLElement>('a[aria-current="page"]') ?? null;
@@ -159,18 +157,17 @@ const {
 });
 const pendingRequests = computed(() => mcpState.value.requests.length);
 const toggleIcon = computed(() => {
-  if (compact.value) return app.sidebarCollapsed ? PanelTopOpen : PanelTopClose;
-  return app.sidebarCollapsed ? PanelLeftOpen : PanelLeftClose;
+  if (compact.value) return rail.value ? PanelTopOpen : PanelTopClose;
+  return rail.value ? PanelLeftOpen : PanelLeftClose;
 });
 const toggleLabel = computed(() => {
   if (compact.value) {
-    return app.sidebarCollapsed ? 'navigation.showLabels' : 'navigation.hideLabels';
+    return rail.value ? 'navigation.showLabels' : 'navigation.hideLabels';
   }
-  return app.sidebarCollapsed ? 'navigation.expandSidebar' : 'navigation.collapseSidebar';
+  return rail.value ? 'navigation.expandSidebar' : 'navigation.collapseSidebar';
 });
 const navigation = [
   { name: 'Home', icon: House, label: 'navigation.home' },
-  { name: 'Terminal', icon: Terminal, label: 'navigation.terminal' },
   { name: 'Monitoring', icon: Activity, label: 'navigation.monitoring' },
   { name: 'Agents', icon: Bot, label: 'navigation.agents' },
 ];

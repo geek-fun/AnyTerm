@@ -1,7 +1,7 @@
 export type InputEvent =
   | { kind: 'key'; down: boolean; keysym: number; scan?: number }
-  | { kind: 'sharing' | 'microphone' | 'active'; enabled: boolean }
-  | { kind: 'receiveFiles' | 'cancelTransfer' }
+  | { kind: 'sharing' | 'microphone' | 'active' | 'viewOnly'; enabled: boolean }
+  | { kind: 'receiveFiles' | 'cancelTransfer' | 'ack' }
   | { kind: 'pointer'; mask: number; x: number; y: number }
   | { kind: 'clipboard'; text: string };
 

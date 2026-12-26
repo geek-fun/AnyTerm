@@ -1,3 +1,4 @@
+export { default as DialogPageAction } from './DialogPageAction.vue';
 export { default as DialogContent } from './DialogContent.vue';
 export { default as DialogDescription } from './DialogDescription.vue';
 export { default as DialogFooter } from './DialogFooter.vue';

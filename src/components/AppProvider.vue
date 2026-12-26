@@ -1,5 +1,5 @@
 <template>
-  <TooltipProvider :delay-duration="400">
+  <TooltipProvider :delay-duration="400" :disabled="phone">
     <slot></slot>
     <Toaster :theme="toasterTheme" rich-colors position="top-center" />
   </TooltipProvider>
@@ -10,12 +10,14 @@ import { Toaster } from 'vue-sonner';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { usePlatform } from '@/composables/usePlatform';
 import { accountRequest } from '@/mobile/account';
 import { refreshAccount } from '@/common/account';
 import { refreshMcp } from '@/common/mcp';
 import { useAppStore } from '../store';
 
+const phone = usePhoneLayout();
 const appStore = useAppStore();
 let stopMcp: UnlistenFn | undefined;
 let stopAccount: UnlistenFn | undefined;
@@ -37,7 +39,6 @@ onMounted(async () => {
       void refreshAccount().catch(() => {});
     });
     if (disposed) stopAccount();
-    else await refreshAccount();
   } catch {
     // Account Settings can retry.
   }

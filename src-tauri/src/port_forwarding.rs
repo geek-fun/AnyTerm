@@ -1,6 +1,6 @@
 //! Each saved host has at most one active instance of each forwarding rule.
 
-use crate::{entitlement, storage};
+use crate::storage;
 use data_studio_agent::net::{
     forward::{DynamicProtocol, ForwardSpec, RunningTunnel},
     route::HostPort,
@@ -145,6 +145,13 @@ pub(crate) struct HostForwards {
 }
 
 impl HostForwards {
+    pub(crate) fn running_count_for_session(&self, session_id: &str) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| entry.owner == session_id && entry.tunnel.is_running())
+            .count()
+    }
+
     fn active(&self, rule_id: &str) -> Option<&Entry> {
         self.entries
             .get(rule_id)
@@ -318,9 +325,6 @@ pub(crate) async fn set_forwarding_running(
     running: bool,
     transfer: Option<bool>,
 ) -> Result<(), String> {
-    if running && !entitlement::gate(&app).await.forwarding {
-        return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
-    }
     let mut hosts = changes.0.lock().await;
     let connection_id = sessions
         .0
@@ -367,7 +371,6 @@ pub(crate) fn register(
 
 pub(crate) fn restore(app: AppHandle, host_id: String, tab: String) {
     tauri::async_runtime::spawn(async move {
-        let allowed = entitlement::gate(&app).await.forwarding;
         let state = app.state::<RuleChanges>();
         let mut hosts = state.0.lock().await;
         let Some(host) = hosts.get_mut(&host_id) else {
@@ -380,12 +383,7 @@ pub(crate) fn restore(app: AppHandle, host_id: String, tab: String) {
             if host.active(&rule.id).is_some() {
                 continue;
             }
-            if allowed {
-                let _ = host.start(rule, tab.clone(), false).await;
-            } else {
-                host.errors
-                    .insert(rule.id, "ACCOUNT_ULTIMATE_REQUIRED".into());
-            }
+            let _ = host.start(rule, tab.clone(), false).await;
         }
     });
 }
@@ -396,7 +394,6 @@ pub(crate) async fn detach(
     expected: Option<&Arc<data_studio_agent::net::russh::client::Handle<crate::ForwardingHandler>>>,
 ) {
     let state = app.state::<RuleChanges>();
-    let allowed = entitlement::gate(app).await.forwarding;
     let mut hosts = state.0.lock().await;
     let sessions = app.state::<crate::SshSessions>();
     let session = {
@@ -441,12 +438,7 @@ pub(crate) async fn detach(
         .map(|(id, _)| id.clone());
     if let Some(next) = next {
         for rule in owned.into_iter().filter(|rule| rule.auto_start) {
-            if allowed {
-                let _ = host.start(rule, next.clone(), false).await;
-            } else {
-                host.errors
-                    .insert(rule.id, "ACCOUNT_ULTIMATE_REQUIRED".into());
-            }
+            let _ = host.start(rule, next.clone(), false).await;
         }
     }
     if host.tabs.is_empty() {

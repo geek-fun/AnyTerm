@@ -1,6 +1,8 @@
 <template>
   <Dialog :open="showModal" @update:open="value => (value ? (showModal = true) : closeModal())">
     <DialogContent
+      mobile="page"
+      track-edits
       class="grid-rows-[auto_minmax(0,1fr)]"
       :show-close="!saveLoading"
       :aria-describedby="undefined"
@@ -13,6 +15,7 @@
         </DialogTitle>
       </DialogHeader>
       <form
+        id="keychain-editor-form"
         ref="form"
         class="flex min-h-0 min-w-0 flex-col gap-4"
         :class="{ 'touch-form': touchTerminal }"
@@ -216,17 +219,26 @@
         </p>
         <p class="sr-only" role="status">{{ saveLoading ? $t('common.saving') : '' }}</p>
         <DialogFooter class="shrink-0">
-          <Button type="button" variant="outline" :disabled="saveLoading" @click="closeModal">
+          <Button
+            type="button"
+            variant="outline"
+            data-page-cancel
+            :disabled="saveLoading"
+            @click="closeModal"
+          >
             {{ $t('dialogOps.cancel') }}
           </Button>
-          <Button
-            type="submit"
-            :disabled="saveLoading"
-            :pending="saveLoading"
-            :pending-label="$t('common.saving')"
+          <DialogPageAction
+            ><Button
+              type="submit"
+              form="keychain-editor-form"
+              :disabled="saveLoading"
+              :pending="saveLoading"
+              :pending-label="$t('common.saving')"
+            >
+              {{ $t('common.save') }}
+            </Button></DialogPageAction
           >
-            {{ $t('common.save') }}
-          </Button>
         </DialogFooter>
       </form>
     </DialogContent>
@@ -238,6 +250,7 @@ import { KeyRound } from 'lucide-vue-next';
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -260,7 +273,7 @@ import { vaultErrorKey } from '@/common/vault';
 import { useLang } from '@/lang';
 import { useVaultStore } from '@/store/vaultStore';
 
-defineEmits<{ 'close-auto-focus': [event: Event] }>();
+const emit = defineEmits<{ 'close-auto-focus': [event: Event]; saved: [id: string] }>();
 
 const secretStore = useSecretStore();
 const vault = useVaultStore();
@@ -423,7 +436,9 @@ const submitSaveSecret = async () => {
   if (!isPassword && !isKey) keychain.username = '';
   saveLoading.value = true;
   try {
-    secretStore.upsertSecret(await saveKeychain(keychain));
+    const saved = await saveKeychain(keychain);
+    secretStore.upsertSecret(saved);
+    emit('saved', saved.id);
     form.value.reset();
     showModal.value = false;
     formData.value = defaultFormData();

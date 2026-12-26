@@ -1,6 +1,5 @@
 import type { IMarker, Terminal, ILink } from '@xterm/xterm';
 import { ref } from 'vue';
-import type { Connection } from '@/store';
 import { insertableCommand } from './command-capture';
 
 export type CommandBlock = {
@@ -13,19 +12,7 @@ export type CommandBlock = {
   exit?: number;
 };
 
-export const sameSshTarget = (a: Connection, b: Connection) =>
-  a.id === b.id &&
-  a.host === b.host &&
-  a.port === b.port &&
-  a.username === b.username &&
-  a.secretId === b.secretId &&
-  a.authMethod === b.authMethod &&
-  a.identityFile === b.identityFile &&
-  a.agentSocket === b.agentSocket &&
-  a.agentIdentity === b.agentIdentity &&
-  !!a.useSystemProxy === !!b.useSystemProxy &&
-  JSON.stringify(a.routeHops ?? []) === JSON.stringify(b.routeHops ?? []) &&
-  JSON.stringify(a.sshOptions ?? []) === JSON.stringify(b.sshOptions ?? []);
+export { sameSshTarget } from '@/common/hosts';
 
 export const remotePath = (path: string) => {
   if (
@@ -62,6 +49,64 @@ export const shellDirectory = (code: number, data: string) => {
     }
   }
   return '';
+};
+
+export const shellHostHint = (code: number, data: string): { host?: string; user?: string } => {
+  if (code === 7 && /^file:\/\/([^/]+)\//.test(data)) {
+    const match = /^file:\/\/([^/]+)\//.exec(data);
+    const host = match?.[1]?.trim();
+    if (host && host.toLowerCase() !== 'localhost' && host !== '127.0.0.1') {
+      return { host };
+    }
+  }
+  if (code === 633) {
+    if (data.startsWith('P;Host=')) {
+      const host = data.slice(7).trim();
+      if (host) return { host };
+    }
+    if (data.startsWith('P;User=')) {
+      const user = data.slice(7).trim();
+      if (user) return { user };
+    }
+  }
+  return {};
+};
+
+/**
+ * Extracts an untrusted remote-hop hint from an entered CLI command such as
+ * `ssh prod-db`, `docker exec -it api bash`, or `kubectl exec ...`.
+ * Never used to retarget SFTP or authorize tools; only used to warn about mismatch.
+ */
+export const commandHopHint = (
+  command: string,
+): { host?: string; user?: string; unverified?: boolean } => {
+  const trimmed = command.trim();
+  if (!trimmed) return {};
+  const sshMatch =
+    /^(?:sudo\s+)?ssh\s+(?:-[^\s]+(?:\s+[^\s]+)?\s+)*([a-zA-Z0-9._-]+@)?([a-zA-Z0-9._:-]+)/.exec(
+      trimmed,
+    );
+  if (sshMatch) {
+    const user = sshMatch[1]?.slice(0, -1);
+    const host = sshMatch[2];
+    if (host && !host.startsWith('-')) return { host, user, unverified: true };
+  }
+  const containerMatch =
+    /^(?:sudo\s+)?(?:docker|podman)\s+exec\s+(?:-[a-zA-Z]+\s+)*([a-zA-Z0-9._-]+)/.exec(trimmed);
+  if (containerMatch?.[1]) {
+    return { host: `container:${containerMatch[1]}`, unverified: true };
+  }
+  const kubeMatch =
+    /^(?:sudo\s+)?kubectl\s+exec\s+(?:-[a-zA-Z]+\s+[^\s]+\s+|-[a-zA-Z]+\s+)*([a-zA-Z0-9._/-]+)/.exec(
+      trimmed,
+    );
+  if (kubeMatch?.[1]) {
+    return { host: `pod:${kubeMatch[1]}`, unverified: true };
+  }
+  if (/^(?:sudo\s+(?:-i|-s|su\b)|su\b)/.test(trimmed)) {
+    return { unverified: true };
+  }
+  return {};
 };
 
 export const historyCompletion = (prefix: string, commands: string[]) => {
@@ -109,6 +154,8 @@ export const integrateShell = (
   openFile: (path: string) => void,
 ) => {
   const cwd = ref('');
+  const hostHint = ref('');
+  const userHint = ref('');
   const blocks = ref<CommandBlock[]>([]);
   const prompt = ref(false);
   let dirty = false;
@@ -189,12 +236,17 @@ export const integrateShell = (
     resetInput();
     prompt.value = false;
     cwd.value = '';
+    hostHint.value = '';
+    userHint.value = '';
     running = undefined;
     blocks.value = [];
     directories.splice(0).forEach(d => d.marker.dispose());
   };
   const handle = (code: number, data: string) => {
     if (!enabled() || terminal.buffer.active.type !== 'normal' || data.length > 8192) return false;
+    const hint = shellHostHint(code, data);
+    if (hint.host) hostHint.value = hint.host;
+    if (hint.user) userHint.value = hint.user;
     const path = shellDirectory(code, data);
     if (path && path !== cwd.value) {
       cwd.value = path;
@@ -277,6 +329,8 @@ export const integrateShell = (
   });
   return {
     cwd,
+    hostHint,
+    userHint,
     blocks,
     prompt,
     canRun,

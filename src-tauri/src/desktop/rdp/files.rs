@@ -176,16 +176,17 @@ pub(crate) async fn desktop_offer(
     id: String,
     picker: bool,
 ) -> std::result::Result<bool, String> {
-    crate::account::require(&app).await?;
-    let tx = sessions
-        .0
-        .lock()
-        .map_err(|_| CLOSED)?
-        .get(&id)
-        .filter(|s| s.protocol == Protocol::Rdp)
-        .ok_or(CLOSED)?
-        .tx
-        .clone();
+    let tx = {
+        let map = sessions.0.lock().map_err(|_| CLOSED)?;
+        let session = map
+            .get(&id)
+            .filter(|s| s.protocol == Protocol::Rdp)
+            .ok_or(CLOSED)?;
+        if session.is_view_only() {
+            return Err("DESKTOP_VIEW_ONLY".into());
+        }
+        session.tx.clone()
+    };
     let Some(offer) = tauri::async_runtime::spawn_blocking(move || select(&app, picker))
         .await
         .map_err(|_| TRANSFER)??

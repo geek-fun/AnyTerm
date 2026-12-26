@@ -2,10 +2,13 @@
 mod clipboard;
 pub(crate) mod devices;
 pub(crate) mod files;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod loopback;
 mod microphone;
+mod platform;
 use devices::Devices;
 
-use super::{approve, security, Input, Stream, Target, CLOSED};
+use super::{approve, security, Input, Stream, Target};
 use ironrdp::{
     cliprdr::CliprdrClient,
     connector::{
@@ -22,16 +25,13 @@ use ironrdp::{
     },
     session::{image::DecodedImage, ActiveStageBuilder, ActiveStageOutput},
 };
-use ironrdp_tokio::{FramedWrite, NetworkClient, TokioFramed};
+use ironrdp_tokio::{Framed, FramedWrite, NetworkClient, StreamWrapper, TokioFramed, TokioStream};
 use std::{
     io::{Error, Result},
     sync::Arc,
     time::Duration,
 };
-use tauri::{
-    ipc::{Channel, Response},
-    AppHandle,
-};
+use tauri::AppHandle;
 use tokio::{
     sync::{mpsc, Notify},
     time::timeout,
@@ -132,12 +132,39 @@ fn config(target: &Target) -> Result<connector::Config> {
     })
 }
 
+fn connection_error(error: connector::ConnectorError) -> Error {
+    use connector::ConnectorErrorKind;
+    use std::error::Error as _;
+    if let Some(io) = error
+        .source()
+        .and_then(|source| source.downcast_ref::<Error>())
+    {
+        return match io.kind() {
+            std::io::ErrorKind::InvalidData => protocol_error(),
+            std::io::ErrorKind::TimedOut => Error::other("VNC_TIMEOUT"),
+            _ => Error::other("RDP_INTERRUPTED"),
+        };
+    }
+    match error.kind() {
+        ConnectorErrorKind::Negotiation(_) => Error::other("RDP_NLA"),
+        ConnectorErrorKind::Credssp(_) | ConnectorErrorKind::AccessDenied => {
+            Error::other("RDP_AUTH")
+        }
+        _ => protocol_error(),
+    }
+}
+
 async fn connect(
     stream: Stream,
     target: Target,
     devices: &mut Devices,
     verify: impl AsyncFnOnce(&str, Option<String>) -> Result<()>,
-) -> Result<(TokioFramed<Stream>, connector::ConnectionResult, String)> {
+) -> Result<(
+    TokioFramed<Stream>,
+    connector::ConnectionResult,
+    String,
+    Option<&'static str>,
+)> {
     let mut cfg = config(&target)?;
     devices.configure(&target, &mut cfg)?;
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
@@ -149,7 +176,10 @@ async fn connect(
     let mut plain = TokioFramed::new(stream);
     let upgrade = ironrdp_tokio::connect_begin(&mut plain, &mut connector)
         .await
-        .map_err(|_| Error::other("RDP_NLA"))?;
+        .map_err(|err| match err.kind() {
+            connector::ConnectorErrorKind::Reason(_) => Error::other("RDP_NLA"),
+            _ => connection_error(err),
+        })?;
     let ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } = &connector.state
     else {
         return Err(protocol_error());
@@ -173,7 +203,10 @@ async fn connect(
         .ok_or_else(protocol_error)?
         .to_vec();
     let upgraded = ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector);
-    let mut framed = TokioFramed::new(tls);
+    let mut framed = Framed::<platform::Handshake>::new(platform::Handshake {
+        io: TokioStream::from_inner(tls),
+        system: None,
+    });
     let connected = ironrdp_tokio::connect_finalize(
         upgraded,
         connector,
@@ -185,8 +218,10 @@ async fn connect(
     )
     .await
     .and_then(ConnectionOutcome::into_connected)
-    .map_err(|_| Error::other("RDP_AUTH"))?;
-    Ok((framed, connected, pin))
+    .map_err(connection_error)?;
+    let (handshake, leftover) = framed.into_inner();
+    let framed = TokioFramed::new_with_leftover(handshake.io.into_inner(), leftover);
+    Ok((framed, connected, pin, handshake.system))
 }
 
 fn image(size: DesktopSize) -> Result<DecodedImage> {
@@ -257,17 +292,76 @@ fn operations(event: Input, buttons: &mut u8, ops: &mut Vec<Operation>) {
     }
 }
 
+pub(super) fn classify_termination(
+    reason: &ironrdp::session::GracefulDisconnectReason,
+    error_info: Option<u32>,
+) -> super::TerminationInfo {
+    use super::TerminationReason;
+    use ironrdp::session::GracefulDisconnectReason;
+    let detail = reason.description();
+    let mapped = match error_info {
+        // MS-RDPBCGR ERRINFO_DISCONNECTED_BY_OTHERCONNECTION
+        Some(0x0000_0005) => TerminationReason::LocalTakeover,
+        // MS-RDPBCGR RPC/admin/user logoff or idle/active timeouts
+        Some(0x0000_0001 | 0x0000_0002 | 0x0000_0003 | 0x0000_0004 | 0x0000_000B | 0x0000_000C) => {
+            TerminationReason::ServerEnded
+        }
+        // MS-RDPBCGR server denied / insufficient privileges / fresh credentials required
+        Some(0x0000_0007 | 0x0000_0009 | 0x0000_000A) => TerminationReason::PermissionRevoked,
+        _ => match reason {
+            GracefulDisconnectReason::UserInitiated => TerminationReason::UserDisconnect,
+            GracefulDisconnectReason::ServerInitiated => TerminationReason::ServerEnded,
+            GracefulDisconnectReason::Other(desc) => {
+                let lower = desc.to_ascii_lowercase();
+                if lower.contains("another connection")
+                    || lower.contains("other connection")
+                    || lower.contains("replaced")
+                {
+                    TerminationReason::LocalTakeover
+                } else if lower.contains("privilege")
+                    || lower.contains("denied")
+                    || lower.contains("revoked")
+                {
+                    TerminationReason::PermissionRevoked
+                } else if lower.contains("logoff")
+                    || lower.contains("admin")
+                    || lower.contains("timeout")
+                    || lower.contains("server")
+                {
+                    TerminationReason::ServerEnded
+                } else {
+                    TerminationReason::Unknown
+                }
+            }
+        },
+    };
+    super::TerminationInfo {
+        reason: mapped,
+        retryable: mapped.retryable(),
+        detail,
+    }
+}
+
 pub(super) async fn run(
     app: AppHandle,
     stream: Stream,
+    observer: Option<std::net::TcpStream>,
     endpoint: String,
     target: Target,
-    output: Channel<Response>,
+    views: std::sync::Arc<std::sync::Mutex<super::ViewHub>>,
+    view_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ack: Arc<Notify>,
     input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
     let mut devices = Devices::new(Some(app.clone()));
-    let (framed, session, pin) = timeout(
+    let observation = crate::host_system::Target::rdp(
+        target.profile.id.clone(),
+        target.profile.host.clone(),
+        target.profile.port,
+        target.profile.ssh_host_id.clone(),
+    );
+    let system_app = app.clone();
+    let (framed, session, pin, system) = timeout(
         Duration::from_secs(35),
         connect(stream, target, &mut devices, async move |pin, trust| {
             approve(app, endpoint, Some(pin), trust).await
@@ -275,7 +369,13 @@ pub(super) async fn run(
     )
     .await
     .map_err(|_| Error::other("VNC_TIMEOUT"))??;
-    drive(framed, session, pin, devices, output, ack, input).await
+    if let Some(name) = system {
+        tauri::async_runtime::spawn(observation.record(system_app, name.to_owned()));
+    }
+    drive(
+        framed, session, pin, devices, views, view_only, ack, input, observer,
+    )
+    .await
 }
 
 async fn drive(
@@ -283,10 +383,13 @@ async fn drive(
     session: connector::ConnectionResult,
     pin: String,
     mut devices: Devices,
-    output: Channel<Response>,
+    views: std::sync::Arc<std::sync::Mutex<super::ViewHub>>,
+    view_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ack: Arc<Notify>,
     mut input: mpsc::Receiver<Vec<Input>>,
+    observer: Option<std::net::TcpStream>,
 ) -> Result<()> {
+    use std::sync::atomic::Ordering;
     let mut pixels = image(session.desktop_size)?;
     let mut stage = ActiveStageBuilder {
         static_channels: session.static_channels,
@@ -299,16 +402,18 @@ async fn drive(
         pointer_software_rendering: session.pointer_software_rendering,
     }
     .build();
-    let send = |bytes: Vec<u8>| {
-        output
-            .send(Response::new(bytes))
-            .map_err(|_| Error::other(CLOSED))
-    };
+    let send = |bytes: Vec<u8>| super::broadcast(&views, bytes);
     let mut init = vec![1];
     init.extend(pixels.width().to_be_bytes());
     init.extend(pixels.height().to_be_bytes());
     init.extend(pin.as_bytes());
     send(init)?;
+    send(super::packet(
+        10,
+        &super::ViewOnlyState {
+            view_only: view_only.load(Ordering::Acquire),
+        },
+    )?)?;
     let layout = session
         .monitor_layout
         .as_ref()
@@ -330,16 +435,29 @@ async fn drive(
     let mut state = Database::new();
     let mut buttons = 0;
     let mut mic_status = 0;
-    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut diag = super::DiagnosticsTracker::new();
+    let mut tick = super::DiagnosticsTracker::timer();
     loop {
         let results = tokio::select! {
             pdu = framed.read_pdu() => {
                 let (action, data) = pdu?;
+                // The native switch may arrive while the decoder is waiting on the socket.
+                // Revoke before processing even an already-queued drive request.
+                if view_only.load(Ordering::Acquire) {
+                    if let Some(frame) = devices.withdraw_folder(&mut stage)? {
+                        framed.write_all(&frame).await?;
+                    }
+                }
+                diag.record_bytes(data.len());
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
-            _ = tick.tick() => Ok(Vec::new()),
+            _ = tick.tick() => {
+                send(super::packet(9, &diag.sample(observer.as_ref()))?)?;
+                super::await_consumer(&ack).await?;
+                Ok(Vec::new())
+            }
             Some(messages) = devices.mic.recv() => {
-                if devices.sending() {
+                if !view_only.load(Ordering::Acquire) && devices.sending() {
                     let data = stage.encode_dvc_messages(messages).map_err(|_| protocol_error())?;
                     framed.write_all(&data).await?;
                 }
@@ -347,17 +465,50 @@ async fn drive(
             }
             Some(events) = input.recv() => {
                 let mut ops = Vec::new();
+                let mut release = false;
                 for event in events {
+                    let locked = view_only.load(Ordering::Acquire);
                     match event {
-                        Input::Microphone { enabled } => devices.set_mic(enabled),
+                        Input::ViewOnly { enabled } => {
+                            view_only.store(enabled, Ordering::Release);
+                            if enabled {
+                                if let Some(frame) = devices.withdraw_folder(&mut stage)? {
+                                    framed.write_all(&frame).await?;
+                                }
+                                devices.set_mic(false);
+                                clipboard::update(&mut stage, Input::Sharing { enabled: false });
+                                clipboard::update(&mut stage, Input::CancelTransfer);
+                                // A native lock can precede the webview's key-up and pointer-up events.
+                                release = true;
+                                buttons = 0;
+                            }
+                            send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?)?;
+                        }
+                        Input::RefreshFrame => {
+                            let w = pixels.width();
+                            let h = pixels.height();
+                            let mut full = vec![0, 0];
+                            for value in [0u16, 0u16, w, h] {
+                                full.extend(value.to_be_bytes());
+                            }
+                            for row in 0..h {
+                                let start = usize::from(row) * pixels.stride();
+                                full.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
+                            }
+                            send(full)?;
+                            super::await_consumer(&ack).await?;
+                        }
+                        other if locked && other.blocked_in_view_only() => continue,
+                        Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
                         Input::Active { .. } | Input::Offer(_) | Input::ReceiveFiles
                         | Input::CancelTransfer | Input::Clipboard { .. } | Input::Sharing { .. } => {
                             clipboard::update(&mut stage, event);
                         }
-                        _ => operations(event, &mut buttons, &mut ops),
+                        other => operations(other, &mut buttons, &mut ops),
                     }
                 }
-                stage.process_fastpath_input(&mut pixels, &state.apply(ops))
+                let events = if release { state.release_all() } else { state.apply(ops) };
+                stage.process_fastpath_input(&mut pixels, &events)
             }
         }
         .map_err(|_| protocol_error())?;
@@ -382,6 +533,8 @@ async fn drive(
                         let start = usize::from(row) * pixels.stride() + usize::from(rect.left) * 4;
                         bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
                     }
+                    // The encoded PDU was already counted. RGBA is local rendering traffic.
+                    diag.record_frame();
                     send(bytes)?;
                     super::await_consumer(&ack).await?;
                 }
@@ -419,7 +572,12 @@ async fn drive(
                             let mut resize = vec![0, 2, 0, 0, 0, 0];
                             resize.extend(pixels.width().to_be_bytes());
                             resize.extend(pixels.height().to_be_bytes());
-                            send(resize)?;
+                            super::broadcast_resize(
+                                &views,
+                                resize,
+                                pixels.width(),
+                                pixels.height(),
+                            )?;
                             super::await_consumer(&ack).await?;
                             if let Some(displays) = sequence.monitor_layout().and_then(|layout| {
                                 devices::displays(&layout.monitors, desktop_size).ok()
@@ -431,7 +589,15 @@ async fn drive(
                         }
                     }
                 }
-                ActiveStageOutput::Terminate(_) => return Err(Error::other(CLOSED)),
+                ActiveStageOutput::Terminate(reason) => {
+                    let code = stage.take_server_error_info().map(|info| info.as_u32());
+                    let info = classify_termination(&reason, code);
+                    super::emit_termination(&views, &info);
+                    return Err(Error::other(format!(
+                        "DESKTOP_TERMINATED:{}",
+                        info.reason.as_str()
+                    )));
+                }
                 _ => {}
             }
         }
@@ -464,10 +630,10 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::{Profile, Protocol};
-    use tauri::ipc::InvokeResponseBody;
+    use crate::desktop::{Profile, Protocol, ViewHub};
+    use tauri::ipc::{Channel, InvokeResponseBody};
 
-    fn fixture() -> Target {
+    pub(super) fn fixture() -> Target {
         Target {
             profile: Profile {
                 id: String::new(),
@@ -486,8 +652,44 @@ mod tests {
             microphone: false,
             folder: None,
             trust: None,
+            view_only: false,
             password: String::from("sample37").into(),
         }
+    }
+
+    #[test]
+    fn pointer_edges_survive_coalescing_and_held_input_can_be_released() {
+        let mut buttons = 0;
+        let mut state = Database::new();
+        let mut ops = Vec::new();
+        for mask in [1, 1, 0, 1, 0, 4] {
+            operations(
+                Input::Pointer {
+                    mask,
+                    x: 120,
+                    y: 45,
+                },
+                &mut buttons,
+                &mut ops,
+            );
+        }
+        operations(
+            Input::Key {
+                down: true,
+                keysym: 0xffe3,
+                scan: Some(29),
+            },
+            &mut buttons,
+            &mut ops,
+        );
+        let events = state.apply(ops);
+        // A move, two left clicks, a right press and Control down.
+        assert_eq!(events.len(), 7);
+        assert!(state.is_mouse_button_pressed(MouseButton::Right));
+        assert!(state.is_key_pressed(Scancode::from_u16(29)));
+        assert_eq!(state.release_all().len(), 2);
+        assert!(!state.is_mouse_button_pressed(MouseButton::Right));
+        assert!(!state.is_key_pressed(Scancode::from_u16(29)));
     }
 
     #[test]
@@ -501,25 +703,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_negotiation_is_not_a_security_or_login_failure() {
+        use tokio::io::{duplex, AsyncWriteExt};
+        let (client, mut server) = duplex(1024);
+        server.shutdown().await.unwrap();
+        let error = connect(
+            Box::new(client),
+            fixture(),
+            &mut Devices::new(None),
+            async |_, _| panic!("no certificate was received"),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "RDP_INTERRUPTED");
+        let denied =
+            connector::ConnectorError::new("logon", connector::ConnectorErrorKind::AccessDenied);
+        assert_eq!(connection_error(denied).to_string(), "RDP_AUTH");
+    }
+
+    #[tokio::test]
     #[ignore = "requires a local TLS + NLA server and its test certificate"]
     async fn real_rdp_session() {
         let mut target = fixture();
         target.profile.preferences.sound = std::env::var_os("ANYTERM_TEST_RDP_SOUND").is_some();
+        let seconds = std::env::var("ANYTERM_TEST_DESKTOP_SECONDS")
+            .map(|value| value.parse::<u32>().unwrap())
+            .unwrap_or(1);
+        exercise_session(
+            target,
+            std::env::var("ANYTERM_TEST_RDP_CERT").unwrap(),
+            seconds,
+            std::env::var_os("ANYTERM_TEST_RDP_CLIPBOARD").is_some(),
+            std::env::var_os("ANYTERM_TEST_RDP_MEDIA").is_some(),
+        )
+        .await;
+    }
+
+    pub(super) async fn exercise_session(
+        target: Target,
+        pin: String,
+        seconds: u32,
+        text: bool,
+        media: bool,
+    ) {
         let mut devices = Devices::new(None);
-        let media = std::env::var_os("ANYTERM_TEST_RDP_MEDIA").is_some();
         let dir = tempfile::tempdir().unwrap();
         devices.destination = Some(dir.path().to_owned());
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", target.profile.port))
             .await
             .unwrap();
-        let (framed, session, pin) = timeout(
+        let observer = super::super::rtt::observe(&stream);
+        let (framed, session, pin, _) = timeout(
             Duration::from_secs(20),
             connect(
                 Box::new(stream),
                 target,
                 &mut devices,
                 async |fingerprint, _| {
-                    assert_eq!(fingerprint, std::env::var("ANYTERM_TEST_RDP_CERT").unwrap());
+                    assert_eq!(fingerprint, pin);
                     Ok(())
                 },
             ),
@@ -555,16 +797,67 @@ mod tests {
         ])
         .await
         .unwrap();
-        let drive = drive(framed, session, pin, devices, output, ack.clone(), input);
+        let views = ViewHub::new(output, false);
+        let view_only = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drive = drive(
+            framed,
+            session,
+            pin,
+            devices,
+            views,
+            view_only,
+            ack.clone(),
+            input,
+            observer,
+        );
         let verify = async {
             assert_eq!(rx.recv().await.unwrap()[0], 1);
             let mut graphics = false;
             let mut clipboard = false;
-            let mut round_trip = !media && std::env::var_os("ANYTERM_TEST_RDP_CLIPBOARD").is_none();
+            let mut round_trip = !media && !text;
             let mut downloading = false;
             let mut sent_image = false;
-            while !graphics || !clipboard || !round_trip {
+            let mut samples = 0;
+            let mut mode_changes = 0;
+            while !graphics || !clipboard || !round_trip || mode_changes < 2 || samples < seconds {
                 let packet = rx.recv().await.unwrap();
+                if packet[0] == 10 {
+                    let state: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                    if state["viewOnly"] == true {
+                        mode_changes = 1;
+                        tx.send(vec![Input::ViewOnly { enabled: false }])
+                            .await
+                            .unwrap();
+                    } else if mode_changes == 1 {
+                        mode_changes = 2;
+                        graphics = false;
+                        tx.send(vec![
+                            Input::Pointer {
+                                x: 77,
+                                y: 86,
+                                mask: 1,
+                            },
+                            Input::Pointer {
+                                x: 77,
+                                y: 86,
+                                mask: 0,
+                            },
+                        ])
+                        .await
+                        .unwrap();
+                    }
+                    continue;
+                }
+                if packet[0] == 9 {
+                    let stats: serde_json::Value = serde_json::from_slice(&packet[1..]).unwrap();
+                    assert!(stats["bytesPerSec"].is_number() && stats["fps"].is_number());
+                    samples += 1;
+                    if samples >= seconds && mode_changes == 0 && clipboard && round_trip {
+                        tx.send(vec![Input::ViewOnly { enabled: true }])
+                            .await
+                            .unwrap();
+                    }
+                }
                 graphics |= packet.starts_with(&[0, 0]) && packet.len() > 10;
                 if packet == [4, 1] {
                     clipboard = true;
@@ -632,7 +925,7 @@ mod tests {
         };
         tokio::select! {
             result = drive => panic!("session exited early {result:?}"),
-            result = timeout(Duration::from_secs(10), verify) => result.unwrap(),
+            result = timeout(Duration::from_secs(u64::from(seconds) + 15), verify) => result.unwrap(),
         }
     }
 }

@@ -95,7 +95,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_RemoteDesktop"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_RemoteDesktop", "Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = "0.3"
@@ -103,6 +103,9 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+ironrdp-server = { version = "0.15", default-features = false, features = ["helper", "rustls-aws-lc-rs"] }
 
 [features]
 # this feature is used for production builds or when `devPath` points to the filesystem
@@ -124,4 +127,11 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.crypto-primes]
+opt-level = 3
+
+# Keep bitmap decompression and per-pixel conversion off the input latency path in debug builds.
+[profile.dev.package.ironrdp-graphics]
+opt-level = 3
+
+[profile.dev.package.ironrdp-session]
 opt-level = 3

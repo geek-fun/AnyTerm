@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import TransferPopover from '@/views/ssh/components/transfer-popover.vue';
 import LocalShellItems from '@/components/terminal/local-shell-items.vue';
 import { refreshLocalShells, type LocalShell } from '@/common/localShells';
 import { shortcutLabel } from '@/common/terminalShortcuts';
@@ -16,6 +17,7 @@ import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
 
 defineProps<{
   pageTitle?: string;
+  desktopActive?: boolean;
   showWindowControls: boolean;
 }>();
 
@@ -23,6 +25,11 @@ const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
 const app = useAppStore();
 const sessions = useSessionStore();
 let selected: LocalShell | undefined;
+const openPalette = (event: MouseEvent) => {
+  if (event.currentTarget instanceof HTMLElement)
+    event.currentTarget.focus({ preventScroll: true });
+  emit('palette');
+};
 const launch = (event: Event) => {
   if (!selected) return;
   event.preventDefault();
@@ -48,7 +55,7 @@ const launch = (event: Event) => {
     >
       <slot name="title">
         <h1
-          v-if="pageTitle"
+          v-if="pageTitle && $route.name !== 'Terminal'"
           class="text-sm font-semibold tracking-[-0.015em] min-w-0 select-none truncate"
           :title="pageTitle"
           data-tauri-drag-region
@@ -78,9 +85,11 @@ const launch = (event: Event) => {
     </div>
 
     <div
+      v-if="!desktopActive"
       class="app-main-bar-shell-actions flex shrink-0 items-center gap-1"
       :class="{ 'pr-1.5': showWindowControls }"
     >
+      <TransferPopover />
       <DropdownMenu v-if="!touchTerminal" @update:open="open => open && refreshLocalShells()">
         <DropdownMenuTrigger as-child>
           <Button
@@ -111,7 +120,7 @@ const launch = (event: Event) => {
             size="icon-sm"
             class="h-7 w-7 text-muted-foreground hover:text-foreground"
             :aria-label="$t('terminalExperience.palette')"
-            @click="$emit('palette')"
+            @click="openPalette"
           >
             <Command :size="15" aria-hidden="true" />
           </Button>
@@ -132,6 +141,7 @@ const launch = (event: Event) => {
 
 <style scoped>
 .app-main-bar {
+  container: main-bar / inline-size;
   grid-template-columns:
     var(--app-bar-inset, 14px) auto minmax(0, 1fr)
     auto auto auto;
@@ -205,8 +215,8 @@ const launch = (event: Event) => {
   grid-column: 6;
 }
 
-@media (max-width: 700px) {
-  .app-main-bar:has(.app-main-bar-leading:not(:empty)) .app-main-bar-title {
+@container main-bar (max-width: 595px) {
+  .app-main-bar-title:has(+ .app-main-bar-leading :deep(.session-tabs)) {
     display: none;
   }
 }

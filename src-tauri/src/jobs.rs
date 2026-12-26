@@ -1,6 +1,6 @@
 //! Bounded, in-memory SSH jobs. Only the existing approved Assistant and MCP
 //! execution paths can start work. Retrying a status request never runs a command.
-use crate::{account, agent, ai_permissions, terminal_context, SshSessions};
+use crate::{agent, ai_permissions, terminal_context, SshSessions};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -229,8 +229,7 @@ pub(crate) async fn start(
         let command = command.clone();
         let target = target.clone();
         let validate = Arc::new(move || {
-            account::check_current(&app)
-                && allowed(&app)
+            allowed(&app)
                 && app
                     .state::<terminal_context::CommandPolicy>()
                     .validate(&command)

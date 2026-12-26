@@ -1,4 +1,5 @@
 type Fixture = {
+  androidBack: () => void;
   calls: string[];
   updateChecks: boolean[];
   setUpdate: (_update: { rid: number; version: string; notes: string } | null) => void;
@@ -19,11 +20,14 @@ type Fixture = {
   }) => void;
   lockVault: () => void;
   setLocalShells: (_shells: { id: string; name: string; wsl?: boolean }[]) => void;
-  setClipboard: (_text: string) => void;
+  setClipboard: (_text: string | null) => void;
   localExit: (_pane: number) => void;
   terminalOutput: (_text: string, _pane?: number) => void;
   emitSessionEvent: (_event: string, _pane: number) => void;
   terminalRecordingError: (_pane: number) => void;
+  desktopPacket: (_bytes: number[], _index?: number) => void;
+  emitEvent: (_event: string, _payload: unknown) => void;
+  setMcpShared: (_sessionIds: string[]) => void;
 };
 
 declare global {
@@ -50,21 +54,25 @@ export const installDesktopFixture = ({
   hasRecovery = false,
   recoveryDownloaded = hasRecovery,
   keychainCleanupPending = false,
-  ultimate = true,
+  ultimate = false,
+  signedIn = ultimate,
   mobileProfile = false,
   importedAuth = undefined as 'keyFile' | 'agent' | undefined,
   mobileGoogle = false,
   sshAuthentication = undefined as 'keyboardInteractive' | 'passphrase' | 'hostKey' | undefined,
   jumpHost = false,
-  routeAllowed = true,
   largeHostLibrary = false,
+  testedSystem = null as string | null,
   importHostCount = 1,
+  importArchive = null as unknown,
   importWithJump = false,
   echoTerminalInput = false,
   localCursorReport = false,
   monitoringHosts = 0,
   backgroundJob = false,
   platform = undefined as 'macos' | 'windows' | 'linux' | undefined,
+  initialTransfers = [] as unknown[],
+  initialHostRecords = undefined as unknown[] | undefined,
 }) => {
   let profileEmail = 'demo@example.test';
   let requestedEmail = '';
@@ -136,6 +144,196 @@ export const installDesktopFixture = ({
       });
     }
   }
+  type FixtureConn = {
+    id: string;
+    hostId: string;
+    label: string;
+    protocol: 'ssh' | 'rdp' | 'vnc';
+    hostOverride?: string | null;
+    effectiveHost: string;
+    port: number;
+    username: string;
+    secretId: string | null;
+    authMethod: string;
+    identityFile?: string | null;
+    agentSocket?: string | null;
+    agentIdentity?: string | null;
+    routeHops: string[];
+    useSystemProxy: boolean;
+    keepaliveSeconds?: number | null;
+    sshOptions: string[];
+    aiPrompt?: string | null;
+    aiPermissions?: string | null;
+    desktopTls: boolean;
+    desktopResolution: string;
+    desktopSshConnectionId?: string | null;
+    desktopPreferences: { rsa: string; sound: boolean; span: boolean; viewOnly: boolean };
+    repairIssue?: string | null;
+    revision: number;
+    updatedAt: number;
+  };
+  type FixtureHostRecord = {
+    id: string;
+    name: string;
+    address: string;
+    environment?: string | null;
+    operatingSystem?: string | null;
+    group?: string | null;
+    tags: string[];
+    color?: string | null;
+    icon?: string | null;
+    favorite: boolean;
+    managedDeviceId?: string | null;
+    revision: number;
+    updatedAt: number;
+    connections: FixtureConn[];
+  };
+  const legacyToRecord = (raw: Record<string, unknown>): FixtureHostRecord => {
+    const id = String(raw.id);
+    const hostAddr = String(raw.host ?? '');
+    return {
+      id,
+      name: String(raw.name ?? hostAddr),
+      address: hostAddr,
+      environment: (raw.environment as string | null) ?? null,
+      operatingSystem: (raw.operatingSystem as string | null) ?? null,
+      group: (raw.group as string | null) ?? null,
+      tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
+      color: (raw.color as string | null) ?? null,
+      icon: (raw.icon as string | null) ?? null,
+      favorite: Boolean(raw.favorite),
+      managedDeviceId: null,
+      revision: 1,
+      updatedAt: 1,
+      connections: [
+        {
+          id,
+          hostId: id,
+          label: String(raw.label ?? ''),
+          protocol: 'ssh',
+          hostOverride: null,
+          effectiveHost: hostAddr,
+          port: Number(raw.port ?? 22),
+          username: String(raw.username ?? ''),
+          secretId: (raw.secretId as string | null) ?? null,
+          authMethod: String(raw.authMethod ?? 'password'),
+          identityFile: (raw.identityFile as string | null) ?? null,
+          agentSocket: (raw.agentSocket as string | null) ?? null,
+          agentIdentity: (raw.agentIdentity as string | null) ?? null,
+          routeHops: Array.isArray(raw.routeHops) ? (raw.routeHops as string[]) : [],
+          useSystemProxy: Boolean(raw.useSystemProxy),
+          keepaliveSeconds: (raw.keepaliveSeconds as number | null) ?? null,
+          sshOptions: Array.isArray(raw.sshOptions) ? (raw.sshOptions as string[]) : [],
+          aiPrompt: (raw.aiPrompt as string | null) ?? null,
+          aiPermissions: (raw.aiPermissions as string | null) ?? null,
+          desktopTls: false,
+          desktopResolution: '1920x1080',
+          desktopSshConnectionId: null,
+          desktopPreferences: { rsa: 'off', sound: false, span: false, viewOnly: false },
+          repairIssue: (raw.repairIssue as string | null) ?? null,
+          revision: 1,
+          updatedAt: 1,
+        },
+      ],
+    };
+  };
+  const hostRecords = new Map<string, FixtureHostRecord>();
+  const syncLegacyHostsFromRecords = () => {
+    hosts.clear();
+    for (const record of hostRecords.values()) {
+      for (const conn of record.connections) {
+        if (conn.protocol !== 'ssh') continue;
+        hosts.set(conn.id, {
+          id: conn.id,
+          hostId: record.id,
+          hostName: record.name,
+          label: conn.label || undefined,
+          environment: record.environment ?? null,
+          repairIssue: conn.repairIssue ?? null,
+          name: conn.label.trim() ? `${record.name} (${conn.label.trim()})` : record.name,
+          host: conn.hostOverride?.trim() || record.address || conn.effectiveHost,
+          port: conn.port,
+          username: conn.username,
+          secretId: conn.secretId,
+          authMethod: conn.authMethod,
+          identityFile: conn.identityFile ?? null,
+          agentSocket: conn.agentSocket ?? null,
+          agentIdentity: conn.agentIdentity ?? null,
+          routeHops: [...conn.routeHops],
+          useSystemProxy: conn.useSystemProxy,
+          keepaliveSeconds: conn.keepaliveSeconds ?? null,
+          operatingSystem: record.operatingSystem ?? null,
+          group: record.group ?? null,
+          tags: [...record.tags],
+          color: record.color ?? null,
+          icon: record.icon ?? null,
+          sshOptions: [...conn.sshOptions],
+          aiPrompt: conn.aiPrompt ?? null,
+          aiPermissions: conn.aiPermissions ?? null,
+        });
+      }
+    }
+  };
+  const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+  if (initialHostRecords && initialHostRecords.length) {
+    for (const item of initialHostRecords as FixtureHostRecord[]) {
+      hostRecords.set(item.id, cloneJson(item));
+    }
+    syncLegacyHostsFromRecords();
+  } else {
+    for (const [id, raw] of hosts.entries()) {
+      hostRecords.set(id, legacyToRecord(raw as Record<string, unknown>));
+    }
+  }
+  const desktopRuntime = new Map<
+    string,
+    {
+      viewOnly: boolean;
+      sshSession: string | null;
+      output?: { onmessage: (_bytes: ArrayBuffer) => void };
+    }
+  >();
+  const sharedMcpSessions = new Set<string>();
+  const computeConnDeps = (connId: string, hostId: string) => {
+    const dependentJumps: unknown[] = [];
+    const dependentDesktops: unknown[] = [];
+    for (const h of hostRecords.values()) {
+      for (const c of h.connections) {
+        if (c.id === connId) continue;
+        if (c.protocol === 'ssh' && c.routeHops.includes(connId)) {
+          dependentJumps.push({
+            connectionId: c.id,
+            hostId: h.id,
+            hostName: h.name,
+            label: c.label,
+            protocol: c.protocol,
+          });
+        }
+        if (c.protocol !== 'ssh' && c.desktopSshConnectionId === connId) {
+          dependentDesktops.push({
+            connectionId: c.id,
+            hostId: h.id,
+            hostName: h.name,
+            label: c.label,
+            protocol: c.protocol,
+          });
+        }
+      }
+    }
+    const forwardingRuleCount = Array.from(forwardingRules.values()).filter(
+      r => r.connectionId === connId,
+    ).length;
+    const conn = hostRecords.get(hostId)?.connections.find(c => c.id === connId);
+    return {
+      connectionId: connId,
+      label: conn?.label ?? '',
+      protocol: conn?.protocol ?? 'ssh',
+      dependentJumps,
+      dependentDesktops,
+      forwardingRuleCount,
+      blocked: dependentJumps.length > 0 || dependentDesktops.length > 0,
+    };
+  };
   type Rule = { id: string; bindPort: number; autoStart: boolean };
   const forwardingRules = new Map<string, { connectionId: string; rule: Rule }>();
   const runningForwards = new Map<string, string>();
@@ -178,7 +376,7 @@ export const installDesktopFixture = ({
   const desktopPins = [
     { endpoint: 'rdp/direct/desktop.example.test/3389', fingerprint: 'AB'.repeat(32) },
   ];
-  let clipboard = '';
+  let clipboard: string | null = '';
   const settlers = new Map<string, (_failure?: string) => void>();
   const callbacks = new Map<number, (_payload: unknown) => void>();
   const listeners = new Map<string, Set<number>>();
@@ -459,11 +657,19 @@ export const installDesktopFixture = ({
     revision,
     access,
     port: access.enabled ? 9122 : null,
-    shared: [],
+    shared: Array.from(sharedMcpSessions),
     requests,
   });
 
+  let backListener: { id: number; index: number } | undefined;
   window.anytermFixture = {
+    androidBack: () => {
+      if (!backListener) throw new Error('No Android back listener');
+      callbacks.get(backListener.id)?.({
+        index: backListener.index++,
+        message: { canGoBack: false },
+      });
+    },
     calls,
     updateChecks,
     setUpdate: value => {
@@ -503,6 +709,37 @@ export const installDesktopFixture = ({
       const payload = Array.from(terminalChannels.keys())[pane];
       listeners.get(event)?.forEach(id => callbacks.get(id)?.({ payload }));
     },
+    desktopPacket: (bytes, index) => {
+      const openCalls = argumentsList.filter(([cmd]) => cmd === 'desktop_open');
+      const targetCall = index === undefined ? openCalls[openCalls.length - 1] : openCalls[index];
+      if (!targetCall) return;
+      const { output } = targetCall[1] as {
+        output?: { onmessage: (_bytes: ArrayBuffer) => void };
+      };
+      output?.onmessage(new Uint8Array(bytes).buffer);
+    },
+    emitEvent: (event, payload) => {
+      if (event === 'host-system-detected') {
+        const update = payload as {
+          hostId: string;
+          operatingSystem: string;
+          revision: number;
+          updatedAt: number;
+        };
+        const record = hostRecords.get(update.hostId);
+        if (record && record.revision < update.revision) {
+          record.operatingSystem = update.operatingSystem;
+          record.revision = update.revision;
+          record.updatedAt = update.updatedAt;
+        }
+      }
+      listeners.get(event)?.forEach(id => callbacks.get(id)?.({ payload }));
+    },
+    setMcpShared: sessionIds => {
+      sharedMcpSessions.clear();
+      for (const id of sessionIds) sharedMcpSessions.add(id);
+      announceMcp();
+    },
     terminalRecordingError: pane => {
       const payload = Array.from(terminalChannels.keys())[pane];
       if (!payload) return;
@@ -538,6 +775,7 @@ export const installDesktopFixture = ({
     isTauri: true,
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: (callback: (_payload: unknown) => void) => {
         ++callbackId;
         callbacks.set(callbackId, callback);
@@ -590,12 +828,12 @@ export const installDesktopFixture = ({
           patterns?: string[];
           diagnostics?: boolean;
           handler?: number;
+          channelId?: number;
           event?: string;
           approvedSessionId?: string | null;
           access?: typeof access;
           onEvent?: { id: number };
           onAuth?: { id: number };
-          onRoute?: { id: number };
           answer?: AuthAnswer | null;
           data?: string;
           text?: string;
@@ -612,7 +850,7 @@ export const installDesktopFixture = ({
         const deferredKey = deferred.has(byHost) ? byHost : command;
         const pending = deferred.get(deferredKey);
         deferred.delete(deferredKey);
-        if (pending && command !== 'local_open') await pending;
+        if (pending && command !== 'local_open' && command !== 'desktop_open') await pending;
 
         switch (command) {
           case 'desktop_release_folder':
@@ -645,13 +883,323 @@ export const installDesktopFixture = ({
           case 'remove_desktop_certificate':
             desktopPins.splice(0, 1);
             return;
-          case 'desktop_open':
+          case 'desktop_open': {
+            const target = (
+              args as {
+                target?: { viewOnly?: boolean; sshSession?: string | null };
+                output?: { onmessage: (_bytes: ArrayBuffer) => void };
+              }
+            ).target;
+            if (args.id) {
+              desktopRuntime.set(args.id, {
+                viewOnly: Boolean(target?.viewOnly),
+                sshSession: target?.sshSession ?? null,
+                output: (args as { output?: { onmessage: (_bytes: ArrayBuffer) => void } }).output,
+              });
+            }
+            return pending;
+          }
           case 'desktop_close':
-          case 'desktop_input':
-          case 'save_desktop_profile':
+            if (args.id) desktopRuntime.delete(args.id);
+            return;
+          case 'desktop_input': {
+            const rt = args.id ? desktopRuntime.get(args.id) : undefined;
+            const evs = (args as { events?: { kind: string }[] }).events ?? [];
+            if (
+              rt?.viewOnly &&
+              evs.some(ev =>
+                ['key', 'pointer', 'clipboard', 'sharing', 'microphone', 'receiveFiles'].includes(
+                  ev.kind,
+                ),
+              )
+            ) {
+              throw new Error('DESKTOP_VIEW_ONLY');
+            }
+            return;
+          }
+          case 'desktop_set_view_only': {
+            const rt = args.id ? desktopRuntime.get(args.id) : undefined;
+            const next = Boolean(args.enabled);
+            if (rt) {
+              rt.viewOnly = next;
+              const payload = new TextEncoder().encode(JSON.stringify({ viewOnly: next }));
+              const packet = new Uint8Array(1 + payload.length);
+              packet[0] = 10;
+              packet.set(payload, 1);
+              rt.output?.onmessage(packet.buffer);
+            }
+            return next;
+          }
+          case 'plugin:window|title':
+            return 'Studio PC';
+          case 'desktop_attach_view': {
+            const { output } = args as { output: { onmessage: (_bytes: ArrayBuffer) => void } };
+            // Native attach replays cached packets before returning.
+            output.onmessage(new Uint8Array([1, 5, 0, 3, 32]).buffer);
+            const state = new TextEncoder().encode(JSON.stringify({ viewOnly: true }));
+            output.onmessage(new Uint8Array([10, ...state]).buffer);
+            return;
+          }
+          case 'desktop_detach_view':
+          case 'desktop_update_window_mode':
+            return;
+          case 'desktop_open_window': {
+            const a = args as { sessionId?: string; displayId?: number | null };
+            return a.displayId != null
+              ? `desktop-${a.sessionId ?? 'win'}-d${a.displayId}`
+              : `desktop-${a.sessionId ?? 'win'}`;
+          }
+          case 'desktop_return_to_workspace': {
+            const a = args as { windowLabel?: string; sessionId?: string };
+            listeners.get('desktop-window-returned')?.forEach(id =>
+              callbacks.get(id)?.({
+                payload: {
+                  windowLabel: a.windowLabel ?? '',
+                  sessionId: a.sessionId ?? '',
+                  displayId: null,
+                },
+              }),
+            );
+            return;
+          }
+          case 'desktop_recover_windows':
+            return 1;
+          case 'save_desktop_profile': {
+            const prof = (args as { profile?: Record<string, unknown> }).profile;
+            if (prof) {
+              const id = String(prof.id || `desktop-${Date.now()}`);
+              const protocol = prof.protocol === 'rdp' ? 'rdp' : 'vnc';
+              const hostAddr = String(prof.host ?? '');
+              const existingHost = Array.from(hostRecords.values()).find(h =>
+                h.connections.some(c => c.id === id),
+              );
+              const hostId = existingHost?.id ?? `host-${id}`;
+              const conn: FixtureConn = {
+                id,
+                hostId,
+                label: String(prof.name ?? ''),
+                protocol,
+                hostOverride: null,
+                effectiveHost: hostAddr,
+                port: Number(prof.port ?? (protocol === 'rdp' ? 3389 : 5900)),
+                username: String(prof.username ?? ''),
+                secretId: (prof.keychainId as string | null) ?? null,
+                authMethod: 'password',
+                routeHops: [],
+                useSystemProxy: false,
+                sshOptions: [],
+                desktopTls: Boolean(prof.tls),
+                desktopResolution: String(prof.resolution ?? '1920x1080'),
+                desktopSshConnectionId: (prof.sshHostId as string | null) ?? null,
+                desktopPreferences: {
+                  rsa: String((prof.preferences as Record<string, unknown>)?.rsa ?? 'off'),
+                  sound: Boolean((prof.preferences as Record<string, unknown>)?.sound),
+                  span: Boolean((prof.preferences as Record<string, unknown>)?.span),
+                  viewOnly: Boolean((prof.preferences as Record<string, unknown>)?.viewOnly),
+                },
+                repairIssue: null,
+                revision: 1,
+                updatedAt: Date.now(),
+              };
+              if (existingHost) {
+                existingHost.connections = existingHost.connections.map(c =>
+                  c.id === id ? conn : c,
+                );
+              } else {
+                hostRecords.set(hostId, {
+                  id: hostId,
+                  name: String(prof.name || hostAddr || 'Desktop'),
+                  address: hostAddr,
+                  environment: null,
+                  group: null,
+                  tags: [],
+                  color: null,
+                  icon: null,
+                  favorite: false,
+                  managedDeviceId: null,
+                  revision: 1,
+                  updatedAt: Date.now(),
+                  connections: [conn],
+                });
+              }
+            }
+            return;
+          }
           case 'remove_desktop_profile':
           case 'use_webview_clipboard_shortcuts':
             return;
+          case 'transfer_list':
+            return initialTransfers;
+          case 'list_host_records':
+            if (failHostLoad) {
+              failHostLoad = false;
+              throw new Error('Fixture could not load hosts');
+            }
+            return Array.from(hostRecords.values()).map(h => cloneJson(h));
+          case 'save_host_record': {
+            const rec = (args as { host?: FixtureHostRecord }).host;
+            if (!rec) throw new Error('HOST_INVALID');
+            const copy = cloneJson(rec);
+            const { confirmedRepairs = [] } = args as { confirmedRepairs?: string[] };
+            for (const connection of copy.connections) {
+              const saved = hostRecords.get(copy.id)?.connections.find(c => c.id === connection.id);
+              connection.repairIssue = confirmedRepairs.includes(connection.id)
+                ? null
+                : saved?.repairIssue;
+            }
+            copy.revision = (hostRecords.get(copy.id)?.revision ?? 0) + 1;
+            copy.updatedAt = Date.now();
+            hostRecords.set(copy.id, copy);
+            syncLegacyHostsFromRecords();
+            return cloneJson(copy);
+          }
+          case 'remove_host_record': {
+            const id = String(args.id ?? '');
+            const existing = hostRecords.get(id);
+            if (existing) {
+              const blocked = existing.connections.some(c => computeConnDeps(c.id, id).blocked);
+              if (blocked) throw new Error('HOST_DEPENDENCIES_EXIST');
+              hostRecords.delete(id);
+              syncLegacyHostsFromRecords();
+            }
+            return;
+          }
+          case 'preview_host_impact': {
+            const rec = (args as { host?: FixtureHostRecord }).host;
+            if (!rec)
+              return { addressChanged: false, affectedConnections: [], removedConnections: [] };
+            const prev = hostRecords.get(rec.id);
+            const addressChanged = Boolean(prev && prev.address !== rec.address);
+            const nextIds = new Set(rec.connections.map(c => c.id));
+            const affectedConnections = addressChanged
+              ? rec.connections
+                  .filter(c => !c.hostOverride && !c.desktopSshConnectionId)
+                  .map(c => ({
+                    connectionId: c.id,
+                    label: c.label,
+                    protocol: c.protocol,
+                    account: c.username,
+                    inheritsHostAddress: true,
+                    previousHost: prev!.address,
+                    nextHost: rec.address,
+                    port: c.port,
+                  }))
+              : [];
+            const removedConnections = (prev?.connections ?? [])
+              .filter(c => !nextIds.has(c.id))
+              .map(c => computeConnDeps(c.id, rec.id));
+            return { addressChanged, affectedConnections, removedConnections };
+          }
+          case 'preview_remove_host': {
+            const id = String(args.id ?? '');
+            const existing = hostRecords.get(id);
+            return (existing?.connections ?? []).map(c => computeConnDeps(c.id, id));
+          }
+          case 'preview_move_connection': {
+            const a = args as { connectionId?: string; targetHostId?: string };
+            const cid = String(a.connectionId ?? '');
+            const targetHost = hostRecords.get(String(a.targetHostId ?? ''));
+            let sourceHost: FixtureHostRecord | undefined;
+            let conn: FixtureConn | undefined;
+            for (const h of hostRecords.values()) {
+              const found = h.connections.find(c => c.id === cid);
+              if (found) {
+                sourceHost = h;
+                conn = found;
+                break;
+              }
+            }
+            if (!sourceHost || !conn || !targetHost) throw new Error('SSH_HOST_NOT_FOUND');
+            const deps = computeConnDeps(cid, sourceHost.id);
+            const before = conn.hostOverride?.trim() || sourceHost.address;
+            const after = targetHost.address;
+            return {
+              connectionId: cid,
+              fromHostId: sourceHost.id,
+              fromHostName: sourceHost.name,
+              toHostId: targetHost.id,
+              toHostName: targetHost.name,
+              preservesId: true,
+              inheritsHostAddress: !conn.hostOverride,
+              effectiveHostBefore: before,
+              effectiveHostAfterInherit: after,
+              trustScopeChanges: before !== after,
+              dependentJumps: deps.dependentJumps,
+              dependentDesktops: deps.dependentDesktops,
+              forwardingRuleCount: deps.forwardingRuleCount,
+            };
+          }
+          case 'move_connection_to_host': {
+            const a = args as {
+              connectionId?: string;
+              targetHostId?: string;
+              keepEffectiveAddress?: boolean;
+            };
+            const cid = String(a.connectionId ?? '');
+            const targetHost = hostRecords.get(String(a.targetHostId ?? ''));
+            for (const h of hostRecords.values()) {
+              const idx = h.connections.findIndex(c => c.id === cid);
+              if (idx >= 0 && targetHost) {
+                const [moved] = h.connections.splice(idx, 1);
+                const before = moved.hostOverride?.trim() || h.address;
+                moved.hostId = targetHost.id;
+                if (a.keepEffectiveAddress && before !== targetHost.address) {
+                  moved.hostOverride = before;
+                }
+                moved.effectiveHost = moved.hostOverride?.trim() || targetHost.address;
+                targetHost.connections.push(moved);
+                syncLegacyHostsFromRecords();
+                break;
+              }
+            }
+            return;
+          }
+          case 'set_host_favorite': {
+            const a = args as { id?: string; favorite?: boolean };
+            const h = hostRecords.get(String(a.id ?? ''));
+            if (h) h.favorite = Boolean(a.favorite);
+            return;
+          }
+          case 'list_migration_map':
+            return [];
+          case 'import_host_records': {
+            const archive = (args as { archive?: { hosts?: Record<string, unknown>[] } }).archive;
+            for (const item of archive?.hosts ?? []) {
+              const id = String(item.id);
+              const record: FixtureHostRecord =
+                'connections' in item && Array.isArray(item.connections)
+                  ? cloneJson(item as unknown as FixtureHostRecord)
+                  : legacyToRecord(item);
+              hostRecords.set(id, record);
+            }
+            syncLegacyHostsFromRecords();
+            return Array.from(hostRecords.values()).map(h => cloneJson(h));
+          }
+          case 'ssh_session_dependents': {
+            const sid = String(args.sessionId ?? '');
+            const tunneledDesktops = Array.from(desktopRuntime.entries())
+              .filter(([, rt]) => rt.sshSession === sid)
+              .map(([sessionId]) => sessionId);
+            const forwardingCount = Array.from(runningForwards.values()).filter(
+              owner => owner === sid,
+            ).length;
+            return {
+              tunneledDesktops,
+              runningForwards: forwardingCount,
+              sharedMcp: sharedMcpSessions.has(sid),
+            };
+          }
+          case 'share_mcp_terminal': {
+            if (!args.connectionId) throw new Error('SSH_HOST_NOT_FOUND');
+            const a = args as { sessionId?: string; shared?: boolean };
+            if (a.sessionId) {
+              if (a.shared) sharedMcpSessions.add(a.sessionId);
+              else sharedMcpSessions.delete(a.sessionId);
+            }
+            revision++;
+            announceMcp();
+            return mcpStatus();
+          }
           case 'desktop_read_text':
           case 'read_terminal_clipboard':
             return clipboard;
@@ -667,6 +1215,7 @@ export const installDesktopFixture = ({
           case 'host_import_sources':
             return { puttyRegistry: true };
           case 'preview_host_import':
+            if (importArchive) return cloneJson(importArchive);
             return {
               version: 1,
               hosts: Array.from({ length: importHostCount }, (_, index) =>
@@ -694,16 +1243,27 @@ export const installDesktopFixture = ({
               ),
             };
           case 'import_hosts':
-            for (const host of args.archive?.hosts ?? [])
+            for (const host of args.archive?.hosts ?? []) {
               hosts.set(host.id, { ...host, secretId: null });
+              hostRecords.set(
+                host.id,
+                legacyToRecord({ ...(host as Record<string, unknown>), secretId: null }),
+              );
+            }
             return Array.from(hosts.values());
           case 'export_hosts':
             return hosts.size;
           case 'save_host':
-            if (args.host) hosts.set(args.host.id, args.host);
+            if (args.host) {
+              hosts.set(args.host.id, args.host);
+              hostRecords.set(args.host.id, legacyToRecord(args.host as Record<string, unknown>));
+            }
             return;
           case 'remove_host':
-            if (args.id) hosts.delete(args.id);
+            if (args.id) {
+              hosts.delete(args.id);
+              hostRecords.delete(args.id);
+            }
             return;
           case 'list_keychains':
             return Array.from(keychains.values());
@@ -792,8 +1352,6 @@ export const installDesktopFixture = ({
             vault = { ...vault, locked: false, autoUnlockError: null };
             announceVault();
             return vault;
-          case 'ssh_route_allowed':
-            return routeAllowed;
           case 'ssh_host_fingerprint':
             return fingerprint;
           case 'unpin_ssh_host':
@@ -803,7 +1361,7 @@ export const installDesktopFixture = ({
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
-            return;
+            return testedSystem;
           case 'ssh_auth_answer': {
             const receive = sshAnswers.get(args.id!);
             if (!receive) throw new Error('SSH_AUTH_EXPIRED');
@@ -844,7 +1402,6 @@ export const installDesktopFixture = ({
             const rule = args.ruleId!;
             const owner = runningForwards.get(rule);
             if (args.running) {
-              if (!routeAllowed) throw new Error('ACCOUNT_ULTIMATE_REQUIRED');
               if (owner && owner !== args.sessionId && !args.transfer)
                 throw new Error(`FORWARD_RULE_RUNNING_ELSEWHERE: ${owner}`);
               runningForwards.set(rule, args.sessionId!);
@@ -861,7 +1418,7 @@ export const installDesktopFixture = ({
             const next = Array.from(sshTabs).find(([, id]) => id === host)?.[0];
             for (const [rule, owner] of runningForwards) {
               if (owner !== tab) continue;
-              if (next && forwardingRules.get(rule)?.rule.autoStart && routeAllowed)
+              if (next && forwardingRules.get(rule)?.rule.autoStart)
                 runningForwards.set(rule, next);
               else runningForwards.delete(rule);
             }
@@ -999,12 +1556,6 @@ export const installDesktopFixture = ({
             }
             return args.handler;
           case 'ssh_connect': {
-            const host = hosts.get(args.args?.connectionId ?? '') as
-              { routeHops?: string[]; useSystemProxy?: boolean } | undefined;
-            if (args.onRoute) {
-              const skipped = !routeAllowed && !!(host?.routeHops?.length || host?.useSystemProxy);
-              callbacks.get(args.onRoute.id)?.({ index: 0, message: skipped });
-            }
             if (sshAuthentication && args.onAuth) {
               await requestAuthentication(args.onAuth.id, 'example@ssh.example.test:22');
             }
@@ -1015,7 +1566,6 @@ export const installDesktopFixture = ({
             }
             for (const { connectionId, rule } of forwardingRules.values()) {
               if (
-                routeAllowed &&
                 rule.autoStart &&
                 args.args?.connectionId === connectionId &&
                 !runningForwards.has(rule.id)
@@ -1328,7 +1878,7 @@ export const installDesktopFixture = ({
                 handle: 'mobile-handle',
               };
             return {
-              signedIn: hasUltimate,
+              signedIn,
               signingIn,
               ultimate: hasUltimate,
               expiresAt: null,
@@ -1339,6 +1889,7 @@ export const installDesktopFixture = ({
             return;
           case 'sign_out_anyterm':
             mobileProfile = false;
+            signedIn = false;
             hasUltimate = false;
             signingIn = false;
             return;
@@ -1540,6 +2091,7 @@ export const installDesktopFixture = ({
                 reason: null,
                 policySource: null,
                 targetLabel,
+                confirmationToken: `tok-${Date.now()}`,
               };
             }
             aiAuditLog.unshift({
@@ -1692,6 +2244,15 @@ export const installDesktopFixture = ({
           case 'plugin:window|is_maximized':
           case 'plugin:window|is_fullscreen':
             return false;
+          case 'plugin:app|register_listener':
+            if (args.event === 'back-button') {
+              backListener = { id: (args.handler as unknown as { id: number }).id, index: 0 };
+            }
+            return;
+          case 'plugin:app|remove_listener':
+            if (args.event === 'back-button' && args.channelId === backListener?.id)
+              backListener = undefined;
+            return;
           case 'plugin:app|version':
             return '0.0.0-test';
           default:

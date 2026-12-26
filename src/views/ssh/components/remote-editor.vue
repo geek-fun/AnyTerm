@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogDescription,
   DialogFooter,
   DialogTitle,
@@ -18,7 +19,12 @@ import {
 import { sftpError, type RemoteDocument } from '@/common/sftp';
 import { useLang } from '@/lang';
 
-const props = defineProps<{ path: string; tab: string }>();
+const props = defineProps<{
+  path: string;
+  tab: string;
+  effectiveEndpoint?: string;
+  routeSummary?: string;
+}>();
 const emit = defineEmits<{ close: []; saved: []; 'close-auto-focus': [event: Event] }>();
 const { t, te, locale } = useLang();
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
@@ -176,13 +182,20 @@ const save = async () => {
     "
   >
     <DialogContent
+      mobile="page"
       class="remote-editor max-w-3xl"
       :show-close="!saving"
       @close-auto-focus="emit('close-auto-focus', $event)"
       @interact-outside.prevent
     >
       <DialogTitle>{{ t('files.editor') }}</DialogTitle>
-      <DialogDescription class="break-all">{{ path }}</DialogDescription>
+      <DialogDescription class="break-all">
+        <span>{{ path }}</span>
+        <span v-if="effectiveEndpoint" class="block text-xs text-muted-foreground mt-0.5">
+          {{ t('files.actualTarget') }}: {{ effectiveEndpoint }}
+          <template v-if="routeSummary"> · {{ routeSummary }}</template>
+        </span>
+      </DialogDescription>
       <div v-show="doc" ref="target" class="remote-editor-content"></div>
       <p v-if="loading" role="status">{{ t('common.loading') }}</p>
       <p v-if="error" role="alert" class="text-destructive-text">{{ error }}</p>
@@ -201,12 +214,14 @@ const save = async () => {
           <Button v-if="doc" variant="outline" :disabled="loading || saving" @click="search">{{
             t('files.findReplace')
           }}</Button>
-          <Button
-            :disabled="!dirty || saving"
-            :pending="saving"
-            :pending-label="t('common.saving')"
-            @click="save"
-            >{{ t('common.save') }}</Button
+          <DialogPageAction
+            ><Button
+              :disabled="!dirty || saving"
+              :pending="saving"
+              :pending-label="t('common.saving')"
+              @click="save"
+              >{{ t('common.save') }}</Button
+            ></DialogPageAction
           >
         </template>
       </DialogFooter>

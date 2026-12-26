@@ -1,12 +1,12 @@
 # Remote desktop
 
-Both VNC and RDP require **Ultimate**. Check **Settings → Account** before connecting. The desktop app checks access in Rust before resolving a saved password or opening the connection. It rechecks during the session and closes desktops on sign-out. A failed entitlement refresh can disconnect a session.
+Use VNC and RDP without a GEEKFUN account or subscription. Authenticate to the remote host and verify its identity before granting access. Signing out of GEEKFUN leaves active desktops connected.
 
 ## Connect
 
-1. Choose **Remote desktop** in Terminal or in the **+** menu. Each desktop gets its own tab.
-2. Choose a saved profile or select VNC or RDP. Direct connections use the entered address. To reach a loopback service, first open an SSH terminal to that machine and select its session under **Connection**. Enter the port on the remote machine. SSH forwarding must be allowed.
-3. Enter a password for this connection or select a password keychain. **Save profile** stores connection details and the optional keychain reference in local SQLite. Passwords entered here are excluded. A saved SSH route needs a connected terminal for that host. An unavailable route never falls back to a direct connection.
+1. Add **RDP · Remote desktop** or **VNC · Screen sharing** directly on a machine in **Hosts** (alongside any SSH connections on the same host), or open a one-off quick connection from **New session → Remote desktop**.
+2. Direct connections use the host or overridden address. To reach a loopback service, bind the desktop connection's **Route** to a specific SSH connection ID. If that SSH account is not connected yet, AnyTerm offers to connect it first or cancel — an unavailable SSH route never falls back to a direct connection.
+3. Enter a password at connection time or select a password keychain. On a quick connection, choose **Save to Hosts** to store the connection in local SQLite (passwords entered manually are never saved).
 4. Select **Connect**. For TLS, compare the complete SHA-256 fingerprint with one obtained from the administrator through a trusted channel. Only choose **Trust and connect** if they match.
 
 | Protocol | Default port | Server requirements |
@@ -24,12 +24,17 @@ Classic VNC provides no verifiable server certificate and no transport encryptio
 
 ## Work with a desktop
 
-- Click the display to capture keys. **Ctrl + Alt + G** releases the keyboard. Use the keyboard button to send **Ctrl + Alt + Delete**.
+- Click the display to capture keys. **Ctrl + Alt + G** releases the keyboard. Open **Desktop controls** (⋯) to send **Ctrl + Alt + Delete**.
 - **Fit** follows the available viewport. **1:1** shows the desktop at its original pixel dimensions. Select the hand tool to drag the viewport, then deselect it to send pointer events again.
 - Choose a display from **All displays** to work on one monitor. If a server supplies no layout, choose **Select area…** and drag across the desktop. Press Escape to cancel. Select **All displays** to return. The selection resets if the server changes the layout or size.
-- Press **Ctrl + Alt + Enter** to enter or exit full screen. The arrow at the top right pins the controls. Leaving the tab or disconnecting restores the app window.
+- Press **Ctrl + Alt + Enter** to enter or exit full screen. The controls float above the display in full screen. Leaving the tab or disconnecting restores the app window.
 - **Share text** sends the current clipboard to the remote desktop and enables two-way text sync. Check the clipboard first. Sharing pauses when the tab or app becomes inactive and resets on disconnect. Text is limited to 1 MiB, with Latin-1 for classic VNC and Unicode for RDP. Server clipboard policy still applies.
-- Disconnect to return to the same form. A manual password must be reentered. Closing the desktop leaves the SSH terminal running. Ending the SSH connection interrupts its tunneled desktops.
+- Enable **View only** before connecting or choose **Switch to view only** in **Desktop controls**. The badge appears in the session tab, split pane header or detached window. Select it to take control. Switching to view only releases held keys and mouse buttons and stops sharing. AnyTerm blocks input, clipboard exchange, microphone capture and file transfers across all windows attached to that session. The restriction persists across window moves and reconnects.
+- Choose **Desktop controls → Move to window** to open a compact always-on-top **Mini window**, an independent window or a separate window for a remote display. Use **Recover off-screen windows** after unplugging a monitor. Closing the detached window or selecting **Return to workspace** keeps the connection open. On macOS, **⌘⇧W** closes the focused detached window.
+- Each desktop has its own 24 px status bar. The left side shows the protocol and destination. Select the latency reading on the right to see the connection details, incoming data rate and frame rate. Direct connections report the operating system's TCP round-trip time on the active connection. This measures network latency only. The reading is unavailable on SSH routes or when the system has no sample.
+- For a saved host, open **Desktop controls** to start SSH, add an SSH connection, open Files or view Monitoring without interrupting the desktop.
+- AnyTerm distinguishes network loss, SSH tunnel loss, permission changes and server termination. If another person takes over the console, the local user keeps control until you explicitly reconnect.
+- Disconnect to return to the same form. A manual password must be reentered. Closing the desktop leaves the SSH terminal running. Before closing a shared SSH session, AnyTerm lists affected tunneled desktops, port forwards, Files panes, and MCP shares. Ending the SSH connection interrupts only its dependent tunneled desktops.
 
 ## RDP devices and displays
 
@@ -66,13 +71,18 @@ Run `npm run test:ui` for the workspace and `cargo test --manifest-path src-taur
 | `real_tigervnc` | A nonempty TigerVNC display on loopback at `ANYTERM_TEST_VNC_PORT`. Set `ANYTERM_TEST_VNC_PASSWORD` for VNC Authentication and `ANYTERM_TEST_VNC_CERT` for VeNCrypt. Fingerprints use uppercase SHA-256 hex without separators. |
 | `real_loopback_desktop_shares_a_live_shell` | Set `ANYTERM_TEST_SSH_PORT` and `ANYTERM_TEST_SSH_PASSWORD` for the local fixture user `anytermtest`. Set the VNC port and password for its loopback-only display. The test verifies shell output while the desktop channel remains open. |
 | `real_desktop_interaction` | Use a disposable 1280 × 800 display with None authentication and an input-only text collector at (75, 75). The test types `abc` and Return. Have the fixture verify that text, the pointer position and clipboard value `from-client`, set the clipboard to `from-server`, then resize to 1024 × 768. Never run against a working desktop. |
+| `rdp_input_and_clipboard_round_trip` | On Linux or macOS with the OpenSSL CLI, starts an in-process loopback RDP server with a disposable TLS identity and NLA. Tests Unicode text, file transfer in both directions and image upload. The server sends a bitmap only after receiving the expected key and mouse events. |
 | `real_rdp_session` | Local TLS + NLA test server on port 43389 with the synthetic account in the test fixture and `ANYTERM_TEST_RDP_CERT` set to the server fingerprint. Checks negotiation, input submission, graphics and clipboard channel availability. Set `ANYTERM_TEST_RDP_CLIPBOARD=1` for a fixture that fetches `from-client-中文` and offers `from-server-中文` as Unicode text. |
 | `real_rsa_aes` | Loopback RFB fixture at `ANYTERM_TEST_RA_PORT` with `ANYTERM_TEST_RA_PIN` and synthetic credentials from the test. Return a 1280 × 800 framebuffer. Set `ANYTERM_TEST_RA_LOGIN_ONLY=1` for a login-only fixture. |
+
+On an isolated Linux runner, run `bash scripts/test-desktop-vnc.sh` with the packages listed in the Ubuntu CI step. The script starts a disposable loopback-only TigerVNC display and verifies the received keystrokes, mouse coordinates, two-way clipboard and resize. Pull requests run this check and the RDP loopback test automatically on Ubuntu. Never use a personal display or real credentials for this test.
+
+Set `ANYTERM_TEST_DESKTOP_SECONDS=135` to keep the VNC interaction or RDP session open across at least 135 one-second diagnostic intervals. Both tests switch to view only and back on the same connection, then send input and require another frame. The RDP fixture must continue sending graphics updates after the switch.
 
 For the extended RDP fixture, set `ANYTERM_TEST_RDP_MEDIA=1`. The server must request the offered `test-upload.txt`, verify its seven bytes, offer `received.txt` containing `server bytes`, then request the DIB image and offer the Unicode response. Downloads stay inside a temporary test folder. Set `ANYTERM_TEST_RDP_SOUND=1` with a server that sends silent PCM frames to exercise audio negotiation.
 
 ### Release checks
 
-The local RDP server exercises protocol integration. Windows interoperability remains a release check. Use an authorized Windows desktop and Windows Server with NLA enabled to verify local and domain sign-in, invalid credentials, certificate rotation, graphics after lock and unlock, keyboard layouts, clipboard policy, direct and SSH connections, reconnect and long-running sessions. Repeat native input, scaling and focus checks in packaged macOS, Windows and Linux builds. Verify with an active Ultimate account, a signed-out account and an expired subscription.
+The local RDP server exercises protocol integration. Windows interoperability remains a release check. Use an authorized Windows desktop and Windows Server with NLA enabled to verify local and domain sign-in, invalid credentials, certificate rotation, graphics after lock and unlock, keyboard layouts, clipboard policy, direct and SSH connections, reconnect and long-running sessions. Repeat native input, scaling and focus checks in packaged macOS, Windows and Linux builds. Test while signed out and with the account service unavailable. Sign out during an active session and verify the desktop stays connected.
 
 Confirm the RSA-AES security methods with deployed VNC server versions. Exercise two dissimilar physical monitors, microphone permission denial and restart, audio quality, read/write/delete inside an isolated shared folder, file clipboard policies in both directions, and recovery after a network interruption. Check that the remote computer loses microphone and drive access on disconnect.

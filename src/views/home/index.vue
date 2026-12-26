@@ -13,32 +13,6 @@
             aria-controls="home-hosts"
           />
         </div>
-        <DropdownMenu v-if="touchTerminal">
-          <DropdownMenuTrigger as-child>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
-              :title="$t('home.' + filter)"
-            >
-              <component
-                :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
-                :size="17"
-              />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              v-for="choice in ['all', 'favorites', 'recent'] as const"
-              :key="choice"
-              :aria-current="filter === choice ? 'true' : undefined"
-              @select="filter = choice"
-            >
-              {{ $t('home.' + choice) }}
-              <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button
@@ -62,10 +36,37 @@
             </DropdownMenuItem>
             <DropdownMenuItem
               class="gap-2"
-              :disabled="exporting || loading || !connections.length"
+              :disabled="exporting || loading || !hostRecords.length"
               @select="exportConnections"
             >
               <FileDown :size="15" aria-hidden="true" />{{ $t('hostLibrary.exportHosts') }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="h-7 w-7"
+              :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
+              :title="$t('home.' + filter)"
+            >
+              <component
+                :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
+                :size="16"
+              />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              v-for="choice in ['all', 'favorites', 'recent'] as const"
+              :key="choice"
+              :aria-current="filter === choice ? 'true' : undefined"
+              @select="filter = choice"
+            >
+              {{ $t('home.' + choice) }}
+              <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -79,6 +80,8 @@
         />
       </div>
     </Teleport>
+
+    <!-- Workspace restoration notice -->
     <div
       v-if="sessionStore.previousLayout && !loadError"
       class="page-notice flex flex-wrap items-center gap-2"
@@ -102,6 +105,7 @@
         >{{ $t('continuity.discard') }}</Button
       >
     </div>
+
     <div v-if="loadError" class="page-notice" role="alert">
       {{ $t('home.loadFailed') }}
       <Button
@@ -114,12 +118,14 @@
         {{ $t('common.retry') }}
       </Button>
     </div>
+
     <div v-if="transferStatus || transferError || exporting" class="page-notice transfer-notice">
       <p v-if="transferError" class="text-destructive-text" role="alert">{{ transferError }}</p>
       <p v-else role="status" :class="{ 'transfer-complete': !exporting }">
         {{ exporting ? $t('hostLibrary.exporting') : transferStatus }}
       </p>
     </div>
+
     <div
       :class="compactHome ? 'home-columns' : 'home-body'"
       :data-keychains-collapsed="app.keychainsCollapsed || undefined"
@@ -130,10 +136,11 @@
         :aria-label="$t('home.hosts')"
         :aria-busy="loading"
       >
-        <p v-if="loading && !connections.length" class="empty-row subtle" role="status">
+        <p v-if="loading && !hostRecords.length" class="empty-row subtle" role="status">
           {{ $t('common.loading') }}
         </p>
-        <div v-else-if="!loadError && !connections.length" class="home-empty">
+
+        <div v-else-if="!loadError && !hostRecords.length" class="home-empty">
           <div class="home-empty-icon" aria-hidden="true">
             <Server :size="20" />
           </div>
@@ -161,6 +168,7 @@
             </Button>
           </div>
         </div>
+
         <div
           v-else-if="filteredHosts.length"
           ref="hostViewport"
@@ -178,172 +186,309 @@
             {{
               $t('hostLibrary.matchCount', {
                 count: filteredHosts.length,
-                total: connections.length,
+                total: hostRecords.length,
               })
             }}
           </p>
-          <table class="host-table" :aria-rowcount="inventory.length">
-            <colgroup>
-              <col />
-              <col class="host-session-col" />
-              <col class="host-actions-col" />
-            </colgroup>
-            <tbody>
-              <tr v-if="windowRows.before" aria-hidden="true" class="host-spacer">
-                <td colspan="3" :style="{ height: `${windowRows.before}px` }" />
-              </tr>
-              <template v-for="row in windowRows.rows" :key="row.key">
-                <tr v-if="row.kind === 'group'" class="host-group" :aria-rowindex="row.index + 1">
-                  <th colspan="3" scope="row">
-                    <div class="flex items-center gap-2">
-                      <Folder :size="14" aria-hidden="true" />
-                      <strong class="truncate" :title="row.label">{{ row.label }}</strong>
-                      <span class="subtle">{{ row.count }}</span>
-                    </div>
-                  </th>
-                </tr>
-                <tr v-else class="host-row" :aria-rowindex="row.index + 1">
-                  <td>
-                    <div class="host-name">
-                      <span
-                        class="host-marker"
-                        :data-host-color="row.host.color"
-                        aria-hidden="true"
-                      >
-                        <component :is="hostIcon(row.host.icon)" :size="16" />
-                      </span>
-                      <div class="min-w-0">
-                        <strong class="block truncate" :title="row.host.name"
-                          ><Star
-                            v-if="
-                              touchTerminal &&
-                              row.host.id &&
-                              library.favorites.includes(row.host.id)
-                            "
-                            class="inline mr-1"
-                            :size="12"
-                            fill="currentColor"
-                            :aria-label="$t('home.favorites')"
-                          />{{ row.host.name }}</strong
+
+          <div
+            v-if="windowRows.before"
+            aria-hidden="true"
+            :style="{ height: windowRows.before + 'px' }"
+          />
+          <template v-for="row in visibleRows" :key="row.key">
+            <h3
+              v-if="row.kind === 'group'"
+              class="host-group"
+              :style="{ height: row.height + 'px' }"
+            >
+              <Folder :size="15" aria-hidden="true" />
+              <strong class="truncate" :title="row.label">{{ row.label }}</strong>
+              <span class="subtle">{{ row.count }}</span>
+            </h3>
+            <div
+              v-else
+              class="host-grid"
+              :class="{ touch: touchTerminal }"
+              :style="{
+                height: row.height + 'px',
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+              }"
+            >
+              <HostCard
+                v-for="{ host, groups, status, connected } in row.cards"
+                :key="host.id"
+                :host="host"
+                :favorite="isFavorite(host)"
+                :status="status"
+                :connected="connected"
+                :environment="host.environment ? environmentLabel(host.environment) : ''"
+                @edit="
+                  (opener, showOrganization) => openHostDialog(opener, host, { showOrganization })
+                "
+              >
+                <template #menu>
+                  <div class="card-actions">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger as-child>
+                        <Button
+                          :id="`host-actions-${host.id}`"
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          :aria-label="$t('home.hostActions', { name: host.name })"
                         >
-                        <span class="host-address subtle truncate" :title="hostAddress(row.host)">
-                          {{ hostAddress(row.host) }}
-                        </span>
-                      </div>
-                    </div>
-                    <div
-                      v-if="row.host.tags?.length"
-                      class="host-tags"
-                      :title="row.host.tags.join(', ')"
+                          <Ellipsis :size="17" aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem @select="toggleFavorite(host)">
+                          {{ $t(isFavorite(host) ? 'home.unfavorite' : 'home.favorite') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem @select="openHostDialog(`host-actions-${host.id}`, host)">
+                          {{ $t('ssh.operations.edit') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="hostRecords.length > 1 && host.connections.length"
+                          @select="moveDialog?.open(host)"
+                        >
+                          {{ $t('home.moveConnection') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="firstSshConnection(host)"
+                          @select="
+                            forwarding?.open(
+                              connectionToSshConnection(host, firstSshConnection(host)!),
+                              `host-actions-${host.id}`,
+                            )
+                          "
+                        >
+                          {{ $t('forwarding.title') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="firstSshConnection(host)"
+                          @select="toggleHostWatch(firstSshConnection(host)!.id)"
+                        >
+                          {{
+                            $t(
+                              monitoring.watched.includes(firstSshConnection(host)!.id)
+                                ? 'monitoring.unwatchHost'
+                                : 'monitoring.watchHost',
+                            )
+                          }}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          class="text-destructive-text"
+                          @select="requestRemoval(`host-actions-${host.id}`, { host })"
+                        >
+                          {{ $t('common.remove') }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </template>
+                <div
+                  class="protocol-actions"
+                  role="group"
+                  :aria-label="`${host.name} ${$t('home.connections')}`"
+                >
+                  <template v-for="group in groups" :key="group.protocol">
+                    <!-- One configuration and at most one open tab can launch directly. -->
+                    <Button
+                      v-if="group.connections.length === 1 && group.sessions.length <= 1"
+                      :id="`host-launch-${host.id}-${group.protocol}`"
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      class="protocol-btn"
+                      :aria-description="
+                        group.status ? $t(`sessions.status.${group.status}`) : undefined
+                      "
+                      :data-protocol="group.protocol"
+                      :data-session-status="group.status || 'idle'"
+                      :title="group.status ? $t(`sessions.status.${group.status}`) : group.label"
+                      :aria-label="singleProtocolAria(host, group)"
+                      @click="
+                        handleProtocolClick(
+                          host,
+                          group.connections[0],
+                          `host-launch-${host.id}-${group.protocol}`,
+                        )
+                      "
                     >
-                      <span v-for="tag in row.host.tags" :key="tag" class="host-tag">{{
-                        tag
-                      }}</span>
-                    </div>
-                  </td>
-                  <td>
-                    <span
-                      class="status"
-                      :data-tone="sessionStatusTone(sessionsByHost.get(row.host.id)?.status)"
-                    >
-                      {{
-                        $t(`sessions.status.${sessionsByHost.get(row.host.id)?.status ?? 'idle'}`)
-                      }}
-                    </span>
-                  </td>
-                  <td>
-                    <div class="row-actions">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        :aria-label="
-                          $t(
-                            sessionsByHost.has(row.host.id)
-                              ? 'home.openNamed'
-                              : 'home.connectNamed',
-                            {
-                              name: row.host.name,
-                            },
-                          )
-                        "
-                        @click="openHost(row.host)"
+                      <span
+                        v-if="group.status"
+                        class="proto-dot"
+                        :data-tone="sessionStatusTone(group.status)"
+                        aria-hidden="true"
+                      />
+                      <component
+                        :is="protocolIcons[group.protocol]"
+                        v-else
+                        :size="14"
+                        aria-hidden="true"
+                      />
+                      <span>{{ group.label }}</span>
+                    </Button>
+
+                    <!-- Use a picker for multiple configurations or open tabs. -->
+                    <Popover v-else>
+                      <PopoverTrigger as-child>
+                        <Button
+                          :id="`host-picker-${host.id}-${group.protocol}`"
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          class="protocol-btn"
+                          :aria-description="
+                            group.status ? $t(`sessions.status.${group.status}`) : undefined
+                          "
+                          :data-protocol="group.protocol"
+                          :data-session-status="group.status || 'idle'"
+                          :title="
+                            group.status ? $t(`sessions.status.${group.status}`) : group.label
+                          "
+                          :aria-label="
+                            $t('home.chooseConnection', {
+                              protocol: group.label,
+                              name: host.name,
+                            })
+                          "
+                        >
+                          <span
+                            v-if="group.status"
+                            class="proto-dot"
+                            :data-tone="sessionStatusTone(group.status)"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {{
+                              group.connections.length > 1
+                                ? `${group.label} (${group.connections.length})`
+                                : group.label
+                            }}
+                          </span>
+                          <ChevronDown :size="13" aria-hidden="true" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        align="end"
+                        class="conn-picker w-80 max-w-[calc(100vw-24px)] p-2"
                       >
-                        {{
-                          $t(
-                            sessionsByHost.has(row.host.id)
-                              ? 'common.open'
-                              : 'ssh.operations.connect',
-                          )
-                        }}
-                      </Button>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger as-child>
-                          <Button
-                            :id="`host-actions-${row.host.id}`"
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            :aria-label="$t('home.hostActions', { name: row.host.name })"
+                        <div
+                          class="mb-1.5 flex items-center justify-between px-1.5 text-xs text-muted-foreground"
+                        >
+                          <span>{{
+                            $t('home.savedConfigs', { count: group.connections.length })
+                          }}</span>
+                          <span>{{ $t('home.activeSessions', { count: group.connected }) }}</span>
+                        </div>
+                        <ul class="grid gap-1">
+                          <li
+                            v-for="conn in group.connections"
+                            :key="conn.id"
+                            class="conn-picker-item rounded-md border border-border bg-surface/60 p-2"
                           >
-                            <Ellipsis :size="17" aria-hidden="true" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            v-if="touchTerminal && row.host.id"
-                            @select="library.toggle(row.host.id)"
-                          >
-                            {{
-                              $t(
-                                library.favorites.includes(row.host.id)
-                                  ? 'home.unfavorite'
-                                  : 'home.favorite',
-                              )
-                            }}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            @select="openHostDialog(`host-actions-${row.host.id}`, row.host)"
-                          >
-                            {{ $t('ssh.operations.edit') }}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            @select="forwarding?.open(row.host, `host-actions-${row.host.id}`)"
-                          >
-                            {{ $t('forwarding.title') }}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem v-if="row.host.id" @select="toggleHostWatch(row.host)">
-                            {{
-                              $t(
-                                monitoring.watched.includes(row.host.id)
-                                  ? 'monitoring.unwatchHost'
-                                  : 'monitoring.watchHost',
-                              )
-                            }}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            class="text-destructive-text"
-                            @select="
-                              requestRemoval(`host-actions-${row.host.id}`, { host: row.host })
-                            "
-                          >
-                            {{ $t('common.remove') }}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </td>
-                </tr>
-              </template>
-              <tr v-if="windowRows.after" aria-hidden="true" class="host-spacer">
-                <td colspan="3" :style="{ height: `${windowRows.after}px` }" />
-              </tr>
-            </tbody>
-          </table>
+                            <div class="flex items-start justify-between gap-2">
+                              <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <strong class="truncate text-xs font-semibold">
+                                    {{ pickerTitle(conn) }}
+                                  </strong>
+                                  <Badge
+                                    v-if="conn.repairIssue"
+                                    variant="destructive"
+                                    class="text-[10px]"
+                                  >
+                                    {{ $t('home.needsRepair') }}
+                                  </Badge>
+                                </div>
+                                <p class="truncate font-mono text-[11px] text-muted-foreground">
+                                  {{ pickerEndpoint(host, conn) }}
+                                </p>
+                                <p class="truncate text-[11px] text-muted-foreground">
+                                  {{ describeRoute(conn, hostRecords, secrets) }}
+                                </p>
+                              </div>
+                              <div class="flex shrink-0 items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  class="h-6 px-2 text-xs"
+                                  @click="
+                                    handleProtocolClick(
+                                      host,
+                                      conn,
+                                      `host-picker-${host.id}-${group.protocol}`,
+                                      true,
+                                    )
+                                  "
+                                >
+                                  {{ $t('home.newSession') }}
+                                </Button>
+                              </div>
+                            </div>
+                            <!-- Keep failed and disconnected tabs reachable for diagnostics and retry. -->
+                            <div
+                              v-if="sessionsForConnection(conn.id).length"
+                              class="mt-1.5 flex flex-wrap gap-1 border-t border-border pt-1.5"
+                            >
+                              <Button
+                                v-for="(live, idx) in sessionsForConnection(conn.id)"
+                                :key="live.id"
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                class="h-6 gap-1 px-2 text-[11px]"
+                                @click="focusRunningSession(live.id)"
+                              >
+                                <span
+                                  class="proto-dot"
+                                  :data-tone="sessionStatusTone(live.status)"
+                                  aria-hidden="true"
+                                />
+                                {{ $t('common.open') }} #{{ idx + 1 }} ({{
+                                  $t(`sessions.status.${live.status}`)
+                                }})
+                              </Button>
+                            </div>
+                          </li>
+                        </ul>
+                      </PopoverContent>
+                    </Popover>
+                  </template>
+                  <Button
+                    v-if="!groups.length && !host.connections.length"
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    class="text-xs text-muted-foreground"
+                    @click="openHostDialog(`host-detail-${host.id}`, host)"
+                  >
+                    {{ $t('home.noConnections') }}
+                  </Button>
+                  <span v-else-if="!groups.length" class="truncate text-muted-foreground">{{
+                    $t('hostLibrary.desktopOnly')
+                  }}</span>
+                </div>
+              </HostCard>
+            </div>
+          </template>
+          <div
+            v-if="windowRows.after"
+            aria-hidden="true"
+            :style="{ height: windowRows.after + 'px' }"
+          />
         </div>
-        <p v-else-if="connections.length && !filteredHosts.length" class="empty-row subtle">
+
+        <p v-else-if="hostRecords.length && !filteredHosts.length" class="empty-row subtle">
           {{ $t('home.noMatches') }}
         </p>
       </section>
+
+      <!-- Desktop Keychains right rail -->
       <Teleport v-if="isPageActive && !compactHome" to="#app-right-pane" defer>
         <section
           v-if="rightPane?.rendered.value"
@@ -402,7 +547,7 @@
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
                       {{ $t(keychainTypeLabels[secret.type]) }}
-                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
+                      · {{ $t('home.linkedHosts', linkedConnections(secret).length) }}
                     </small>
                   </span>
                 </button>
@@ -443,6 +588,8 @@
           </div>
         </section>
       </Teleport>
+
+      <!-- Compact Keychains section -->
       <Transition v-if="compactHome" name="keychains">
         <section
           v-show="!app.keychainsCollapsed"
@@ -490,7 +637,7 @@
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
                       {{ $t(keychainTypeLabels[secret.type]) }}
-                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
+                      · {{ $t('home.linkedHosts', linkedConnections(secret).length) }}
                     </small>
                   </span>
                 </button>
@@ -532,11 +679,9 @@
         </section>
       </Transition>
     </div>
-    <HostDialog
-      ref="hostDialog"
-      @add-keychain="type => openKeyDialog('host-add-keychain', undefined, type)"
-      @close-auto-focus="restoreDialogFocus($event, 'host')"
-    />
+
+    <HostEditorDialog ref="hostDialog" @close-auto-focus="restoreDialogFocus($event, 'host')" />
+    <MoveConnectionDialog ref="moveDialog" />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
     <HostImportDialog
       ref="importDialog"
@@ -544,6 +689,39 @@
       @imported="count => reportTransfer('hostLibrary.imported', count)"
     />
     <ForwardingDialog ref="forwarding" />
+
+    <!-- SSH tunnel prerequisite prompt (never falls back to direct!) -->
+    <Dialog :open="Boolean(tunnelPrompt)" @update:open="val => !val && (tunnelPrompt = null)">
+      <DialogContent class="sm:max-w-md" :aria-describedby="undefined">
+        <DialogHeader>
+          <DialogTitle>{{ $t('home.tunnelNeedsSshTitle') }}</DialogTitle>
+        </DialogHeader>
+        <p v-if="tunnelPrompt" class="text-sm text-muted-foreground">
+          {{
+            $t('home.tunnelNeedsSshBody', {
+              desktop: tunnelPrompt.host.name,
+              port: tunnelPrompt.connection.port,
+              ssh: tunnelPrompt.sshHost
+                ? `${tunnelPrompt.sshHost.name} (${tunnelPrompt.sshConnection?.username || tunnelPrompt.sshConnection?.label || 'SSH'})`
+                : tunnelPrompt.connection.desktopSshConnectionId,
+            })
+          }}
+        </p>
+        <DialogFooter class="gap-2">
+          <Button type="button" variant="outline" @click="tunnelPrompt = null">
+            {{ $t('dialogOps.cancel') }}
+          </Button>
+          <Button
+            v-if="tunnelPrompt?.sshHost && tunnelPrompt?.sshConnection"
+            type="button"
+            @click="connectRequiredSshTunnel"
+          >
+            {{ $t('home.connectSshAndDesktop') }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <DestructiveConfirmDialog
       :open="!!pending"
       :loading="removing"
@@ -558,11 +736,30 @@
       @close-auto-focus="restoreDialogFocus($event, 'remove')"
       @update:open="
         open => {
-          if (!open && !removing) pending = undefined;
+          if (!open && !removing) {
+            pending = undefined;
+            removeDependencies = [];
+          }
         }
       "
       @confirm="remove"
     >
+      <div v-if="removeDependencies.length" class="grid gap-1 text-xs">
+        <p v-if="hasBlockedRemoveDependencies" class="font-medium text-destructive-text">
+          {{ $t('home.dependenciesBlocked') }}
+        </p>
+        <template v-for="dep in removeDependencies" :key="dep.connectionId">
+          <p v-for="j in dep.dependentJumps" :key="j.connectionId" class="text-destructive-text">
+            · {{ $t('home.dependentJump', { name: j.hostName }) }}
+          </p>
+          <p v-for="d in dep.dependentDesktops" :key="d.connectionId" class="text-destructive-text">
+            · {{ $t('home.dependentDesktop', { name: d.hostName }) }}
+          </p>
+          <p v-if="dep.forwardingRuleCount > 0" class="text-muted-foreground">
+            · {{ $t('home.dependentForwards', { count: dep.forwardingRuleCount }) }}
+          </p>
+        </template>
+      </div>
       <p v-if="removeError" class="text-destructive-text" role="alert">
         {{ removeError }}
       </p>
@@ -572,27 +769,58 @@
 
 <script setup lang="ts">
 import {
+  Check,
+  ChevronDown,
+  Monitor,
+  ScreenShare,
+  SquareTerminal,
   Ellipsis,
   FileDown,
   FileUp,
   Folder,
+  History,
   KeyRound,
+  ListFilter,
   LockKeyhole,
   Plus,
   Search,
   Server,
+  Star,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
-import { touchTerminal } from '@/composables/usePlatform';
-import { useHostLibrary } from '@/store/hostLibrary';
-import { Star, History, ListFilter, Check } from 'lucide-vue-next';
 import { useElementSize, useMediaQuery } from '@vueuse/core';
+import HostCard from './host-card.vue';
+import {
+  connectionAccount,
+  connectionToSshConnection,
+  describeRoute,
+  effectiveHostAddress,
+  formatEndpoint,
+  type ConnectionDependencies,
+  type ConnectionProtocol,
+  type ConnectionRecord,
+  type HostRecord,
+} from '@/common/hosts';
+import { exportHosts } from '@/common/hostTransfer';
+import {
+  defaultLocalShell,
+  localShells,
+  localShellsFailed,
+  refreshLocalShells,
+} from '@/common/localShells';
+import { launchSavedConnection } from '@/common/sessionLauncher';
 import { WindowControls } from '@/components/layout';
-import { useRouteActive, useShellRightPane } from '@/composables';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -600,6 +828,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { useRouteActive, useShellRightPane } from '@/composables';
+import { touchTerminal } from '@/composables/usePlatform';
+import { useLang } from '@/lang';
 import {
   keychainTypeLabels,
   SecretType,
@@ -608,23 +841,18 @@ import {
   useConnectionStore,
   useSecretStore,
   useSessionStore,
+  type Secret,
+  type SessionStatus,
+  type WorkspaceSession,
 } from '@/store';
-import type { Connection, Secret } from '@/store';
+import { useHostLibrary } from '@/store/hostLibrary';
 import { useMonitoringStore } from '@/store/monitoringStore';
 import ForwardingDialog from '@/views/ssh/components/forwarding-dialog.vue';
-import HostDialog from '@/views/ssh/components/ssh-dialog.vue';
+import HostEditorDialog from '@/views/ssh/components/host-editor-dialog.vue';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
-import { useLang } from '@/lang';
-import { exportHosts } from '@/common/hostTransfer';
-import {
-  localShells,
-  localShellsFailed,
-  refreshLocalShells,
-  defaultLocalShell,
-} from '@/common/localShells';
-import { hostIcon } from '@/common/hostMarkers';
 import HostImportDialog from './host-import-dialog.vue';
 import KeychainControls from './keychain-controls.vue';
+import MoveConnectionDialog from './move-connection-dialog.vue';
 
 const app = useAppStore();
 const isPageActive = useRouteActive();
@@ -651,12 +879,84 @@ watch([isPageActive, compactHome, () => app.keychainsCollapsed], syncHomeRightPa
 });
 onDeactivated(() => rightPane?.resetConfig('home'));
 onBeforeUnmount(() => rightPane?.resetConfig('home'));
+
 const hostStore = useConnectionStore();
 const monitoring = useMonitoringStore();
-const toggleHostWatch = (host: Connection) => host.id && monitoring.toggleWatch(host.id);
+const toggleHostWatch = (connectionId: string) => monitoring.toggleWatch(connectionId);
 const keyStore = useSecretStore();
 const sessionStore = useSessionStore();
+const { hostRecords } = storeToRefs(hostStore);
+const { secrets } = storeToRefs(keyStore);
+const router = useRouter();
+const route = useRoute();
+const { t } = useLang();
+
+const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
+const hostDialog = ref<InstanceType<typeof HostEditorDialog>>();
+const moveDialog = ref<InstanceType<typeof MoveConnectionDialog>>();
+const keyDialog = ref<InstanceType<typeof KeychainDialog>>();
+const keychainsPanel = ref<HTMLElement>();
+const collapsedKeychainControls = useTemplateRef<InstanceType<typeof KeychainControls>>(
+  'collapsedKeychainControls',
+);
+const desktopKeychainControls =
+  useTemplateRef<InstanceType<typeof KeychainControls>>('desktopKeychainControls');
+const compactKeychainControls =
+  useTemplateRef<InstanceType<typeof KeychainControls>>('compactKeychainControls');
+
+const query = ref('');
+const library = useHostLibrary();
+const filter = ref<'all' | 'favorites' | 'recent'>('all');
+const loading = ref(false);
+const loadError = ref(false);
+const removing = ref(false);
+const removeError = ref('');
+const removeDependencies = ref<ConnectionDependencies[]>([]);
+const hasBlockedRemoveDependencies = computed(() =>
+  removeDependencies.value.some(dep => dep.blocked),
+);
 const restoring = ref(false);
+type Removal = { host: HostRecord } | { key: Secret };
+type HomeDialog = 'host' | 'keychain' | 'remove' | 'transfer';
+const pending = ref<Removal>();
+const dialogOpeners: Partial<Record<HomeDialog, string>> = {};
+const tunnelPrompt = ref<{
+  host: HostRecord;
+  connection: ConnectionRecord;
+  sshHost?: HostRecord;
+  sshConnection?: ConnectionRecord;
+} | null>(null);
+
+const importDialog = useTemplateRef<InstanceType<typeof HostImportDialog>>('importDialog');
+const exporting = ref(false);
+const transferStatus = ref('');
+const transferError = ref('');
+
+const reportTransfer = (key: string, count: number) => {
+  transferError.value = '';
+  transferStatus.value = t(key, { count }, count);
+};
+
+const exportConnections = async () => {
+  if (exporting.value) return;
+  exporting.value = true;
+  transferStatus.value = '';
+  transferError.value = '';
+  try {
+    const count = await exportHosts();
+    if (count !== null) reportTransfer('hostLibrary.exported', count);
+  } catch (err) {
+    transferError.value = t(
+      String(err) === 'CONNECTION_NEEDS_REPAIR'
+        ? 'hostLibrary.exportRepair'
+        : 'hostLibrary.exportFailed',
+    );
+  } finally {
+    exporting.value = false;
+    document.getElementById('home-add-item')?.focus();
+  }
+};
+
 const restoreLayout = async () => {
   if (restoring.value || loading.value) return;
   restoring.value = true;
@@ -672,7 +972,7 @@ const restoreLayout = async () => {
         return;
       }
     }
-    const skipped = sessionStore.restoreLayout(connections.value, [
+    const skipped = sessionStore.restoreLayout(hostRecords.value, [
       defaultLocalShell,
       ...localShells.value,
     ]);
@@ -682,105 +982,236 @@ const restoreLayout = async () => {
     restoring.value = false;
   }
 };
-const { connections } = storeToRefs(hostStore);
-const { secrets } = storeToRefs(keyStore);
-const router = useRouter();
-const route = useRoute();
-const { t } = useLang();
-const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
-const hostDialog = ref<InstanceType<typeof HostDialog>>();
-const keyDialog = ref<InstanceType<typeof KeychainDialog>>();
-const keychainsPanel = ref<HTMLElement>();
-const collapsedKeychainControls = useTemplateRef<InstanceType<typeof KeychainControls>>(
-  'collapsedKeychainControls',
-);
-const desktopKeychainControls =
-  useTemplateRef<InstanceType<typeof KeychainControls>>('desktopKeychainControls');
-const compactKeychainControls =
-  useTemplateRef<InstanceType<typeof KeychainControls>>('compactKeychainControls');
-const query = ref('');
-const library = useHostLibrary();
-const filter = ref<'all' | 'favorites' | 'recent'>('all');
-const loading = ref(false);
-const loadError = ref(false);
-const removing = ref(false);
-const removeError = ref('');
-type Removal = { host: Connection } | { key: Secret };
-type HomeDialog = 'host' | 'keychain' | 'remove' | 'transfer';
-const pending = ref<Removal>();
-const dialogOpeners: Partial<Record<HomeDialog, string>> = {};
 
-const importDialog = useTemplateRef<InstanceType<typeof HostImportDialog>>('importDialog');
-const exporting = ref(false);
-const transferStatus = ref('');
-const transferError = ref('');
-const reportTransfer = (key: string, count: number) => {
-  transferError.value = '';
-  transferStatus.value = t(key, { count }, count);
-};
+const isFavorite = (host: HostRecord) =>
+  host.favorite ||
+  library.favorites.includes(host.id) ||
+  host.connections.some(c => library.favorites.includes(c.id));
 
-const exportConnections = async () => {
-  if (exporting.value) return;
-  exporting.value = true;
-  transferStatus.value = '';
-  transferError.value = '';
+const toggleFavorite = async (host: HostRecord) => {
+  const next = !isFavorite(host);
+  if (next !== library.favorites.includes(host.id)) library.toggle(host.id);
   try {
-    const count = await exportHosts();
-    if (count !== null) reportTransfer('hostLibrary.exported', count);
+    await hostStore.setHostFavorite(host.id, next);
   } catch {
-    transferError.value = t('hostLibrary.exportFailed');
-  } finally {
-    exporting.value = false;
-    document.getElementById('home-add-item')?.focus();
+    /* Local preference store already updated as fallback. */
   }
 };
 
-const sessionsByHost = computed(() => {
-  const sessions = new Map<string | undefined, (typeof sessionStore.sessions)[number]>();
-  for (const session of sessionStore.sshSessions) {
-    const id = session.connection.id;
-    if (!sessions.has(id) || session.status === 'connected') sessions.set(id, session);
+const environmentLabel = (env: string) => {
+  if (env === 'production') return t('home.envProduction');
+  if (env === 'staging') return t('home.envStaging');
+  if (env === 'development') return t('home.envDevelopment');
+  return env;
+};
+
+const firstSshConnection = (host: HostRecord) => host.connections.find(c => c.protocol === 'ssh');
+
+const sessionsByConnection = computed(() => {
+  const byId = new Map<string, WorkspaceSession[]>();
+  for (const session of sessionStore.sessions) {
+    const id =
+      session.kind === 'ssh'
+        ? session.connection.id
+        : session.kind === 'rdp' || session.kind === 'vnc'
+          ? session.connectionId
+          : undefined;
+    if (!id) continue;
+    const entries = byId.get(id);
+    if (entries) entries.push(session);
+    else byId.set(id, [session]);
   }
-  return sessions;
+  return byId;
 });
 
-const searchIndex = computed(() => {
-  const usernames = new Map(secrets.value.map(secret => [secret.id, secret.username]));
-  return connections.value.map(host => ({
+const sessionsForConnection = (id: string) => sessionsByConnection.value.get(id) ?? [];
+const protocolIcons = { ssh: SquareTerminal, rdp: Monitor, vnc: ScreenShare };
+const protocolOrder: ConnectionProtocol[] = touchTerminal ? ['ssh'] : ['ssh', 'rdp', 'vnc'];
+const statusPriority: SessionStatus[] = ['connected', 'connecting', 'error', 'disconnected'];
+const aggregateStatus = (entries: { status?: SessionStatus }[]) =>
+  statusPriority.find(status => entries.some(entry => entry.status === status));
+
+const cardFor = (host: HostRecord) => {
+  const groups = protocolOrder.flatMap(protocol => {
+    const connections = host.connections.filter(connection => connection.protocol === protocol);
+    if (!connections.length) return [];
+    const sessions = connections.flatMap(connection => sessionsForConnection(connection.id));
+    return [
+      {
+        protocol,
+        label: protocol.toUpperCase(),
+        connections,
+        sessions,
+        connected: sessions.filter(session => session.status === 'connected').length,
+        status: aggregateStatus(sessions),
+      },
+    ];
+  });
+  return {
+    host,
+    groups,
+    status: aggregateStatus(groups),
+    connected: groups.reduce((sum, group) => sum + group.connected, 0),
+  };
+};
+
+type ProtocolGroup = ReturnType<typeof cardFor>['groups'][number];
+
+const singleProtocolAria = (host: HostRecord, group: ProtocolGroup) => {
+  const conn = group.connections[0];
+  const account = connectionAccount(conn, secrets.value);
+  const statusText = group.status ? t(`sessions.status.${group.status}`) : '';
+  if (group.protocol === 'ssh') {
+    if (group.sessions.length === 1) {
+      return t('home.openNamed', { name: host.name });
+    }
+    if (!statusText) {
+      return t('home.connectNamed', { name: host.name });
+    }
+  }
+  return [`${group.label} ${host.name}`, account, statusText].filter(Boolean).join(' · ');
+};
+
+const pickerTitle = (conn: ConnectionRecord) => {
+  const label = conn.label.trim();
+  const account = connectionAccount(conn, secrets.value);
+  if (label && account) return `${label} · ${account}`;
+  return label || account || conn.protocol.toUpperCase();
+};
+
+const pickerEndpoint = (host: HostRecord, conn: ConnectionRecord) => {
+  const addr =
+    conn.protocol !== 'ssh' && conn.desktopSshConnectionId
+      ? '127.0.0.1'
+      : effectiveHostAddress(host.address, conn);
+  return formatEndpoint(addr, conn.port);
+};
+
+const focusRunningSession = async (sessionId: string) => {
+  sessionStore.activate(sessionId);
+  await router.push({ name: 'Terminal' });
+};
+
+const handleProtocolClick = async (
+  host: HostRecord,
+  conn: ConnectionRecord,
+  opener: string,
+  newSession = false,
+) => {
+  const result = launchSavedConnection(host, conn, {
+    newSession,
+    allHosts: hostRecords.value,
+    secrets: secrets.value,
+  });
+  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
+    await router.push({ name: 'Terminal' });
+  } else if (result.kind === 'repair_required') {
+    openHostDialog(opener, host, { expandConnectionId: conn.id });
+  } else if (result.kind === 'ssh_tunnel_required') {
+    tunnelPrompt.value = {
+      host: result.host,
+      connection: result.connection,
+      sshHost: result.sshHost,
+      sshConnection: result.sshConnection,
+    };
+  } else if (result.kind === 'limit_reached') {
+    toast.error(t('sessions.limit'));
+  }
+};
+
+const connectRequiredSshTunnel = async () => {
+  const req = tunnelPrompt.value;
+  if (!req?.sshHost || !req.sshConnection) return;
+  tunnelPrompt.value = null;
+  const active = sessionStore.sshSessions.find(
+    s =>
+      s.connection.id === req.sshConnection?.id &&
+      (s.status === 'connected' || s.status === 'connecting'),
+  );
+  const sshLaunch = active
+    ? { kind: 'focused' as const, sessionId: active.id }
+    : launchSavedConnection(req.sshHost, req.sshConnection, {
+        allHosts: hostRecords.value,
+        secrets: secrets.value,
+        newSession: true,
+      });
+  if (sshLaunch.kind === 'repair_required')
+    return toast.error(t('home.repairHelp', { issue: sshLaunch.issue }));
+  if (sshLaunch.kind !== 'opened' && sshLaunch.kind !== 'focused')
+    return toast.error(t('sessions.limit'));
+  const desktop = launchSavedConnection(req.host, req.connection, {
+    allHosts: hostRecords.value,
+    secrets: secrets.value,
+    sshSessionId: sshLaunch.sessionId,
+    splitFrom: { paneId: sshLaunch.sessionId, direction: 'side' },
+    allowPendingTunnel: true,
+  });
+  if (desktop.kind === 'limit_reached') toast.error(t('sessions.limit'));
+  else if (desktop.kind === 'ssh_tunnel_required') toast.error(t('desktop.errors.VNC_SSH'));
+  await router.push({ name: 'Terminal' });
+};
+
+// Keep one search result per host, including matches in any saved connection.
+const searchIndex = computed(() =>
+  hostRecords.value.map(host => ({
     host,
     fields: [
       host.name,
-      host.host,
-      host.username,
+      host.address,
+      host.environment,
+      host.operatingSystem,
       host.group,
-      host.secretId && usernames.get(host.secretId),
-      String(host.port),
       ...(host.tags ?? []),
+      ...host.connections.flatMap(conn => [
+        conn.label,
+        conn.protocol,
+        conn.username,
+        connectionAccount(conn, secrets.value),
+        conn.effectiveHost,
+        conn.hostOverride,
+        String(conn.port),
+      ]),
     ]
       .filter(Boolean)
       .join(' ')
       .toLocaleLowerCase(),
-  }));
-});
+  })),
+);
 
 const filteredHosts = computed(() => {
-  const terms = query.value.trim().toLocaleLowerCase().split(/\s+/);
+  const terms = query.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matches = searchIndex.value
     .filter(({ fields }) => terms.every(term => fields.includes(term)))
     .map(({ host }) => host);
   if (filter.value === 'all') return matches;
-  const byId = new Map(matches.map(host => [host.id, host]));
-  return library[filter.value].map(id => byId.get(id)).filter((host): host is Connection => !!host);
+  if (filter.value === 'favorites') return matches.filter(isFavorite);
+  const recentOrder = new Map<string, number>();
+  library.recent.forEach((id, idx) => recentOrder.set(id, idx));
+  return matches
+    .filter(h => recentOrder.has(h.id) || h.connections.some(c => recentOrder.has(c.id)))
+    .sort((a, b) => {
+      const rank = (h: HostRecord) =>
+        Math.min(
+          recentOrder.get(h.id) ?? Infinity,
+          ...h.connections.map(c => recentOrder.get(c.id) ?? Infinity),
+        );
+      return rank(a) - rank(b);
+    });
 });
 
 type InventoryRow =
-  | { kind: 'group'; key: string; label: string; count: number }
-  | { kind: 'host'; key: string; host: Connection };
+  | { kind: 'group'; key: string; label: string; count: number; height: number }
+  | { kind: 'cards'; key: string; hosts: HostRecord[]; height: number };
 
-const groupHeight = 36;
-const hostHeight = 66;
+const hostViewport = useTemplateRef<HTMLDivElement>('hostViewport');
+const { height: viewportHeight, width: viewportWidth } = useElementSize(hostViewport);
+const cardGap = 12;
+const minCardWidth = 266;
+const columns = computed(() =>
+  Math.max(1, Math.floor((viewportWidth.value + cardGap) / (minCardWidth + cardGap))),
+);
 const inventory = computed(() => {
-  const groups = new Map<string, Connection[]>();
+  const groups = new Map<string, HostRecord[]>();
   for (const host of filteredHosts.value) {
     const group = filter.value === 'recent' ? '' : (host.group ?? '');
     const entries = groups.get(group);
@@ -800,29 +1231,43 @@ const inventory = computed(() => {
         key: `group-${name}`,
         label: name || t('hostLibrary.ungrouped'),
         count: hosts.length,
+        height: 36,
       });
     }
-    rows.push(...hosts.map(host => ({ kind: 'host' as const, key: `host-${host.id}`, host })));
+    for (let start = 0; start < hosts.length; start += columns.value) {
+      const batch = hosts.slice(start, start + columns.value);
+      const labels = batch.some(
+        host => host.tags.length || host.environment || host.connections.some(c => c.repairIssue),
+      );
+      const height = touchTerminal ? (labels ? 188 : 156) : labels ? 160 : 134;
+      rows.push({
+        kind: 'cards',
+        key: 'cards-' + batch[0].id,
+        hosts: batch,
+        height: height + cardGap,
+      });
+    }
   }
   let offset = 0;
-  return rows.map((row, index) => {
+  return rows.map(row => {
     const top = offset;
-    offset += row.kind === 'group' ? groupHeight : hostHeight;
-    return { ...row, index, top, end: offset };
+    offset += row.height;
+    return { ...row, top, end: offset };
   });
 });
 
-const hostViewport = useTemplateRef<HTMLDivElement>('hostViewport');
-const { height: viewportHeight } = useElementSize(hostViewport);
 const scrollTop = ref(0);
+let atEnd = false;
 const onHostScroll = () => {
-  scrollTop.value = hostViewport.value?.scrollTop ?? 0;
+  const viewport = hostViewport.value;
+  scrollTop.value = viewport?.scrollTop ?? 0;
+  atEnd = !!viewport && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1;
 };
-const virtualized = computed(() => inventory.value.length >= 50);
+const virtualized = computed(() => filteredHosts.value.length >= 50);
 const windowRows = computed(() => {
   const rows = inventory.value;
   if (!virtualized.value) return { rows, before: 0, after: 0 };
-  const overscan = 5 * hostHeight;
+  const overscan = 340;
   const first = rows.findIndex(row => row.end > scrollTop.value - overscan);
   if (first < 0) return { rows: rows.slice(0, 15), before: 0, after: 0 };
   const next = rows.findIndex(row => row.top >= scrollTop.value + viewportHeight.value + overscan);
@@ -834,11 +1279,41 @@ const windowRows = computed(() => {
   };
 });
 
+// Only inspect session state for the cards actually on screen.
+const visibleRows = computed(() =>
+  windowRows.value.rows.map(row =>
+    row.kind === 'group' ? row : { ...row, cards: row.hosts.map(cardFor) },
+  ),
+);
+
+// Keep the leading visible host in view when the utility pane or window changes width.
+watch(
+  inventory,
+  (rows, previous) => {
+    if (!virtualized.value || !scrollTop.value || !hostViewport.value) return;
+    if (atEnd) {
+      hostViewport.value.scrollTop = hostViewport.value.scrollHeight;
+      onHostScroll();
+      return;
+    }
+    const anchor = previous.find(row => row.end > scrollTop.value);
+    if (!anchor || anchor.kind !== 'cards') return;
+    const next = rows.find(
+      row => row.kind === 'cards' && row.hosts.some(h => h.id === anchor.hosts[0].id),
+    );
+    if (!next || next.top === anchor.top) return;
+    hostViewport.value.scrollTop = next.top + (scrollTop.value - anchor.top);
+    onHostScroll();
+  },
+  { flush: 'post' },
+);
+
 const resetHostScroll = () => {
+  atEnd = false;
   if (hostViewport.value) hostViewport.value.scrollTop = 0;
   scrollTop.value = 0;
 };
-watch([query, virtualized], resetHostScroll);
+watch([query, filter, virtualized], resetHostScroll);
 
 const toggleKeychains = async (event?: MouseEvent) => {
   app.keychainsCollapsed = !app.keychainsCollapsed;
@@ -862,55 +1337,74 @@ const openImportDialog = (opener: string) => {
   importDialog.value?.open();
 };
 
-const openHostDialog = (opener: string, host?: Connection) => {
+const openHostDialog = (
+  opener: string,
+  host?: HostRecord,
+  options?: {
+    expandConnectionId?: string;
+    addProtocol?: ConnectionProtocol;
+    showOrganization?: boolean;
+  },
+) => {
   dialogOpeners.host = opener;
-  hostDialog.value?.open(host);
+  hostDialog.value?.open(host, options);
 };
 
 const openRequestedHost = () => {
-  if (route.name !== 'Home' || route.query.addHost !== '1') return;
-  openHostDialog('home-add-item');
-  void router.replace({ name: 'Home' });
+  if (route.name !== 'Home') return;
+  if (route.query.addHost === '1') {
+    openHostDialog('home-add-item');
+    void router.replace({ name: 'Home' });
+  } else if (typeof route.query.editHost === 'string') {
+    const target = hostStore.findHostById(route.query.editHost);
+    if (target) {
+      openHostDialog('home-add-item', target, {
+        expandConnectionId: typeof route.query.conn === 'string' ? route.query.conn : undefined,
+        addProtocol:
+          route.query.addProtocol === 'ssh' ||
+          route.query.addProtocol === 'rdp' ||
+          route.query.addProtocol === 'vnc'
+            ? route.query.addProtocol
+            : undefined,
+      });
+    }
+    void router.replace({ name: 'Home' });
+  }
 };
 onMounted(openRequestedHost);
-watch(() => route.query.addHost, openRequestedHost, { flush: 'post' });
+watch(() => [route.query.addHost, route.query.editHost], openRequestedHost, { flush: 'post' });
 
-const openKeyDialog = (opener: string, key?: Secret, type?: SecretType) => {
+const openKeyDialog = (opener: string, key?: Secret) => {
   dialogOpeners.keychain = opener;
-  keyDialog.value?.open(key, type);
+  keyDialog.value?.open(key);
 };
 
 const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
   event.preventDefault();
   const opener = dialogOpeners[dialog];
-  const fallback = opener === 'host-add-keychain' ? 'conn-keychain' : 'home-add-item';
+  const fallback = 'home-add-item';
   const target = document.getElementById(opener ?? fallback) ?? document.getElementById(fallback);
   target?.focus();
 };
 
-const hostAddress = (host: Connection) => {
-  const address = host.host.includes(':') ? `[${host.host}]` : host.host;
-  return host.port === 22 ? host.host : `${address}:${host.port}`;
-};
+const linkedConnections = (secret: Secret) =>
+  hostRecords.value.flatMap(host => host.connections.filter(c => c.secretId === secret.id));
 
-const linkedHosts = (secret: Secret) =>
-  connections.value.filter(host => host.secretId === secret.id);
-
-const openHost = async (host: Connection) => {
-  if (sessionStore.open(host)) {
-    await router.push({ name: 'Terminal' });
-  } else {
-    toast.error(t('sessions.limit'));
-  }
-};
-
-const requestRemoval = (opener: string, target: Removal) => {
-  if ('key' in target && linkedHosts(target.key).length) {
+const requestRemoval = async (opener: string, target: Removal) => {
+  if ('key' in target && linkedConnections(target.key).length) {
     toast.error(t('home.keychainInUse', { name: target.key.name }));
     return;
   }
   dialogOpeners.remove = opener;
+  removeDependencies.value = [];
   pending.value = target;
+  if ('host' in target) {
+    try {
+      removeDependencies.value = await hostStore.previewRemoveHost(target.host.id);
+    } catch {
+      removeDependencies.value = [];
+    }
+  }
 };
 
 watch(pending, () => (removeError.value = ''));
@@ -921,11 +1415,12 @@ const remove = async () => {
   removeError.value = '';
   try {
     if ('host' in pending.value) {
-      await hostStore.removeConnection(pending.value.host);
+      await hostStore.removeHostRecord(pending.value.host.id);
     } else {
       await keyStore.removeSecret(pending.value.key);
     }
     pending.value = undefined;
+    removeDependencies.value = [];
   } catch (failure) {
     const failures: Record<string, string> = {
       DESKTOP_HOST_IN_USE: 'desktop.errors.DESKTOP_HOST_IN_USE',
@@ -1153,15 +1648,6 @@ onMounted(load);
   padding-inline-start: 29px;
 }
 
-.host-table {
-  width: calc(100% + 20px);
-  margin-inline: -10px;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-  text-align: start;
-}
-
 .host-viewport {
   isolation: isolate;
 }
@@ -1178,126 +1664,102 @@ onMounted(load);
   margin-block-end: 8px;
 }
 
-.host-session-col {
-  width: 7rem;
-}
-
-.host-actions-col {
-  width: 7.5rem;
-}
-
-.host-table :is(th, td) {
-  padding: 8px 6px;
-  text-align: start;
-}
-
-.host-table .host-row td {
-  height: 62px;
-  padding-block: 4px;
-  transition: background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
-}
-
-.host-table .host-row:hover td {
-  background: var(--list-hover-bg);
-}
-
-.host-table .host-row td:first-child {
-  border-start-start-radius: 8px;
-  border-end-start-radius: 8px;
-  padding-inline-start: 10px;
-}
-
-.host-table .host-row td:last-child {
-  border-start-end-radius: 8px;
-  border-end-end-radius: 8px;
-  padding-inline-end: 8px;
-}
-
-.host-table .host-group th {
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 6px;
-  background: hsl(var(--surface));
-  color: hsl(var(--muted-foreground));
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.host-table .host-spacer td {
-  padding: 0;
-}
-
-.host-name {
+.host-group {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding-block-end: 6px;
+  font-size: 13px;
 }
-
-.host-marker {
-  display: grid;
-  width: 29px;
-  height: 29px;
-  flex: 0 0 29px;
-  place-items: center;
-  border-radius: 6px;
-  background: hsl(var(--host-marker-color, var(--muted-foreground)) / 0.12);
-  color: hsl(var(--host-marker-color, var(--muted-foreground)));
-}
-
-.host-table strong,
+.host-group strong,
 .keychain-name strong {
   font-weight: 600;
 }
-
+.host-group svg {
+  flex-shrink: 0;
+  color: hsl(var(--muted-foreground));
+}
+.host-grid {
+  display: grid;
+  gap: v-bind('cardGap + "px"');
+  padding-block-end: v-bind('cardGap + "px"');
+}
 .keychain-name strong {
   overflow-wrap: anywhere;
 }
-
-.host-address {
-  display: block;
-}
-
-.host-tags {
+.protocol-actions {
   display: flex;
-  overflow: hidden;
-  gap: 4px;
-  margin-block-start: 2px;
-  margin-inline-start: 37px;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  container-type: inline-size;
 }
-
-.host-tag {
-  overflow: hidden;
-  padding-inline: 5px;
-  border-radius: 4px;
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-  font-size: 11px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.protocol-btn {
+  gap: 6px;
+  height: 30px;
+  min-width: 0;
+  padding-inline: 10px;
+  font-size: 12px;
+  font-weight: 500;
 }
-
-@media (max-width: 515px) {
-  .host-session-col {
-    width: 5.5rem;
-  }
-
-  .host-actions-col {
-    width: 6.5rem;
-  }
-
-  .host-marker {
-    width: 23px;
-    height: 23px;
-    flex-basis: 23px;
-  }
-
-  .host-tags {
-    margin-inline-start: 31px;
+.protocol-btn[data-session-status='connected'] {
+  color: hsl(var(--status-success));
+  border-color: hsl(var(--status-success) / 0.4);
+  background: hsl(var(--status-success) / 0.06);
+}
+.protocol-btn[data-session-status='connected']:hover {
+  background: hsl(var(--status-success) / 0.14);
+}
+.protocol-btn[data-session-status='connecting'] .proto-dot {
+  background: hsl(var(--primary-text));
+}
+@container (max-width: 290px) {
+  .protocol-btn {
+    padding-inline: 6px;
+    gap: 4px;
   }
 }
+@container (max-width: 260px) {
+  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn {
+    gap: 3px;
+    padding-inline: 5px;
+  }
+}
+@container (max-width: 214px) {
+  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn svg {
+    display: none;
+  }
+}
+.host-grid.touch .card-actions button {
+  width: 44px;
+  height: 44px;
+}
+.host-grid.touch .protocol-actions,
+.host-grid.touch .protocol-btn {
+  height: 44px;
+}
+.proto-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: hsl(var(--muted-foreground));
+}
 
-.row-actions {
+.proto-dot[data-tone='success'] {
+  background: hsl(var(--status-success));
+}
+
+.proto-dot[data-tone='warning'] {
+  background: hsl(var(--status-warning));
+}
+
+.proto-dot[data-tone='error'] {
+  background: hsl(var(--destructive-text));
+}
+
+.card-actions {
   display: flex;
   justify-content: end;
   align-items: center;
@@ -1370,6 +1832,19 @@ onMounted(load);
   .search {
     min-width: 72px;
     width: auto;
+  }
+}
+
+:global(.app-shell:not([data-touch]) .app-main-bar:has(.session-tabs) .home-actions .search) {
+  flex: none;
+  width: clamp(90px, calc(100cqw - 552px), 220px);
+  min-width: 0;
+}
+@container main-bar (max-width: 500px) {
+  :global(.app-shell:not([data-touch]) .home-actions .search) {
+    flex: none;
+    width: clamp(70px, calc(100cqw - 290px), 130px);
+    min-width: 0;
   }
 }
 </style>

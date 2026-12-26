@@ -49,20 +49,27 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     .await
     .unwrap();
     let transport = Arc::new(Transport(Arc::new(chain)));
-    let mut shell = transport.0.session().channel_open_session().await.unwrap();
+    // OpenSSH may adjust its channel window before confirming the shell request.
+    let (mut read, shell) = transport
+        .0
+        .session()
+        .channel_open_session()
+        .await
+        .unwrap()
+        .split();
+    let events = tauri::ipc::Channel::new(|_| Ok(()));
+    let output = crate::terminal_context::Output::default();
     shell
         .request_pty(true, "xterm", 80, 24, 0, 0, &[])
         .await
         .unwrap();
-    assert!(matches!(
-        shell.wait().await,
-        Some(russh::ChannelMsg::Success)
-    ));
+    crate::expect_reply(&mut read, "pty", &events, &output)
+        .await
+        .unwrap();
     shell.request_shell(true).await.unwrap();
-    assert!(matches!(
-        shell.wait().await,
-        Some(russh::ChannelMsg::Success)
-    ));
+    crate::expect_reply(&mut read, "shell", &events, &output)
+        .await
+        .unwrap();
     let host = Host {
         id: "fixture".into(),
         label: "fixture".into(),
@@ -79,6 +86,39 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     let source = local.path().join("source");
     let data: Vec<_> = (0..112 * 1024 * 1024).map(|i| (i % 253) as u8).collect();
     fs::write(&source, &data).await.unwrap();
+    // Pause the upload after its initial stat and create the destination on
+    // another channel. Even a server supporting POSIX rename must preserve it.
+    let concurrent = format!("{prefix}/concurrent.bin");
+    let job = uuid::Uuid::new_v4();
+    let started = tokio::sync::Notify::new();
+    let small = local.path().join("small");
+    fs::write(&small, b"incoming data").await.unwrap();
+    let pending = copy::upload(
+        &host,
+        &small,
+        &concurrent,
+        job,
+        || false,
+        |_, _| started.notify_one(),
+    );
+    tokio::pin!(pending);
+    tokio::select! {
+        () = started.notified() => {}
+        result = &mut pending => panic!("unexpected upload completion: {result:?}"),
+    }
+    sftp.write(concurrent.as_str(), b"other writer")
+        .await
+        .unwrap();
+    assert_eq!(pending.await.unwrap_err(), "SFTP_DESTINATION_CHANGED");
+    assert_eq!(
+        sftp.read(concurrent.as_str()).await.unwrap(),
+        b"other writer"
+    );
+    sftp.remove_file(concurrent.as_str()).await.unwrap();
+    sftp.remove_file(copy::remote_stage(&concurrent, job).unwrap())
+        .await
+        .unwrap();
+
     let transferred = AtomicU64::new(0);
     let cutoff = 3 * 1024 * 1024;
     let record = |bytes, total| {
@@ -102,6 +142,7 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     // The transport lease held by the operation outlives the original PTY.
     shell.close().await.unwrap();
     drop(shell);
+    drop(read);
     drop(transport);
     copy::upload(&host, &source, &path, upload, || false, resume)
         .await

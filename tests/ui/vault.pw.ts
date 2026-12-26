@@ -56,7 +56,7 @@ test('the locked vault exposes a recovery path and serializes unlock attempts', 
   await field.press('Enter');
   await expect(page.getByRole('button', { name: 'Lock vault' })).toBeFocused();
 
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.evaluate(() => window.anytermFixture.lockVault());
   await expect(page.getByRole('link', { name: 'Unlock vault' })).toBeVisible();
 });

@@ -1,10 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
+import { focusStep } from './keyboard';
 
 const openHome = async (page: Page, failInitialHostLoad = false) => {
   await page.addInitScript(installDesktopFixture, { failInitialHostLoad });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Hosts', exact: true })).toBeVisible();
   if (!failInitialHostLoad)
     await expect(page.getByText('Example host', { exact: true })).toBeVisible();
 };
@@ -62,6 +63,7 @@ const sampleWidths = (toggle: Locator, selector: string, reverse = false) =>
 
 test('pointer-down feedback precedes activation, and input and keyboard focus stay visible', async ({
   page,
+  browserName,
 }) => {
   await openHome(page);
   const add = page.getByRole('button', { name: 'Add or transfer hosts' });
@@ -74,7 +76,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   await expect.poll(() => pressOpacity(add)).not.toBe('0');
   expect(await add.boundingBox()).toEqual(initialSize);
   await expect(page.getByRole('menu')).toBeHidden();
-  await page.getByRole('heading', { name: 'Home', exact: true }).hover();
+  await page.getByRole('heading', { name: 'Hosts', exact: true }).hover();
   await page.mouse.up();
   await expect(page.getByRole('menu')).toBeHidden();
   await expect.poll(() => pressOpacity(add)).toBe('0');
@@ -83,7 +85,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   await search.click();
   await expectSingleFocus(search);
   await expect(search).not.toHaveCSS('border-top-color', border);
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(focusStep(browserName));
   await expectSingleFocus(add);
   const closeKeychains = page.getByRole('button', { name: 'Close keychains', exact: true });
   await closeKeychains.focus();
@@ -114,6 +116,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
 
 test('add dialog titles reuse action icons and their fields have one focus stroke', async ({
   page,
+  browserName,
 }) => {
   await openHome(page);
   const add = page.getByRole('button', { name: 'Add or transfer hosts' });
@@ -127,9 +130,9 @@ test('add dialog titles reuse action icons and their fields have one focus strok
       .getByRole('heading', { name: 'Add host' })
       .locator('svg.lucide-server[aria-hidden="true"]'),
   ).toBeVisible();
-  await expectSingleFocus(host.getByRole('textbox', { name: 'Name', exact: true }));
-  await page.keyboard.press('Tab');
-  await expectSingleFocus(host.getByRole('textbox', { name: 'Host', exact: true }));
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Display name', exact: true }));
+  await page.keyboard.press(focusStep(browserName));
+  await expectSingleFocus(host.getByRole('textbox', { name: 'Host address', exact: true }));
   await page.keyboard.press('Escape');
   await expect(host).toBeHidden();
   await expect(add).toBeFocused();
@@ -150,7 +153,7 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   await expectSingleFocus(keychain.getByRole('textbox', { name: 'Keychain name' }));
   const type = keychain.getByRole('combobox', { name: 'Credential type' });
   await expect(type).toHaveText('Username and password');
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(focusStep(browserName));
   await expectSingleFocus(type);
   await page.keyboard.press('Space');
   await page.getByRole('option', { name: 'SSH key' }).click();
@@ -185,6 +188,7 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
 ]) {
   test(`the inline keychain icon shows its tooltip and restores focus in ${language}`, async ({
     page,
+    browserName,
   }) => {
     if (compact) await page.setViewportSize({ width: 420, height: 650 });
     await page.emulateMedia({
@@ -198,6 +202,10 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
     await page.getByRole('menuitem', { name: addHost, exact: true }).click();
 
     const host = page.getByRole('dialog', { name: addHost, exact: true });
+    await host
+      .getByRole('button', { name: language === 'zhCN' ? '添加连接' : 'Add connection' })
+      .click();
+    await page.getByRole('menuitem', { name: /SSH/ }).click();
     await host.getByRole('combobox', { name: authentication }).click();
     await page.getByRole('option', { name: savedKey, exact: true }).click();
     const action = host.getByRole('button', { name: addKeychain, exact: true });
@@ -221,9 +229,9 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
     await page.keyboard.press('Escape');
     await expect(keychain).toBeHidden();
     await expect(action).toBeFocused();
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press(focusStep(browserName, true));
     await expect(action).not.toBeFocused();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(focusStep(browserName));
     await expectSingleFocus(action);
     await expect(tooltip).toHaveText(addKeychain);
     await page.keyboard.press('Enter');
@@ -245,7 +253,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(save).toBeEnabled();
   const originalAction = await save.boundingBox();
   const originalCancel = await cancel.boundingBox();
-  const command = 'save_host';
+  const command = 'save_host_record';
   await holdRequest(page, command);
   await save.click();
   const pending = dialog.getByRole('button', { name: 'Saving…', exact: true });
@@ -260,7 +268,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(spinner).toHaveCSS('animation-name', 'none');
   await expect(pending).toHaveAccessibleName('Saving…');
   await expect.poll(() => callCount(page, command)).toBe(1);
-  await dialog.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit());
+  await dialog.locator('#conn-name').dispatchEvent('keydown', { key: 'Enter', bubbles: true });
   expect(await callCount(page, command)).toBe(1);
   await finishRequest(page, command, 'Could not save');
   await expect(dialog.getByRole('alert')).toHaveText('Could not save the changes. Try again.');
@@ -295,7 +303,7 @@ test('a failed load keeps the banner and action stable through retry', async ({ 
   const retry = notice.getByRole('button', { name: 'Retry' });
   await expect(retry).toBeEnabled();
   const original = await retry.boundingBox();
-  const command = 'list_hosts';
+  const command = 'list_host_records';
   await holdRequest(page, command);
   await retry.click();
   const pending = notice.getByRole('button', { name: 'Loading…' });
@@ -466,7 +474,7 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   };
 
   await openHome(page);
-  await expect(page.getByRole('heading', { name: 'Home', exact: true })).not.toHaveCSS(
+  await expect(page.getByRole('heading', { name: 'Hosts', exact: true })).not.toHaveCSS(
     'cursor',
     'pointer',
   );
@@ -484,6 +492,8 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   await addHostItem.click();
 
   const dialog = page.getByRole('dialog', { name: 'Add host', exact: true });
+  await dialog.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByRole('menuitem', { name: /SSH/ }).click();
   const routeTab = dialog.getByRole('tab', { name: 'Route', exact: true });
   await expectPointer(routeTab);
   await routeTab.click();

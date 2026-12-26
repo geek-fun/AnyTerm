@@ -30,7 +30,7 @@ mod ai_permissions;
 mod desktop;
 #[cfg(desktop)]
 mod device_identity;
-mod entitlement;
+mod host_system;
 mod host_transfer;
 mod hosts;
 mod jobs;
@@ -160,7 +160,10 @@ struct ConnectArgs {
     tmux: Option<shell_integration::Multiplexer>,
     integration: Option<shell_integration::Shell>,
     session_id: String,
+    #[serde(default)]
     connection_id: String,
+    #[serde(default)]
+    quick_target: Option<hosts::HostTarget>,
     cols: u32,
     rows: u32,
 }
@@ -287,7 +290,6 @@ struct ConnectedHost {
 async fn connect_host(
     app: AppHandle,
     hops: Vec<hosts::HostCredentials>,
-    allowed: FeatureSet,
     close: Option<ShellClose>,
     on_auth: Channel<ssh_auth::Challenge>,
 ) -> Result<ConnectedHost, String> {
@@ -312,7 +314,7 @@ async fn connect_host(
         proxy,
         hops: hops[..hops.len() - 1].iter().map(to_endpoint).collect(),
     };
-    let plan = plan_route(jump_route, allowed);
+    let plan = plan_route(jump_route, FeatureSet::ALL);
     let mut route = plan.active;
     let proxy_enabled = route.proxy.is_some();
     route
@@ -373,13 +375,17 @@ async fn ssh_test_connection(
     args: hosts::HostTarget,
     connection_id: Option<String>,
     on_auth: Channel<ssh_auth::Challenge>,
-) -> Result<(), String> {
-    let allowed = entitlement::gate(&app).await;
-    let hops =
-        hosts::authentication(&app, connection_id, args.normalized(), allowed.ssh_jumps).await?;
-    let connection = connect_host(app, hops, allowed, None, on_auth).await?;
+) -> Result<Option<String>, String> {
+    let hops = hosts::authentication(&app, connection_id.clone(), args.normalized()).await?;
+    let connection = connect_host(app.clone(), hops, None, on_auth).await?;
+    let system = host_system::detect(&connection.chain.session()).await;
     connection.chain.disconnect().await;
-    Ok(())
+    if let (Some(id), Some(name)) = (connection_id, system.as_ref()) {
+        host_system::Target::ssh(id, connection.identity.target())
+            .record(app, name.clone())
+            .await;
+    }
+    Ok(system)
 }
 
 #[tauri::command]
@@ -389,24 +395,22 @@ async fn ssh_connect(
     args: ConnectArgs,
     on_event: Channel<String>,
     on_auth: Channel<ssh_auth::Challenge>,
-    on_route: Channel<bool>,
 ) -> Result<String, String> {
     let ConnectArgs {
         tmux,
         integration,
         session_id,
         connection_id,
+        quick_target,
         cols,
         rows,
     } = args;
-    let allowed = entitlement::gate(&app).await;
-    let hops = hosts::saved_session(&app, connection_id.clone(), allowed.ssh_jumps).await?;
-    if let Some((identity, _)) = hops.last() {
-        let target = identity.target();
-        let route_skipped = (!allowed.ssh_jumps && !target.route_hops.is_empty())
-            || (!allowed.proxy && target.use_system_proxy);
-        let _ = on_route.send(route_skipped);
-    }
+    let saved = quick_target.is_none() && !connection_id.is_empty();
+    let hops = if let Some(target) = quick_target {
+        hosts::authentication(&app, None, target.normalized()).await?
+    } else {
+        hosts::saved_session(&app, connection_id.clone()).await?
+    };
     let close = ShellClose {
         app: app.clone(),
         session_id: session_id.clone(),
@@ -417,7 +421,7 @@ async fn ssh_connect(
         username,
         chain,
         proxy_enabled,
-    } = connect_host(app.clone(), hops, allowed, Some(close.clone()), on_auth).await?;
+    } = connect_host(app.clone(), hops, Some(close.clone()), on_auth).await?;
     let handle = chain.session();
     let target = host_identity.label();
     let output = terminal_context::Output::default();
@@ -458,6 +462,8 @@ async fn ssh_connect(
         }
     };
 
+    let system_target =
+        saved.then(|| host_system::Target::ssh(connection_id.clone(), host_identity.target()));
     let recorder = Arc::new(terminal_recording::Recorder::default());
     let transferring = Arc::new(AtomicBool::new(false));
     storage::record_connection(app.clone(), connection_id.clone());
@@ -486,6 +492,15 @@ async fn ssh_connect(
         port_forwarding::register(&mut forwards, &connection_id, session_id.clone(), chain);
     }
     close.signal.set_live();
+    if let Some(target) = system_target {
+        let system_app = app.clone();
+        let system_handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(name) = host_system::detect(&system_handle).await {
+                target.record(system_app, name).await;
+            }
+        });
+    }
     port_forwarding::restore(app.clone(), connection_id, session_id.clone());
     // Read the PTY channel only. Exec-channel output belongs to its own consumer.
     tauri::async_runtime::spawn(async move {
@@ -508,6 +523,14 @@ async fn ssh_connect(
             }
         }
         recorder.close(&app, &session_id).await;
+        app.state::<agent::Runtime>().cancel(&session_id);
+        mcp_bridge::remove_session(&app, &session_id);
+        app.state::<terminal_files::Runtime>()
+            .clear(&session_id)
+            .await;
+        #[cfg(desktop)]
+        app.state::<desktop::Sessions>()
+            .disconnect_by_ssh_session(&session_id);
         port_forwarding::detach(&app, &session_id, Some(&handle)).await;
         close.notify();
     });
@@ -578,6 +601,40 @@ async fn ssh_resize(
         .map_err(|e| format!("SSH_RESIZE_FAILED: {e}"))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionDependents {
+    tunneled_desktops: Vec<String>,
+    running_forwards: usize,
+    shared_mcp: bool,
+}
+
+#[tauri::command]
+async fn ssh_session_dependents(
+    app: AppHandle,
+    session_id: String,
+) -> Result<SessionDependents, String> {
+    #[cfg(desktop)]
+    let tunneled_desktops = app
+        .state::<desktop::Sessions>()
+        .dependents_of_ssh(&session_id);
+    #[cfg(not(desktop))]
+    let tunneled_desktops = Vec::new();
+    let running_forwards = {
+        let state = app.state::<port_forwarding::RuleChanges>();
+        let map = state.0.lock().await;
+        map.values()
+            .map(|host| host.running_count_for_session(&session_id))
+            .sum()
+    };
+    let shared_mcp = mcp_bridge::is_session_shared(&app, &session_id);
+    Ok(SessionDependents {
+        tunneled_desktops,
+        running_forwards,
+        shared_mcp,
+    })
+}
+
 #[tauri::command]
 async fn ssh_disconnect(
     app: AppHandle,
@@ -587,6 +644,9 @@ async fn ssh_disconnect(
     runtime.cancel(&session_id);
     app.state::<jobs::Jobs>().disconnect_session(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
+    #[cfg(desktop)]
+    app.state::<desktop::Sessions>()
+        .disconnect_by_ssh_session(&session_id);
     if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
         recorder.close(&app, &session_id).await;
     }
@@ -619,7 +679,12 @@ fn desktop_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         };
         for (index, item) in submenu.items()?.iter().enumerate() {
             if let Some(predefined) = item.as_predefined_menuitem() {
-                if predefined.text()? == "Close" {
+                // AppKit renders the predefined item as "Close Window". Before the
+                // native item exists, muda can still return its mnemonic marker.
+                if matches!(
+                    predefined.text()?.replace('&', "").as_str(),
+                    "Close" | "Close Window"
+                ) {
                     submenu.remove(predefined)?;
                     submenu.insert(&close, index)?;
                 }
@@ -723,7 +788,11 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(desktop_menu).on_menu_event(|app, event| {
         if event.id().as_ref() == CLOSE_WINDOW_MENU_ID {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app
+                .webview_windows()
+                .into_values()
+                .find(|window| window.is_focused().unwrap_or(false))
+            {
                 let _ = window.close();
             }
         }
@@ -800,6 +869,15 @@ pub fn run() {
             storage::vault_change_mode,
             storage::vault_retry_keychain_cleanup,
             storage::list_hosts,
+            storage::unified::list_host_records,
+            storage::unified::save_host_record,
+            storage::unified::remove_host_record,
+            storage::unified::preview_host_impact,
+            storage::unified::preview_remove_host,
+            storage::unified::preview_move_connection,
+            storage::unified::move_connection_to_host,
+            storage::unified::set_host_favorite,
+            storage::unified::list_migration_map,
             #[cfg(desktop)]
             desktop::desktop_profiles,
             #[cfg(desktop)]
@@ -823,14 +901,28 @@ pub fn run() {
             #[cfg(desktop)]
             desktop::desktop_input,
             #[cfg(desktop)]
+            desktop::desktop_set_view_only,
+            #[cfg(desktop)]
+            desktop::desktop_attach_view,
+            #[cfg(desktop)]
+            desktop::desktop_detach_view,
+            #[cfg(desktop)]
+            desktop::desktop_open_window,
+            #[cfg(desktop)]
+            desktop::desktop_update_window_mode,
+            #[cfg(desktop)]
+            desktop::desktop_return_to_workspace,
+            #[cfg(desktop)]
+            desktop::desktop_recover_windows,
+            #[cfg(desktop)]
             desktop::desktop_close,
             ssh_host_fingerprint,
             unpin_ssh_host,
             host_transfer::host_import_sources,
             host_transfer::preview_host_import,
             host_transfer::import_hosts,
+            host_transfer::import_host_records,
             host_transfer::export_hosts,
-            entitlement::ssh_route_allowed,
             storage::save_host,
             storage::remove_host,
             storage::list_keychains,
@@ -863,6 +955,7 @@ pub fn run() {
             ssh_write,
             ssh_resize,
             ssh_transfer_mode,
+            ssh_session_dependents,
             ssh_disconnect,
             terminal_files::terminal_pick_sources,
             terminal_files::terminal_pick_destination,
@@ -973,15 +1066,18 @@ pub fn run() {
             ) {
                 storage::lock_on_screen_event(app);
                 account::invalidate(app);
+                app.state::<agent::Runtime>().cancel_all();
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(desktop)]
                 {
                     app.state::<desktop::Sessions>().shutdown();
+                    app.state::<desktop::Folders>().clear();
                     app.state::<local_terminal::Sessions>().shutdown();
                     app.state::<terminal_clipboard::TerminalClipboard>()
                         .shutdown();
                 }
+                app.state::<agent::Runtime>().cancel_all();
                 mcp_bridge::stop(app);
             }
         });

@@ -1,24 +1,10 @@
 use super::{invalid, storage, AppHandle, Protocol};
-use rusqlite::{params, Connection};
+pub(crate) use crate::storage::unified::{
+    DesktopPreferences as Preferences, DesktopRsaMode as RsaMode,
+};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::io;
-
-#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum RsaMode {
-    #[default]
-    Off,
-    Encrypted,
-    LoginOnly,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct Preferences {
-    pub rsa: RsaMode,
-    pub sound: bool,
-    pub span: bool,
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,8 +60,16 @@ impl Profile {
 
 fn list_profiles(db: &Connection) -> rusqlite::Result<Vec<Profile>> {
     let mut statement = db.prepare(
-        "SELECT id, name, protocol, host, port, username, tls, ssh_host_id, keychain_id, resolution, preferences
-         FROM desktop_profiles ORDER BY name COLLATE NOCASE, id",
+        "SELECT c.id,
+                CASE WHEN trim(c.label) != '' THEN h.name || ' (' || trim(c.label) || ')' ELSE h.name END,
+                c.protocol,
+                COALESCE(NULLIF(trim(c.host_override), ''), h.address),
+                c.port, c.username, c.desktop_tls, c.desktop_ssh_connection_id,
+                c.secret_id, c.desktop_resolution, c.desktop_preferences
+         FROM connections c
+         JOIN host_records h ON h.id = c.host_id
+         WHERE c.protocol IN ('rdp', 'vnc')
+         ORDER BY h.name COLLATE NOCASE, c.label COLLATE NOCASE, c.id",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(Profile {
@@ -131,26 +125,68 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
             return Err("SSH_CREDENTIAL_MISSING");
         }
     }
+    let existing_host_id: Option<String> = db
+        .query_row(
+            "SELECT host_id FROM connections WHERE id = ?1 AND protocol IN ('rdp', 'vnc')",
+            [&profile.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| storage::DB_ERROR)?;
+    let host_id = existing_host_id
+        .unwrap_or_else(|| storage::unified::deterministic_id("host-from-desktop", &profile.id));
+    let prefs = serde_json::to_string(&profile.preferences).map_err(|_| storage::DB_ERROR)?;
     db.execute(
-        "INSERT INTO desktop_profiles
-         (id, name, protocol, host, port, username, tls, ssh_host_id, keychain_id, resolution, preferences)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        "INSERT INTO host_records (id, name, address) VALUES (?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET
-         name=excluded.name, protocol=excluded.protocol, host=excluded.host, port=excluded.port,
-         username=excluded.username, tls=excluded.tls, ssh_host_id=excluded.ssh_host_id,
-         keychain_id=excluded.keychain_id, resolution=excluded.resolution, preferences=excluded.preferences",
+            name = excluded.name,
+            operating_system = CASE WHEN address <> excluded.address AND
+                (SELECT count(*) FROM connections WHERE host_id = host_records.id) <= 1
+                THEN NULL ELSE host_records.operating_system END,
+            address = CASE WHEN (SELECT count(*) FROM connections WHERE host_id = host_records.id) <= 1
+                           THEN excluded.address ELSE host_records.address END,
+            revision = host_records.revision + 1,
+            updated_at = unixepoch()",
+        params![host_id, profile.name.trim(), profile.host],
+    )
+    .map_err(|_| storage::DB_ERROR)?;
+    let host_address: String = db
+        .query_row(
+            "SELECT address FROM host_records WHERE id = ?1",
+            [&host_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| storage::DB_ERROR)?;
+    let host_override = (host_address != profile.host).then_some(profile.host.as_str());
+    db.execute(
+        "INSERT INTO connections
+         (id, host_id, label, protocol, host_override, port, username, secret_id, auth_method,
+          desktop_tls, desktop_resolution, desktop_ssh_connection_id, desktop_preferences, repair_issue)
+         VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, 'password', ?8, ?9, ?10, ?11, NULL)
+         ON CONFLICT(id) DO UPDATE SET
+            protocol = excluded.protocol,
+            host_override = excluded.host_override,
+            port = excluded.port,
+            username = excluded.username,
+            secret_id = excluded.secret_id,
+            desktop_tls = excluded.desktop_tls,
+            desktop_resolution = excluded.desktop_resolution,
+            desktop_ssh_connection_id = excluded.desktop_ssh_connection_id,
+            desktop_preferences = excluded.desktop_preferences,
+            revision = connections.revision + 1,
+            updated_at = unixepoch()",
         params![
             profile.id,
-            profile.name.trim(),
+            host_id,
             profile.protocol.name(),
-            profile.host,
+            host_override,
             profile.port,
             profile.username,
-            profile.tls,
-            profile.ssh_host_id,
             profile.keychain_id,
+            profile.tls,
             profile.resolution,
-            serde_json::to_string(&profile.preferences).map_err(|_| storage::DB_ERROR)?,
+            profile.ssh_host_id,
+            prefs,
         ],
     )
     .map_err(|_| storage::DB_ERROR)?;
@@ -170,10 +206,38 @@ pub(crate) async fn save_desktop_profile(app: AppHandle, profile: Profile) -> Re
 pub(crate) async fn remove_desktop_profile(app: AppHandle, id: String) -> Result<(), String> {
     storage::blocking(app, move |storage| {
         storage.require_unlocked()?;
+        let parent: Option<String> = storage
+            .db
+            .query_row(
+                "SELECT host_id FROM connections WHERE id = ?1 AND protocol IN ('rdp', 'vnc')",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| storage::DB_ERROR)?;
         storage
             .db
-            .execute("DELETE FROM desktop_profiles WHERE id=?1", [id])
+            .execute(
+                "DELETE FROM connections WHERE id = ?1 AND protocol IN ('rdp', 'vnc')",
+                [&id],
+            )
             .map_err(|_| storage::DB_ERROR)?;
+        if let Some(host_id) = parent {
+            let remaining: i64 = storage
+                .db
+                .query_row(
+                    "SELECT count(*) FROM connections WHERE host_id = ?1",
+                    [&host_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| storage::DB_ERROR)?;
+            if remaining == 0 {
+                storage
+                    .db
+                    .execute("DELETE FROM host_records WHERE id = ?1", [&host_id])
+                    .map_err(|_| storage::DB_ERROR)?;
+            }
+        }
         Ok(())
     })
     .await
@@ -233,15 +297,16 @@ mod tests {
     #[test]
     fn profile_round_trip_requires_password_keychains_and_preserves_route() {
         let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::storage::unified::SCHEMA_V14)
+            .unwrap();
         db.execute_batch(
             "PRAGMA foreign_keys = ON;
-            CREATE TABLE hosts (id TEXT PRIMARY KEY);
-            CREATE TABLE keychains (id TEXT PRIMARY KEY, kind TEXT);
-            INSERT INTO hosts VALUES ('ssh');
-            INSERT INTO keychains VALUES ('pw', 'PASSWORD'), ('key', 'SSH_KEY');",
+            INSERT INTO host_records (id, name, address) VALUES ('h-ssh', 'Bastion', 'bastion.test');
+            INSERT INTO connections (id, host_id, protocol, port, username, auth_method)
+            VALUES ('ssh', 'h-ssh', 'ssh', 22, 'ops', 'agent');
+            INSERT INTO keychains (id, name, username, kind) VALUES ('pw', 'PW', 'user', 'PASSWORD'), ('key', 'Key', '', 'SSH_KEY');",
         )
         .unwrap();
-        db.execute_batch(crate::storage::DESKTOP_SCHEMA).unwrap();
         let profile = |key: &str| Profile {
             id: "id".into(),
             name: "work".into(),
@@ -275,8 +340,12 @@ mod tests {
         let profiles = list_profiles(&db).unwrap();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].port, 3390);
-        assert!(db.execute("DELETE FROM hosts", []).is_err());
-        db.execute("DELETE FROM desktop_profiles", []).unwrap();
-        db.execute("DELETE FROM hosts", []).unwrap();
+        assert!(db
+            .execute("DELETE FROM connections WHERE id='ssh'", [])
+            .is_err());
+        db.execute("DELETE FROM connections WHERE id='id'", [])
+            .unwrap();
+        db.execute("DELETE FROM connections WHERE id='ssh'", [])
+            .unwrap();
     }
 }

@@ -50,6 +50,13 @@ export const mcpState = shallowRef<McpStatus>({
 export const applyMcpState = (state: McpStatus) => {
   if (state.revision >= mcpState.value.revision) mcpState.value = state;
 };
+export const setTerminalSharing = async (
+  connectionId: string,
+  sessionId: string,
+  shared: boolean,
+) => {
+  applyMcpState(await invoke<McpStatus>('share_mcp_terminal', { connectionId, sessionId, shared }));
+};
 export const refreshMcp = async () => {
   if (isTauri()) applyMcpState(await invoke<McpStatus>('get_mcp_state'));
 };

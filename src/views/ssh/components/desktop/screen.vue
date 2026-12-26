@@ -2,27 +2,57 @@
 import { computed, ref, watch, useTemplateRef } from 'vue';
 import { useElementSize, useEventListener, useWindowFocus } from '@vueuse/core';
 import { invoke } from '@tauri-apps/api/core';
-import { useDisplays } from './display';
+import { useDisplays, type Display } from './display';
 import TransferControls, { type Transfer } from './transfer.vue';
 import {
+  Activity,
+  AppWindow,
   Clipboard,
+  ExternalLink,
+  Eye,
+  Folder,
+  FolderOpen,
   Hand,
-  Unplug,
   Keyboard,
   Maximize,
-  Minimize,
   Mic,
   MicOff,
-  FolderOpen,
+  Minimize,
+  PictureInPicture2,
+  Plus,
+  RotateCcw,
+  Terminal,
+  Unplug,
   Volume2,
-  ChevronDown,
+  Ellipsis,
+  Signal,
 } from 'lucide-vue-next';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { formatBytes } from '@/common/sftp';
+import { isMac } from '@/common/terminalShortcuts';
+import { useLang } from '@/lang';
 import { drawFrame, keysym, scanCode, position, type InputEvent } from './protocol';
+import type { DesktopDiagnostics } from './profiles';
+import type { DesktopWindowMode } from '@/store/sessionStore';
 
 const props = defineProps<{
   active: boolean;
+  focusedPane: boolean;
+  address?: string;
+  modeTarget?: string;
+  changingMode?: boolean;
+  windowPending?: boolean;
+  windowError?: boolean;
+  hidden?: boolean;
   connected: boolean;
   endpoint: string;
   security: string;
@@ -30,15 +60,33 @@ const props = defineProps<{
   rdp: boolean;
   session: string;
   resources: { span: boolean; sound: boolean; microphone: boolean; folder: boolean };
+  viewOnly?: boolean;
+  diagnostics?: DesktopDiagnostics;
+  windowMode?: DesktopWindowMode;
+  isDetachedWindow?: boolean;
+  hostId?: string;
+  hasSshOnHost?: boolean;
+  environment?: string | null;
+  routeSummary?: string;
+  initialDisplayId?: number | null;
 }>();
-const emit = defineEmits<{ input: [events: InputEvent[]]; disconnect: [] }>();
+const emit = defineEmits<{
+  input: [events: InputEvent[]];
+  disconnect: [];
+  'toggle-view-only': [];
+  'open-window': [mode: 'mini' | 'window', displayId?: number];
+  'return-to-workspace': [];
+  'recover-windows': [];
+  'open-same-host': [kind: 'ssh' | 'add-ssh' | 'files' | 'monitoring'];
+}>();
+const { t, locale } = useLang();
 const canvas = useTemplateRef('canvas');
 const viewport = useTemplateRef('viewport');
 const width = ref(1);
 const height = ref(1);
 const scale = ref('fit');
 const pan = ref(false);
-const focused = ref(false);
+const controlsOpen = ref(false);
 const windowFocused = useWindowFocus();
 const { width: availableWidth, height: availableHeight } = useElementSize(viewport);
 const {
@@ -54,12 +102,22 @@ const {
   choose,
   draw,
   toggleFull,
-  setDisplays,
+  setDisplays: rawSetDisplays,
 } = useDisplays(
   canvas,
   () => props.connected && props.active,
   () => props.resources.span,
 );
+
+const controlsVisible = computed(() => props.active && props.connected && !props.hidden);
+const setDisplays = (layout: Display[]) => {
+  rawSetDisplays(layout);
+  if (props.initialDisplayId != null && layout.some(item => item.id === props.initialDisplayId)) {
+    choose(String(props.initialDisplayId));
+  }
+};
+
+const isViewOnly = computed(() => Boolean(props.viewOnly));
 const viewWidth = computed(() => crop.value?.width ?? width.value);
 const viewHeight = computed(() => crop.value?.height ?? height.value);
 const displaySize = computed(() => {
@@ -102,9 +160,11 @@ const changeDisplay = (value: string) => {
     scale.value = 'fit';
     pan.value = false;
   }
+  controlsOpen.value = false;
   choose(value);
 };
 const held = new Map<string, number>();
+let inferredControl: string | undefined;
 let buttons = 0;
 let last = { x: 0, y: 0 };
 let drag: { x: number; y: number } | undefined;
@@ -117,13 +177,10 @@ const release = () => {
     down: false,
   }));
   held.clear();
+  inferredControl = undefined;
   if (buttons) events.push({ kind: 'pointer', mask: 0, ...last });
   buttons = 0;
-  if (events.length && props.connected) emit('input', events);
-};
-const blur = () => {
-  focused.value = false;
-  release();
+  if (events.length && props.connected && !isViewOnly.value) emit('input', events);
 };
 useEventListener(window, 'blur', release);
 watch(
@@ -131,13 +188,29 @@ watch(
   active => {
     if (!active) {
       canvas.value?.blur();
-      blur();
+      release();
     }
   },
 );
 
 const key = (event: KeyboardEvent) => {
   if (!props.active || !props.connected) return;
+  // WKWebView consumes the native Close Window accelerator while the canvas owns keys.
+  if (
+    props.isDetachedWindow &&
+    isMac &&
+    event.code === 'KeyW' &&
+    event.metaKey &&
+    event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey
+  ) {
+    if (event.type === 'keydown' && !event.repeat) {
+      release();
+      emit('return-to-workspace');
+    }
+    return;
+  }
   if (selecting.value) {
     if (event.code === 'Escape') choose('all');
     return;
@@ -151,18 +224,42 @@ const key = (event: KeyboardEvent) => {
   }
   if (event.code === 'KeyG' && event.ctrlKey && event.altKey) {
     canvas.value?.blur();
-    viewport.value?.focus();
+    controlsButton.value?.$el.focus();
     return;
   }
+  if (isViewOnly.value) return;
   const down = event.type === 'keydown';
   const code = event.code || event.key;
+  if (code === 'ControlLeft') inferredControl = undefined;
   const symbol = held.get(code) ?? (down ? keysym(event) : undefined);
   if (!symbol) return;
+  const events: InputEvent[] = [];
+  // A WebView can deliver a chord with modifier flags but no modifier keydown,
+  // for example when keyboard focus changed while Control was held.
+  if (
+    down &&
+    event.ctrlKey &&
+    !code.startsWith('Control') &&
+    !held.has('ControlLeft') &&
+    !held.has('ControlRight')
+  ) {
+    held.set('ControlLeft', 0xffe3);
+    inferredControl = code;
+    events.push({ kind: 'key', keysym: 0xffe3, down: true, scan: scanCode('ControlLeft') });
+  }
   if (down) held.set(code, symbol);
   else held.delete(code);
-  emit('input', [{ kind: 'key', keysym: symbol, down, scan: scanCode(code) }]);
+  events.push({ kind: 'key', keysym: symbol, down, scan: scanCode(code) });
+  if (!down && inferredControl === code) {
+    if (held.delete('ControlLeft'))
+      events.push({ kind: 'key', keysym: 0xffe3, down: false, scan: scanCode('ControlLeft') });
+    inferredControl = undefined;
+  }
+  emit('input', events);
 };
 const secureAttention = () => {
+  if (isViewOnly.value) return;
+  controlsOpen.value = false;
   const keys = [
     { keysym: 0xffe3, scan: 29 },
     { keysym: 0xffe9, scan: 56 },
@@ -180,7 +277,8 @@ const pointer = (event: PointerEvent) => {
   if (!props.active || !props.connected || !canvas.value || !viewport.value) return;
   const area = viewport.value;
   if (event.type === 'pointerdown') {
-    canvas.value.setPointerCapture(event.pointerId);
+    if (event.isTrusted && !canvas.value.hasPointerCapture(event.pointerId))
+      canvas.value.setPointerCapture(event.pointerId);
     if (pan.value) drag = { x: event.clientX + area.scrollLeft, y: event.clientY + area.scrollTop };
     else canvas.value.focus({ preventScroll: true });
   }
@@ -193,12 +291,25 @@ const pointer = (event: PointerEvent) => {
     if (!event.buttons) drag = undefined;
     return;
   }
+  if (isViewOnly.value) return;
   last = position(canvas.value, event);
   buttons = (event.buttons & 1) | ((event.buttons & 2) << 1) | ((event.buttons & 4) >> 1);
+  // Some webviews report the previous buttons bitset on a press or release.
+  const changed = [1, 2, 4][event.button] ?? 0;
+  if (event.type === 'pointerdown') buttons |= changed;
+  if (event.type === 'pointerup') buttons &= ~changed;
   emit('input', [{ kind: 'pointer', mask: buttons, ...last }]);
 };
 const wheel = (event: WheelEvent) => {
-  if (selecting.value || pan.value || !props.active || !props.connected || !canvas.value) return;
+  if (
+    isViewOnly.value ||
+    selecting.value ||
+    pan.value ||
+    !props.active ||
+    !props.connected ||
+    !canvas.value
+  )
+    return;
   event.preventDefault();
   const point = position(canvas.value, event);
   const bit =
@@ -215,29 +326,36 @@ const wheel = (event: WheelEvent) => {
   ]);
 };
 
-const toolbarPinned = ref(false);
-watch(full, () => {
-  toolbarPinned.value = false;
+const controlsButton = useTemplateRef<InstanceType<typeof Button>>('controlsButton');
+watch([full, controlsVisible], () => {
+  controlsOpen.value = false;
 });
+watch(isViewOnly, () => {
+  pan.value = false;
+  if (selecting.value) choose('all');
+  controlsOpen.value = false;
+});
+const togglePan = () => {
+  pan.value = !pan.value;
+  controlsOpen.value = false;
+};
+const foreground = computed(
+  () => props.active && props.focusedPane && props.connected && windowFocused.value,
+);
 const muted = ref(false);
 const micStatus = ref(0);
 const setMicStatus = (value: number) => {
   micStatus.value = value;
 };
 watch(
-  () => props.active && props.connected && windowFocused.value,
+  foreground,
   enabled => {
     if (props.connected && props.rdp) emit('input', [{ kind: 'active', enabled }]);
   },
   { flush: 'sync' },
 );
 const micLive = computed(
-  () =>
-    props.connected &&
-    props.active &&
-    windowFocused.value &&
-    props.resources.microphone &&
-    !muted.value,
+  () => foreground.value && props.resources.microphone && !muted.value && !isViewOnly.value,
 );
 watch(
   micLive,
@@ -256,12 +374,11 @@ const setTransfer = (status: Transfer) => {
 const sharing = ref(false);
 const clipboardAvailable = ref(false);
 const clipError = ref('');
-const canShare = computed(
-  () => props.connected && props.active && sharing.value && windowFocused.value,
-);
+const canShare = computed(() => foreground.value && sharing.value && !isViewOnly.value);
 let revision = 0;
-let previous: string | undefined;
-let reading = false;
+// Undefined means we still need a baseline. Null means the clipboard had no shareable text.
+let previous: string | null | undefined;
+let readingRevision: number | undefined;
 const clipboardFailed = (reason = 'desktop.clipError') => {
   sharing.value = false;
   clipError.value = reason;
@@ -271,13 +388,16 @@ const setClipboardAvailable = (available: boolean) => {
   if (!available && sharing.value) clipboardFailed('desktop.clipUnavailable');
 };
 const readClipboard = async (sendInitial: boolean) => {
-  if (reading || !canShare.value) return;
-  reading = true;
+  if (readingRevision === revision || !canShare.value) return;
   const current = revision;
+  readingRevision = current;
   try {
     const text = await invoke<string | null>('desktop_read_text');
-    if (text === null) return;
     if (current !== revision || !canShare.value) return;
+    if (text === null) {
+      previous = null;
+      return;
+    }
     if (new TextEncoder().encode(text).length > 1048576) return clipboardFailed();
     if (text !== previous && (sendInitial || previous !== undefined)) {
       if (!props.rdp && /[\u0100-\uffff]/.test(text))
@@ -288,25 +408,42 @@ const readClipboard = async (sendInitial: boolean) => {
   } catch {
     if (current === revision) clipboardFailed();
   } finally {
-    reading = false;
+    if (readingRevision === current) readingRevision = undefined;
   }
 };
 watch(
-  canShare,
-  (enabled, _, cleanup) => {
+  [canShare, sharing],
+  ([enabled], [wasEnabled, wasSharing], cleanup) => {
+    if (enabled === wasEnabled) return;
     revision++;
     previous = undefined;
     if (props.connected) emit('input', [{ kind: 'sharing', enabled }]);
     if (!enabled) return;
+    // Only an explicit opt-in sends existing text. Refocusing establishes a new baseline.
+    void readClipboard(!wasSharing);
     const interval = window.setInterval(() => void readClipboard(false), 600);
     cleanup(() => clearInterval(interval));
   },
   { flush: 'sync' },
 );
+watch(
+  isViewOnly,
+  blocked => {
+    if (!blocked) return;
+    // Entering view-only releases all held input and turns off sharing immediately.
+    drag = undefined;
+    held.clear();
+    inferredControl = undefined;
+    buttons = 0;
+    sharing.value = false;
+    muted.value = true;
+  },
+  { flush: 'sync' },
+);
 const toggleClipboard = () => {
+  if (isViewOnly.value) return;
   clipError.value = '';
   sharing.value = !sharing.value;
-  if (sharing.value) void readClipboard(true);
 };
 const clipboard = async (text: string) => {
   if (!canShare.value) return;
@@ -320,6 +457,21 @@ const clipboard = async (text: string) => {
     if (current === revision) clipboardFailed();
   }
 };
+
+const latencyLabel = computed(() =>
+  props.diagnostics?.latencyMs != null
+    ? `${props.diagnostics.latencyMs} ms`
+    : t('desktop.unavailable'),
+);
+const transferRateLabel = computed(() =>
+  props.diagnostics?.bytesPerSec != null
+    ? `${formatBytes(props.diagnostics.bytesPerSec, locale.value)}/s`
+    : t('desktop.unavailable'),
+);
+const fpsLabel = computed(() =>
+  props.diagnostics?.fps != null ? `${props.diagnostics.fps}` : t('desktop.unavailable'),
+);
+
 const init = (w: number, h: number) => {
   setDisplays([]);
   transfer.value = emptyTransfer();
@@ -347,6 +499,16 @@ const paint = (buffer: ArrayBuffer) => {
   height.value = surface.height;
 };
 const focus = () => canvas.value?.focus({ preventScroll: true });
+const onControlsClosed = (event: Event) => {
+  if (
+    document.activeElement === canvas.value ||
+    selecting.value ||
+    pan.value ||
+    !controlsVisible.value
+  ) {
+    event.preventDefault();
+  }
+};
 defineExpose({
   setMicStatus,
   init,
@@ -360,147 +522,29 @@ defineExpose({
 </script>
 
 <template>
-  <Teleport to="body" :disabled="!full"
-    ><section v-show="connected" class="desktop" :class="{ full }">
-      <Button
-        v-if="full"
-        variant="outline"
-        size="icon-sm"
-        class="reveal"
-        :aria-label="$t('desktop.toolbar')"
-        :aria-expanded="toolbarPinned"
-        @click="toolbarPinned = !toolbarPinned"
-      >
-        <ChevronDown :class="{ 'rotate-180': toolbarPinned }" :size="14" aria-hidden="true" />
-      </Button>
-      <div class="toolbar" :class="{ pinned: toolbarPinned }">
-        <span class="font-medium">{{ rdp ? 'RDP' : 'VNC' }}</span>
-        <strong class="min-w-0 max-w-48 truncate" :title="endpoint">{{ endpoint }}</strong>
-        <span
-          :title="pin ? 'SHA-256 ' + pin : undefined"
-          :class="security === 'plain' ? 'text-status-warning' : 'text-muted-foreground'"
-          >{{ $t('desktop.' + security) }}</span
-        >
-        <span class="mr-auto tabular-nums text-muted-foreground"
-          >{{ viewWidth }} × {{ viewHeight }}</span
-        >
-        <Volume2 v-if="resources.sound" role="img" :aria-label="$t('desktop.sound')" :size="14" />
-        <FolderOpen
-          v-if="resources.folder"
-          role="img"
-          :aria-label="$t('desktop.shared')"
-          :size="14"
-        />
-        <Button
-          v-if="resources.microphone"
-          variant="outline"
-          size="icon-sm"
-          :aria-label="$t(muted ? 'desktop.unmute' : 'desktop.mute')"
-          :title="$t(muted ? 'desktop.unmute' : 'desktop.mute')"
-          :aria-pressed="micLive"
-          @click="muted = !muted"
-        >
-          <component :is="micLive ? Mic : MicOff" :size="14" aria-hidden="true" />
-        </Button>
-        <select
-          class="ui-field display"
-          :aria-label="$t('desktop.display')"
-          :value="selecting ? 'select' : selected"
-          @change="changeDisplay(($event.target as HTMLSelectElement).value)"
-        >
-          <option value="all">{{ $t('desktop.all') }}</option>
-          <option v-for="(item, index) in displays" :key="item.id" :value="String(item.id)">
-            {{ $t('desktop.monitor', { n: index + 1 }) }} · {{ item.width }} × {{ item.height }}
-          </option>
-          <option v-if="area" value="custom">{{ $t('desktop.custom') }}</option>
-          <option value="select">{{ $t('desktop.selectArea') }}</option>
-        </select>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          :disabled="switching"
-          :aria-label="$t(full ? 'desktop.exitFull' : 'desktop.full')"
-          :title="$t(full ? 'desktop.exitFull' : 'desktop.full') + ' · Ctrl + Alt + Enter'"
-          @click="toggleFull"
-        >
-          <component :is="full ? Minimize : Maximize" :size="15" aria-hidden="true" />
-        </Button>
-        <SegmentedControl
-          v-model="scale"
-          :aria-label="$t('desktop.scale')"
-          :options="[
-            { id: 'fit', label: $t('desktop.fit') },
-            { id: 'actual', label: '1:1' },
-          ]"
-        />
-        <Button
-          v-if="scale === 'actual'"
-          variant="outline"
-          size="icon-sm"
-          :aria-label="$t('desktop.pan')"
-          :title="$t('desktop.pan')"
-          :aria-pressed="pan"
-          @click="pan = !pan"
-        >
-          <Hand :size="14" aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          :aria-label="$t('desktop.secureAttention')"
-          :title="$t('desktop.secureAttention')"
-          @click="secureAttention"
-        >
-          <Keyboard :size="15" aria-hidden="true" />
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          :disabled="!clipboardAvailable || transferring"
-          :aria-pressed="sharing"
-          :title="$t(clipboardAvailable ? 'desktop.clipHint' : 'desktop.clipUnavailable')"
-          @click="toggleClipboard"
-        >
-          <Clipboard :size="14" aria-hidden="true" /> {{ $t('desktop.clipboard') }}
-        </Button>
-        <TransferControls
-          v-if="rdp && connected"
-          :key="session"
-          :session="session"
-          :active="active"
-          :available="clipboardAvailable"
-          :transfer="transfer"
-          @pause="
-            sharing = false;
-            clipError = '';
-          "
-          @focus="focus"
-          @input="emit('input', $event)"
-        />
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          :aria-label="$t('desktop.disconnect')"
-          :title="$t('desktop.disconnect')"
-          @click="emit('disconnect')"
-        >
-          <Unplug :size="15" aria-hidden="true" />
-        </Button>
-      </div>
-      <div ref="viewport" class="viewport" tabindex="-1">
+  <Teleport to="body" :disabled="!full">
+    <section
+      v-show="connected && !hidden"
+      class="desktop"
+      :class="{ full }"
+      :data-view-only="isViewOnly"
+    >
+      <div ref="viewport" class="viewport" tabindex="-1" @dragover.prevent @drop.prevent.stop>
         <div class="crop" :style="displaySize.box">
           <canvas
             ref="canvas"
             :aria-label="$t('desktop.screen')"
+            :aria-description="isViewOnly ? $t('desktop.viewOnlyActive') : $t('desktop.release')"
             data-desktop-input
             data-shortcut-input
             tabindex="0"
-            :class="{ pan, selecting }"
+            :class="{ pan, selecting, 'view-only': isViewOnly }"
             :style="displaySize.surface"
             @keydown.stop.prevent="key"
             @keyup.stop.prevent="key"
-            @focus="focused = true"
-            @blur="blur"
+            @paste.prevent.stop
+            @drop.prevent.stop
+            @blur="release"
             @pointerdown.prevent="pointer"
             @pointermove="pointer"
             @pointerup="pointer"
@@ -514,12 +558,375 @@ defineExpose({
           <div v-if="selection" :style="displaySize.rectangle" class="selection" />
         </div>
       </div>
-      <footer class="flex flex-wrap justify-between gap-1 px-3 py-1 text-xs text-muted-foreground">
+      <div
+        v-if="controlsVisible"
+        class="desktop-actions"
+        :class="{ floating: full }"
+        role="group"
+        :aria-label="endpoint || $t('desktop.toolbar')"
+      >
+        <div v-if="!full" class="desktop-destination" :title="endpoint">
+          <span class="font-medium text-foreground">{{ rdp ? 'RDP' : 'VNC' }}</span>
+          <span class="truncate">{{ address || endpoint }}</span>
+        </div>
+        <Teleport
+          v-if="isViewOnly"
+          :key="modeTarget"
+          :to="modeTarget ?? 'body'"
+          :disabled="full || !modeTarget"
+          defer
+        >
+          <Button
+            class="tab-read-only"
+            :disabled="changingMode"
+            size="sm"
+            variant="ghost"
+            data-testid="desktop-view-only-badge"
+            :aria-label="$t('desktop.takeControl')"
+            :title="$t('desktop.viewOnlyActive') + ' · ' + $t('desktop.takeControl')"
+            @click="emit('toggle-view-only')"
+          >
+            <Eye :size="14" aria-hidden="true" />{{ $t('desktop.viewOnly') }}
+          </Button>
+        </Teleport>
+        <Button
+          v-if="pan"
+          variant="outline"
+          size="icon-sm"
+          :aria-label="$t('desktop.pan')"
+          :title="$t('desktop.pan')"
+          :aria-pressed="true"
+          @click="togglePan"
+        >
+          <Hand :size="14" aria-hidden="true" />
+        </Button>
+        <Button
+          v-if="resources.microphone"
+          variant="outline"
+          size="icon-sm"
+          :disabled="isViewOnly"
+          :aria-label="$t(muted ? 'desktop.unmute' : 'desktop.mute')"
+          :title="$t(muted ? 'desktop.unmute' : 'desktop.mute')"
+          :aria-pressed="micLive"
+          @click="muted = !muted"
+        >
+          <component :is="micLive ? Mic : MicOff" :size="14" aria-hidden="true" />
+        </Button>
+        <Popover>
+          <PopoverTrigger as-child>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="latency"
+              :aria-label="
+                $t('desktop.diagnostics') + ' · ' + $t('desktop.latency') + ' ' + latencyLabel
+              "
+              :title="
+                $t('desktop.diagnostics') + ' · ' + $t('desktop.latency') + ' ' + latencyLabel
+              "
+            >
+              <Signal :size="13" aria-hidden="true" />
+              <span v-if="diagnostics?.latencyMs != null">{{ latencyLabel }}</span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            :side="full ? 'bottom' : 'top'"
+            align="end"
+            :aria-label="$t('desktop.diagnostics')"
+            class="text-xs"
+          >
+            <div class="flex items-baseline gap-2">
+              <strong>{{ rdp ? 'RDP' : 'VNC' }}</strong>
+              <span class="break-all">{{ endpoint }}</span>
+            </div>
+            <p v-if="environment || routeSummary" class="break-all text-muted-foreground">
+              {{ [environment, routeSummary].filter(Boolean).join(' · ') }}
+            </p>
+            <p class="mt-1 text-muted-foreground">
+              {{ viewWidth }} × {{ viewHeight }}
+              <span v-if="security"> · {{ $t('desktop.' + security) }}</span>
+              <Volume2
+                v-if="resources.sound"
+                class="inline"
+                role="img"
+                :aria-label="$t('desktop.sound')"
+                :size="14"
+              />
+            </p>
+            <details v-if="pin" class="mt-1 break-all">
+              <summary class="cursor-pointer">SHA-256</summary>
+              <code>{{ pin }}</code>
+            </details>
+            <div class="mt-2 grid gap-1 border-t border-border pt-2 tabular-nums">
+              <span>{{ $t('desktop.latency') }}: {{ latencyLabel }}</span>
+              <span>{{ $t('desktop.transferRate') }}: {{ transferRateLabel }}</span>
+              <span>{{ $t('desktop.frameRate') }}: {{ fpsLabel }}</span>
+            </div>
+          </PopoverContent>
+        </Popover>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :disabled="switching"
+          :aria-label="$t(full ? 'desktop.exitFull' : 'desktop.full')"
+          :title="$t(full ? 'desktop.exitFull' : 'desktop.full') + ' · Ctrl + Alt + Enter'"
+          @click="toggleFull"
+        >
+          <component :is="full ? Minimize : Maximize" :size="15" aria-hidden="true" />
+        </Button>
+        <Popover v-model:open="controlsOpen">
+          <PopoverTrigger as-child>
+            <Button
+              ref="controlsButton"
+              size="icon-sm"
+              variant="ghost"
+              :aria-label="$t('desktop.toolbar')"
+              :title="$t('desktop.toolbar') + ' · ' + $t('desktop.release')"
+            >
+              <Ellipsis :size="17" aria-hidden="true" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            :side="full ? 'bottom' : 'top'"
+            :aria-label="$t('desktop.toolbar')"
+            class="desktop-menu"
+            @close-auto-focus="onControlsClosed"
+          >
+            <div class="control-group">
+              <select
+                class="ui-field display"
+                :aria-label="$t('desktop.display')"
+                :value="selecting ? 'select' : selected"
+                @change="changeDisplay(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="all">{{ $t('desktop.all') }}</option>
+                <option v-for="(item, index) in displays" :key="item.id" :value="String(item.id)">
+                  {{ $t('desktop.monitor', { n: index + 1 }) }} · {{ item.width }} ×
+                  {{ item.height }}
+                </option>
+                <option v-if="area" value="custom">{{ $t('desktop.custom') }}</option>
+                <option value="select">{{ $t('desktop.selectArea') }}</option>
+              </select>
+              <SegmentedControl
+                v-model="scale"
+                :aria-label="$t('desktop.scale')"
+                :options="[
+                  { id: 'fit', label: $t('desktop.fit') },
+                  { id: 'actual', label: '1:1' },
+                ]"
+              />
+              <Button
+                v-if="scale === 'actual'"
+                variant="outline"
+                size="icon-sm"
+                :aria-label="$t('desktop.pan')"
+                :title="$t('desktop.pan')"
+                :aria-pressed="pan"
+                @click="togglePan"
+              >
+                <Hand :size="14" aria-hidden="true" />
+              </Button>
+            </div>
+            <div class="control-group">
+              <Button
+                v-if="!isViewOnly"
+                :disabled="changingMode"
+                size="sm"
+                variant="ghost"
+                @click="emit('toggle-view-only')"
+              >
+                <Eye :size="14" aria-hidden="true" /> {{ $t('desktop.switchToViewOnly') }}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="isViewOnly"
+                :aria-label="$t('desktop.secureAttention')"
+                :title="$t('desktop.secureAttention')"
+                @click="secureAttention"
+              >
+                <Keyboard :size="15" aria-hidden="true" /> {{ $t('desktop.secureAttention') }}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="!clipboardAvailable || transferring || isViewOnly"
+                :aria-pressed="sharing"
+                :title="
+                  $t(
+                    isViewOnly
+                      ? 'desktop.errors.DESKTOP_VIEW_ONLY'
+                      : clipboardAvailable
+                        ? 'desktop.clipHint'
+                        : 'desktop.clipUnavailable',
+                  )
+                "
+                @click="toggleClipboard"
+              >
+                <Clipboard :size="14" aria-hidden="true" /> {{ $t('desktop.clipboard') }}
+              </Button>
+              <TransferControls
+                v-if="rdp && connected"
+                :key="session"
+                :session="session"
+                :active="active"
+                :available="clipboardAvailable && !isViewOnly"
+                :transfer="transfer"
+                @pause="
+                  sharing = false;
+                  clipError = '';
+                "
+                @focus="focus"
+                @input="emit('input', $event)"
+              />
+            </div>
+            <div v-if="hostId && !isDetachedWindow" class="control-group same-host">
+              <Button
+                v-if="hasSshOnHost"
+                type="button"
+                size="sm"
+                variant="ghost"
+                :title="$t('desktop.sameHostSsh')"
+                @click="emit('open-same-host', 'ssh')"
+              >
+                <Terminal :size="13" aria-hidden="true" />
+                {{ $t('desktop.sameHostSsh') }}
+              </Button>
+              <Button
+                v-else
+                type="button"
+                size="sm"
+                variant="ghost"
+                :title="$t('desktop.addHostSsh')"
+                @click="emit('open-same-host', 'add-ssh')"
+              >
+                <Plus :size="13" aria-hidden="true" />
+                {{ $t('desktop.addHostSsh') }}
+              </Button>
+              <Button
+                v-if="hasSshOnHost"
+                type="button"
+                size="sm"
+                variant="ghost"
+                :title="$t('desktop.sameHostFiles')"
+                @click="emit('open-same-host', 'files')"
+              >
+                <Folder :size="13" aria-hidden="true" />
+                {{ $t('desktop.sameHostFiles') }}
+              </Button>
+              <Button
+                v-if="hasSshOnHost"
+                type="button"
+                size="sm"
+                variant="ghost"
+                :title="$t('desktop.sameHostMonitoring')"
+                @click="emit('open-same-host', 'monitoring')"
+              >
+                <Activity :size="13" aria-hidden="true" />
+                {{ $t('desktop.sameHostMonitoring') }}
+              </Button>
+            </div>
+            <div class="control-group">
+              <DropdownMenu v-if="!isDetachedWindow">
+                <DropdownMenuTrigger as-child>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    :pending="windowPending"
+                    :disabled="windowPending"
+                    :aria-label="$t('desktop.moveToWindow')"
+                    :title="$t('desktop.moveToWindow')"
+                  >
+                    <AppWindow :size="15" aria-hidden="true" /> {{ $t('desktop.moveToWindow') }}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem @select="emit('open-window', 'mini')">
+                    <PictureInPicture2 :size="14" aria-hidden="true" />
+                    {{ $t('desktop.miniWindow') }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem @select="emit('open-window', 'window')">
+                    <ExternalLink :size="14" aria-hidden="true" />
+                    {{ $t('desktop.moveToWindow') }}
+                  </DropdownMenuItem>
+                  <template v-if="displays.length > 1">
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      v-for="(item, index) in displays"
+                      :key="item.id"
+                      @select="emit('open-window', 'window', item.id)"
+                    >
+                      <ExternalLink :size="14" aria-hidden="true" />
+                      {{ $t('desktop.separateDisplayWindow', { index: index + 1 }) }}
+                    </DropdownMenuItem>
+                  </template>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem @select="emit('recover-windows')">
+                    <RotateCcw :size="14" aria-hidden="true" />
+                    {{ $t('desktop.recoverWindows') }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <template v-else>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  :disabled="windowPending"
+                  @click="emit('open-window', windowMode === 'mini' ? 'window' : 'mini')"
+                >
+                  {{ $t(windowMode === 'mini' ? 'desktop.moveToWindow' : 'desktop.miniWindow') }}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  :disabled="windowPending"
+                  @click="emit('return-to-workspace')"
+                >
+                  {{ $t('desktop.returnToWorkspace') }}
+                </Button>
+              </template>
+              <Button
+                variant="ghost"
+                size="sm"
+                :aria-label="$t('desktop.disconnect')"
+                :title="$t('desktop.disconnect')"
+                @click="emit('disconnect')"
+              >
+                <Unplug :size="15" aria-hidden="true" /> {{ $t('desktop.disconnect') }}
+              </Button>
+            </div>
+            <p class="px-2 pt-2 text-xs text-muted-foreground">{{ $t('desktop.release') }}</p>
+          </PopoverContent>
+        </Popover>
+      </div>
+      <div
+        v-if="
+          selecting ||
+          screenError ||
+          windowError ||
+          security === 'plain' ||
+          resources.microphone ||
+          resources.folder ||
+          transfer.state !== 'idle' ||
+          clipError ||
+          sharing
+        "
+        class="desktop-notice"
+      >
+        <span v-if="security === 'plain'" class="text-status-warning">{{
+          $t('desktop.plain')
+        }}</span>
+        <span v-if="windowError" role="alert" class="text-destructive-text">{{
+          $t('desktop.windowError')
+        }}</span>
         <span v-if="selecting" role="status">{{ $t('desktop.selectHint') }}</span>
         <span v-else-if="screenError" role="alert" class="text-destructive-text">{{
           $t('desktop.screenError')
         }}</span>
-        <span v-else>{{ $t(focused ? 'desktop.release' : 'desktop.capture') }}</span>
         <span
           v-if="resources.microphone"
           :class="{ 'text-destructive-text': micLive && micStatus === 2 }"
@@ -536,7 +943,10 @@ defineExpose({
             )
           }}</span
         >
-        <span v-if="resources.folder">{{ $t('desktop.shared') }}</span>
+        <span v-if="resources.folder"
+          ><FolderOpen class="inline" :size="13" aria-hidden="true" />
+          {{ $t('desktop.shared') }}</span
+        >
         <span v-if="transfer.state !== 'idle'" role="status" class="tabular-nums">{{
           $t('desktop.transfer.' + transfer.state, { mb: (transfer.bytes / 1048576).toFixed(1) })
         }}</span>
@@ -544,9 +954,9 @@ defineExpose({
         <span v-else-if="sharing" role="status">{{
           $t(rdp ? 'desktop.rdpSharing' : 'desktop.sharing')
         }}</span>
-      </footer>
-    </section></Teleport
-  >
+      </div>
+    </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -554,23 +964,116 @@ defineExpose({
   color: hsl(var(--status-warning));
 }
 .desktop {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
 }
-.toolbar {
+.tab-read-only {
+  height: 22px;
+  gap: 4px;
+  padding-inline: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+  background: hsl(var(--status-warning) / 0.14);
+}
+.desktop-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding-inline: 10px 4px;
+  border-top: 1px solid hsl(var(--border));
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--chrome));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.desktop-actions > .ui-button {
+  flex: none;
+  height: 22px;
+  border-radius: 4px;
+}
+.desktop-destination {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-inline-end: auto;
+  white-space: nowrap;
+}
+.desktop-actions.floating:not(:has(.tab-read-only)) {
+  padding-inline: 4px;
+}
+.desktop-actions.floating {
+  position: absolute;
+  inset: 6px auto auto 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  border-radius: var(--radius);
+  background: hsl(var(--background));
+  box-shadow: var(--tabs-pill-shadow);
+}
+.latency {
+  min-width: 68px;
+  padding-inline: 3px;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+}
+.desktop-menu[data-state='closed'] {
+  pointer-events: none;
+}
+
+.desktop-menu {
+  width: min(310px, calc(100vw - 16px));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  padding: 8px;
+}
+.control-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.control-group :deep(.ui-button) {
+  gap: 7px;
+}
+.control-group:not(.same-host) > .ui-button:not([aria-pressed]) {
+  flex-basis: 100%;
+  justify-content: flex-start;
+}
+.control-group > .ui-button[aria-pressed='true'] {
+  background: var(--list-active-bg);
+}
+.control-group + .control-group {
+  border-top: 1px solid hsl(var(--border));
+  margin-top: 6px;
+  padding-top: 6px;
+}
+.full .desktop-notice {
+  bottom: 6px;
+}
+.desktop-notice {
+  position: absolute;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  width: max-content;
+  max-width: 96%;
+  pointer-events: none;
   font-size: 12px;
-}
-.toolbar button[aria-pressed='true'] {
-  background: var(--list-active-bg);
-  color: hsl(var(--foreground));
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: hsl(var(--background));
 }
 .viewport {
   display: flex;
@@ -586,36 +1089,9 @@ defineExpose({
   z-index: 40;
   background: hsl(var(--background));
 }
-.full .toolbar,
-.full footer {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 1;
-  background: hsl(var(--background));
-}
-.full .reveal {
-  position: absolute;
-  right: 8px;
-  top: 6px;
-  z-index: 2;
-  background: hsl(var(--background));
-}
-.full .toolbar {
-  padding-right: 44px;
-}
-.full .toolbar:not(.pinned):not(:hover):not(:focus-within):not(:has([aria-expanded='true'])) {
-  transform: translateY(calc(4px - 100%));
-}
-.full footer {
-  inset: auto 0 0;
-  pointer-events: none;
-}
-.full:not(:has(.toolbar.pinned, .toolbar:hover, .toolbar:focus-within)) footer:not(:has([role])) {
-  visibility: hidden;
-}
 .display {
   min-width: 0;
-  max-width: 130px;
+  flex: 1;
   height: 28px;
   border: 1px solid hsl(var(--input));
   border-radius: calc(var(--radius) - 2px);
@@ -638,6 +1114,9 @@ canvas {
   max-width: none;
   touch-action: none;
   outline: none;
+}
+canvas.view-only:not(.pan):not(.selecting) {
+  cursor: default;
 }
 canvas:focus-visible {
   outline: 2px solid hsl(var(--ring));

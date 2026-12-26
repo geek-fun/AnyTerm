@@ -2,6 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  AlertTriangle,
   Bookmark,
   ChevronRight,
   Ellipsis,
@@ -9,9 +10,11 @@ import {
   Folder,
   FolderPlus,
   Link2,
+  Plus,
   RefreshCw,
   Upload,
 } from 'lucide-vue-next';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import {
@@ -36,6 +39,7 @@ import {
   type RemoteDirectory,
   type RemoteEntry,
 } from '@/common/sftp';
+import type { TargetContextMatch } from '@/common/hosts';
 import { useLang } from '@/lang';
 const RemoteEditor = defineAsyncComponent(() => import('./remote-editor.vue'));
 
@@ -44,7 +48,12 @@ const props = defineProps<{
   active: boolean;
   cwd?: string;
   requestedFile?: { path: string };
+  effectiveEndpoint?: string;
+  routeSummary?: string;
+  environment?: string | null;
+  shellContext?: TargetContextMatch;
 }>();
+const emit = defineEmits<{ 'configure-host': [hintHost: string] }>();
 const { t, te, locale } = useLang();
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
 const { transfers, load } = useTransfers();
@@ -129,8 +138,45 @@ const transfer = async (command: 'transfer_upload' | 'transfer_download', payloa
     staging.value = false;
   }
 };
+const actualTargetLabel = computed(() => props.effectiveEndpoint || props.tab.name);
+const isMismatch = computed(() => props.shellContext?.state === 'mismatch');
+const isUnknownContext = computed(() => props.shellContext?.state === 'unknown');
+const hintDisplay = computed(() =>
+  [props.shellContext?.hintUser, props.shellContext?.hintHost].filter(Boolean).join('@'),
+);
+const confirmedTargetKey = ref('');
+const targetContextKey = computed(
+  () =>
+    `${props.tab.id}:${actualTargetLabel.value}:${props.shellContext?.state ?? 'matched'}:${hintDisplay.value}`,
+);
+const requiresWriteConfirm = computed(
+  () =>
+    (isMismatch.value || isUnknownContext.value) &&
+    confirmedTargetKey.value !== targetContextKey.value,
+);
+const pendingConfirmedAction = ref<(() => void) | null>(null);
+const confirmDestination = () => {
+  confirmedTargetKey.value = targetContextKey.value;
+  const run = pendingConfirmedAction.value;
+  pendingConfirmedAction.value = null;
+  run?.();
+};
+const cancelDestinationConfirm = () => {
+  pendingConfirmedAction.value = null;
+};
+const guardWrite = (operation: () => void) => {
+  if (requiresWriteConfirm.value) {
+    pendingConfirmedAction.value = operation;
+    return;
+  }
+  operation();
+};
+watch(targetContextKey, () => {
+  pendingConfirmedAction.value = null;
+});
+
 const upload = (dropped?: string[]) =>
-  transfer('transfer_upload', { directory: path.value, dropped });
+  guardWrite(() => void transfer('transfer_upload', { directory: path.value, dropped }));
 watch(transfers, (jobs, previous) => {
   if (!path.value || pending.value) return;
   if (
@@ -173,11 +219,13 @@ const menuButton = (name: string) =>
     element => element.dataset.fileActions === name,
   );
 const openAction = (kind: Action['kind'], entry?: RemoteEntry) => {
-  rememberOpener(entry ? menuButton(entry.name) : undefined);
-  action.value = { kind, name: entry?.name };
-  value.value =
-    kind === 'chmod' ? (entry?.mode?.toString(8).padStart(3, '0') ?? '') : (entry?.name ?? '');
-  actionError.value = '';
+  guardWrite(() => {
+    rememberOpener(entry ? menuButton(entry.name) : undefined);
+    action.value = { kind, name: entry?.name };
+    value.value =
+      kind === 'chmod' ? (entry?.mode?.toString(8).padStart(3, '0') ?? '') : (entry?.name ?? '');
+    actionError.value = '';
+  });
 };
 const closeAction = () => {
   if (!saving.value) action.value = undefined;
@@ -242,7 +290,7 @@ const followTerminal = () => {
     editorEnabled.value = true;
     return;
   }
-  if (props.cwd && followed !== props.cwd) {
+  if (props.cwd && followed !== props.cwd && !isMismatch.value && !isUnknownContext.value) {
     followed = props.cwd;
     if (path.value !== followed) void browse(followed);
   }
@@ -315,6 +363,67 @@ onUnmounted(() => {
     :aria-label="t('files.forHost', { name: tab.name })"
     :data-drop="drag"
   >
+    <div class="file-target-bar">
+      <span class="file-target-label">{{ t('files.actualTarget') }}:</span>
+      <strong class="truncate" :title="actualTargetLabel">{{ actualTargetLabel }}</strong>
+      <span v-if="routeSummary" class="file-target-route truncate" :title="routeSummary">
+        · {{ routeSummary }}
+      </span>
+      <Badge v-if="environment" variant="outline" class="text-[11px] shrink-0">
+        {{ environment }}
+      </Badge>
+    </div>
+    <div v-if="isMismatch" class="file-context-warning" role="alert">
+      <div class="file-context-warning-text">
+        <AlertTriangle :size="15" aria-hidden="true" class="shrink-0" />
+        <div>
+          <strong>{{ t('files.mismatchTitle') }}</strong>
+          <p>
+            {{
+              t('files.mismatchDetail', {
+                hint: hintDisplay || '—',
+                actual: actualTargetLabel,
+              })
+            }}
+          </p>
+        </div>
+      </div>
+      <div class="file-context-warning-actions">
+        <Button
+          v-if="shellContext?.hintHost && !shellContext.hintHost.includes(':')"
+          size="sm"
+          variant="outline"
+          @click="emit('configure-host', shellContext.hintHost)"
+        >
+          <Plus :size="14" aria-hidden="true" />
+          {{ t('files.configureHintHost', { host: shellContext.hintHost }) }}
+        </Button>
+        <Button
+          v-if="requiresWriteConfirm"
+          size="sm"
+          variant="secondary"
+          @click="confirmDestination"
+        >
+          {{ t('files.confirmDestination', { actual: actualTargetLabel }) }}
+        </Button>
+      </div>
+    </div>
+    <div
+      v-else-if="isUnknownContext && requiresWriteConfirm"
+      class="file-context-warning"
+      role="status"
+    >
+      <div class="file-context-warning-text">
+        <AlertTriangle :size="15" aria-hidden="true" class="shrink-0" />
+        <div>
+          <strong>{{ t('files.unknownTargetTitle') }}</strong>
+          <p>{{ t('files.unknownTargetDetail', { actual: actualTargetLabel }) }}</p>
+        </div>
+      </div>
+      <Button size="sm" variant="secondary" @click="confirmDestination">
+        {{ t('files.confirmDestination', { actual: actualTargetLabel }) }}
+      </Button>
+    </div>
     <div class="file-toolbar">
       <nav class="file-crumbs" :aria-label="t('files.remotePath')">
         <template v-if="path">
@@ -502,7 +611,7 @@ onUnmounted(() => {
         }
       "
     >
-      <DialogContent :show-close="!saving" @close-auto-focus="focusBack">
+      <DialogContent mobile="sheet" :show-close="!saving" @close-auto-focus="focusBack">
         <DialogTitle>{{ actionTitle }}</DialogTitle>
         <DialogDescription>{{
           action?.kind === 'chmod' ? t('files.modeHelp') : (action?.name ?? path)
@@ -545,10 +654,44 @@ onUnmounted(() => {
       @cancel="closeAction"
       @close-auto-focus="focusBack"
     />
+    <Dialog
+      :open="!!pendingConfirmedAction"
+      @update:open="
+        open => {
+          if (!open) cancelDestinationConfirm();
+        }
+      "
+    >
+      <DialogContent @close-auto-focus="focusBack">
+        <DialogTitle>{{
+          t(isMismatch ? 'files.mismatchTitle' : 'files.unknownTargetTitle')
+        }}</DialogTitle>
+        <DialogDescription>
+          {{
+            isMismatch
+              ? t('files.mismatchDetail', {
+                  hint: hintDisplay || '—',
+                  actual: actualTargetLabel,
+                })
+              : t('files.unknownTargetDetail', { actual: actualTargetLabel })
+          }}
+        </DialogDescription>
+        <DialogFooter>
+          <Button variant="outline" @click="cancelDestinationConfirm">
+            {{ t('dialogOps.cancel') }}
+          </Button>
+          <Button @click="confirmDestination">
+            {{ t('files.confirmDestination', { actual: actualTargetLabel }) }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <RemoteEditor
       v-if="editorEnabled"
       :path="editPath"
       :tab="tab.id"
+      :effective-endpoint="actualTargetLabel"
+      :route-summary="routeSummary"
       @close="editPath = ''"
       @close-auto-focus="focusBack"
       @saved="browse(path)"
@@ -566,6 +709,47 @@ onUnmounted(() => {
 .file-browser[data-drop='true'] {
   outline: 2px solid hsl(var(--ring));
   outline-offset: -2px;
+}
+.file-target-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--surface));
+  font-size: 12px;
+}
+.file-target-label,
+.file-target-route {
+  color: hsl(var(--muted-foreground));
+}
+.file-context-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid hsl(var(--status-warning) / 0.4);
+  background: hsl(var(--status-warning) / 0.1);
+  font-size: 12px;
+}
+.file-context-warning-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.file-context-warning-text p {
+  margin: 2px 0 0;
+  color: hsl(var(--muted-foreground));
+}
+.file-context-warning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .file-toolbar {
   display: flex;

@@ -1,8 +1,8 @@
 import { shallowRef } from 'vue';
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { isIOS } from '@/composables/usePlatform';
 import type { Connection } from '@/store';
 import { vaultErrorKey } from './vault';
-import { accountErrorKey } from './account';
 
 export type SshChallenge = { id: string; target: string } & (
   | { kind: 'passphrase'; retry: boolean }
@@ -62,7 +62,7 @@ export const createSshAuthentication = (returnFocus?: HTMLElement) => {
 };
 
 export const testSshConnection = async (connection: Connection, onAuth: Channel<SshChallenge>) => {
-  await invoke('ssh_test_connection', {
+  return invoke<string | null>('ssh_test_connection', {
     args: connection,
     connectionId: connection.id ?? null,
     onAuth,
@@ -94,7 +94,6 @@ export const sshErrorText = (
   t: (key: string, values?: Record<string, string>) => string,
 ): string => {
   const message = error instanceof Error ? error.message : String(error);
-  if (message.startsWith('ACCOUNT_')) return t(accountErrorKey(error));
   const hop = /^SSH hop (\d+) \((.+)\): (.+)$/s.exec(message);
   if (hop) {
     return t('forwarding.jumpAuthFailed', { jump: hop[2], detail: sshErrorText(hop[3], t) });
@@ -103,6 +102,9 @@ export const sshErrorText = (
   const detail = parts.join(': ');
   if (Object.prototype.hasOwnProperty.call(authErrors, code))
     return t(`sshAuth.${authErrors[code]}`);
+  // iOS can report EHOSTUNREACH while the local network prompt is still open.
+  if (isIOS && code === 'SSH_CONNECT_FAILED' && detail.endsWith('(os error 65)'))
+    return t('ssh.iosUnreachable');
   switch (code) {
     case 'SSH_JUMP_CYCLE':
       return t('forwarding.jumpCycle');

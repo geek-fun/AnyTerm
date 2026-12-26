@@ -1,6 +1,7 @@
 <template>
   <Dialog :open="show" @update:open="setOpen">
     <DialogContent
+      mobile="page"
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
       :show-close="!saving"
       :aria-describedby="undefined"
@@ -412,7 +413,6 @@
           </div>
         </TabsContent>
         <div class="grid gap-3">
-          <p v-if="routeSkipped" role="status" class="text-sm">{{ $t('sshRoute.skipped') }}</p>
           <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
           <p v-if="testSucceeded" role="status" class="status" data-tone="success">
             {{ $t('ssh.testSuccess') }}
@@ -545,7 +545,6 @@ const activeTab = ref('connection');
 const selectedJump = ref<string>();
 const dragIndex = ref<number>();
 const savedHost = shallowRef<Connection>();
-const routeAllowed = ref(true);
 const jumpHosts = computed(() =>
   store.connections.filter(host => host.id && host.id !== form.value.id),
 );
@@ -554,9 +553,6 @@ const availableJumps = computed(() =>
 );
 const selectedRoute = computed(() => jumpHosts.value.find(host => host.id === selectedJump.value));
 const hostName = (id: string) => jumpHosts.value.find(host => host.id === id)?.name ?? id;
-const routeSkipped = computed(
-  () => !routeAllowed.value && !!(form.value.useSystemProxy || form.value.routeHops?.length),
-);
 const routePreview = computed(() =>
   [
     ...(form.value.useSystemProxy ? [t('sshRoute.systemProxy')] : []),
@@ -735,7 +731,23 @@ const setOpen = (open: boolean) => {
   show.value = open;
 };
 
+const testedSystem = ref<{ target: string; name: string }>();
+const systemTarget = (conn: Connection) =>
+  JSON.stringify([
+    conn.host.trim(),
+    Number(conn.port),
+    conn.routeHops ?? [],
+    !!conn.useSystemProxy,
+  ]);
+const systemForSave = () => {
+  const target = systemTarget(form.value);
+  if (testedSystem.value?.target === target) return testedSystem.value.name;
+  return savedHost.value && systemTarget(savedHost.value) === target
+    ? savedHost.value.operatingSystem
+    : null;
+};
 const open = (connection?: Connection) => {
+  testedSystem.value = undefined;
   form.value = connection
     ? { ...connection, routeHops: [...(connection.routeHops ?? [])] }
     : defaults();
@@ -755,9 +767,6 @@ const open = (connection?: Connection) => {
   }
   activeTab.value = 'connection';
   selectedJump.value = undefined;
-  void invoke<boolean>('ssh_route_allowed')
-    .then(result => (routeAllowed.value = result !== false))
-    .catch(() => {});
   identities.value = [];
   agentStatus.value = '';
   error.value = '';
@@ -841,6 +850,7 @@ watch(keepalive, () => {
 
 const payload = (): Connection => ({
   ...form.value,
+  operatingSystem: systemForSave(),
   name: form.value.name.trim(),
   host: form.value.host.trim(),
   port: Number(form.value.port),
@@ -879,8 +889,10 @@ const test = async () => {
   const request = createSshAuthentication(returnFocus);
   authentication = request;
   try {
-    await testSshConnection(payload(), request.onAuth);
+    const tested = payload();
+    const name = await testSshConnection(tested, request.onAuth);
     if (attempt === revision) {
+      if (name) testedSystem.value = { target: systemTarget(tested), name };
       testSucceeded.value = true;
       void readFingerprint();
     }

@@ -115,24 +115,60 @@ test('MCP review keeps command approval explicit and bound to the requested term
   ]);
 });
 
-test('the account gate leaves SSH available and sends agent setup to GEEKFUN sign-in', async ({
-  page,
-}) => {
+test('the Assistant and local MCP work before an optional account sign-in', async ({ page }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true, ultimate: false });
   await page.goto('/');
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Connected' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeHidden();
+  await expect(
+    page.getByRole('region', { name: 'Assistant' }).getByRole('textbox', { name: 'Message' }),
+  ).toBeEnabled();
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
   await page.getByRole('button', { name: 'Client access' }).click();
-  await expect(page.getByText('An active Ultimate subscription is required.')).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Enable local MCP clients' })).toBeHidden();
-  await page.getByRole('link', { name: 'Account', exact: true }).click();
+  await expect(page.getByText(/Ultimate|Sign in with GEEKFUN/)).toHaveCount(0);
+  const access = page.getByRole('checkbox', { name: 'Enable local MCP clients' });
+  await expect(access).not.toBeChecked();
+  await access.check();
+  await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Request SSH commands' })).not.toBeChecked();
+  const calls = await page.evaluate(() => window.anytermFixture.calls);
+  expect(calls).not.toContain('get_anyterm_account');
+  expect(calls).not.toContain('start_anyterm_sign_in');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).click();
+  await expect(page.getByText(/All AnyTerm features are available without/)).toBeVisible();
   await page.getByRole('button', { name: 'Sign in with GEEKFUN' }).click();
   await expect(
     page.getByText('Finish signing in in your browser, then return to AnyTerm.'),
   ).toBeVisible();
   expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('start_anyterm_sign_in');
+});
+
+test('an account service failure stays in Settings and leaves local tools available', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.evaluate(() => window.anytermFixture.defer('get_anyterm_account'));
+  await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Checking account' })).toBeVisible();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('get_anyterm_account', 'ACCOUNT_UNAVAILABLE'),
+  );
+  await expect(page.getByRole('alert')).toContainText('Could not sync your GEEKFUN account');
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(
+    page.getByRole('region', { name: 'Assistant' }).getByRole('textbox', { name: 'Message' }),
+  ).toBeEnabled();
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: 'Client access' }).click();
+  await page.getByRole('checkbox', { name: 'Enable local MCP clients' }).check();
+  await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+  const calls = await page.evaluate(() => window.anytermFixture.calls);
+  expect(calls.filter(command => command === 'get_anyterm_account')).toHaveLength(1);
+  expect(calls).not.toContain('start_anyterm_sign_in');
 });
 
 test('assistant stays hidden when no model provider is configured', async ({ page }) => {
@@ -200,7 +236,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   ).toBe(false);
 
   // Locking the vault keeps context usage readable, preserves drafts, and recovers after unlock.
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   const panel = page.getByRole('region', { name: 'Assistant' });
   await expect(panel.getByText('Context 30 / 4000 tokens')).toBeVisible();
@@ -214,7 +250,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await panelAlert.getByRole('link', { name: 'Unlock vault' }).click();
   await page.locator('form').getByLabel('Master password').fill('test fixture passphrase');
   await page.locator('form').getByLabel('Master password').press('Enter');
-  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.locator('.session-tab-select').click();
   await expect(panel.getByRole('alert')).toBeHidden();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
@@ -310,7 +346,7 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
   expect(lastConfig.autoCompact).toBe(false);
 
   // Host Edit Dialog -> AI tab: per-host permission override + Host AI Prompt (L3).
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Actions for host Example host' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const hostDialog = page.getByRole('dialog');
@@ -330,9 +366,11 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
   await hostDialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(hostDialog).toBeHidden();
   const saveHostCall = await page.evaluate(() =>
-    window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host'),
+    window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host_record'),
   );
-  const savedHostPayload = (saveHostCall?.[1] as { host: Record<string, unknown> }).host;
+  const savedHostPayload = (
+    saveHostCall?.[1] as { host: { connections: Record<string, unknown>[] } }
+  ).host.connections[0];
   expect(savedHostPayload.aiPrompt).toBe('Production Ubuntu 24.04 with systemd.');
   expect(JSON.parse(String(savedHostPayload.aiPermissions)).accessLevel).toBe('full_access');
 });

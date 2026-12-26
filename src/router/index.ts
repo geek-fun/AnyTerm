@@ -1,8 +1,15 @@
+import { useSessionStore } from '@/store/sessionStore';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 export default createRouter({
   history: createMemoryHistory(),
   routes: [
+    {
+      path: '/desktop-window',
+      name: 'DesktopWindow',
+      meta: { titleKey: 'desktop.open' },
+      component: () => import('../views/desktop-window/index.vue'),
+    },
     {
       path: '/',
       component: () => import('../layout/index.vue'),
@@ -17,7 +24,7 @@ export default createRouter({
           path: 'terminal',
           alias: '/ssh',
           name: 'Terminal',
-          meta: { titleKey: 'navigation.terminal' },
+          beforeEnter: () => useSessionStore().tabs.length > 0 || { name: 'Home' },
           component: () => import('../views/ssh/index.vue'),
         },
         {

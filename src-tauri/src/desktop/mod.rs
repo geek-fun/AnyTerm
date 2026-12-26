@@ -3,12 +3,272 @@ mod frame;
 mod profiles;
 mod ra2;
 mod rdp;
+mod rtt;
 mod security;
 mod tiles;
+mod windows;
 
 pub(crate) use profiles::*;
 pub(crate) use rdp::devices::*;
 pub(crate) use rdp::files::*;
+pub(crate) use windows::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TerminationReason {
+    UserDisconnect,
+    LocalTakeover,
+    ServerEnded,
+    TunnelLost,
+    PermissionRevoked,
+    NetworkLoss,
+    AuthFailed,
+    Unknown,
+}
+
+impl TerminationReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::UserDisconnect => "userDisconnect",
+            Self::LocalTakeover => "localTakeover",
+            Self::ServerEnded => "serverEnded",
+            Self::TunnelLost => "tunnelLost",
+            Self::PermissionRevoked => "permissionRevoked",
+            Self::NetworkLoss => "networkLoss",
+            Self::AuthFailed => "authFailed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) fn retryable(self) -> bool {
+        matches!(self, Self::NetworkLoss | Self::TunnelLost)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TerminationInfo {
+    pub reason: TerminationReason,
+    pub retryable: bool,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopDiagnostics {
+    pub latency_ms: Option<u32>,
+    pub bytes_per_sec: Option<u64>,
+    pub fps: Option<f32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ViewOnlyState {
+    pub view_only: bool,
+}
+
+pub(super) struct DiagnosticsTracker {
+    window_start: std::time::Instant,
+    frames: u32,
+    bytes: u64,
+}
+
+impl DiagnosticsTracker {
+    pub(super) fn new() -> Self {
+        Self {
+            window_start: std::time::Instant::now(),
+            frames: 0,
+            bytes: 0,
+        }
+    }
+
+    pub(super) fn timer() -> tokio::time::Interval {
+        let period = Duration::from_secs(1);
+        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer
+    }
+
+    pub(super) fn record_frame(&mut self) {
+        self.frames = self.frames.saturating_add(1);
+    }
+
+    pub(super) fn record_bytes(&mut self, byte_count: usize) {
+        self.bytes = self.bytes.saturating_add(byte_count as u64);
+    }
+
+    pub(super) fn sample(&mut self, observer: Option<&std::net::TcpStream>) -> DesktopDiagnostics {
+        let elapsed = self.window_start.elapsed();
+        let secs = elapsed.as_secs_f32().max(0.001);
+        let fps = Some(((self.frames as f32 / secs) * 10.0).round() / 10.0);
+        let bytes_per_sec = Some(((self.bytes as f64 / f64::from(secs)).round()) as u64);
+        self.window_start = std::time::Instant::now();
+        self.frames = 0;
+        self.bytes = 0;
+        DesktopDiagnostics {
+            latency_ms: observer.and_then(rtt::milliseconds),
+            bytes_per_sec,
+            fps,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ViewHub {
+    views: HashMap<String, Channel<Response>>,
+    init: Option<Vec<u8>>,
+    displays: Option<Vec<u8>>,
+    mic: Option<Vec<u8>>,
+    transfer: Option<Vec<u8>>,
+    ended: bool,
+    clipboard_available: Option<Vec<u8>>,
+    view_only: Option<Vec<u8>>,
+    diagnostics: Option<Vec<u8>>,
+}
+
+impl ViewHub {
+    pub(super) fn new(primary: Channel<Response>, view_only: bool) -> Arc<Mutex<Self>> {
+        let mut hub = Self::default();
+        hub.views.insert("primary".into(), primary);
+        hub.view_only = packet(10, &ViewOnlyState { view_only }).ok();
+        Arc::new(Mutex::new(hub))
+    }
+
+    pub(super) fn broadcast(&mut self, bytes: Vec<u8>) -> Result<()> {
+        match bytes.first().copied() {
+            Some(1) => self.init = Some(bytes.clone()),
+            Some(4) => self.clipboard_available = Some(bytes.clone()),
+            Some(5) => self.displays = Some(bytes.clone()),
+            Some(6) => self.transfer = Some(bytes.clone()),
+            Some(8) => self.ended = true,
+            Some(7) => self.mic = Some(bytes.clone()),
+            Some(9) => self.diagnostics = Some(bytes.clone()),
+            Some(10) => self.view_only = Some(bytes.clone()),
+            _ => {}
+        }
+        if self.views.is_empty() {
+            return Err(Error::other(CLOSED));
+        }
+        let mut alive = false;
+        let mut dead = Vec::new();
+        for (id, channel) in &self.views {
+            if channel.send(Response::new(bytes.clone())).is_ok() {
+                alive = true;
+            } else {
+                dead.push(id.clone());
+            }
+        }
+        for id in dead {
+            self.views.remove(&id);
+        }
+        if alive {
+            Ok(())
+        } else {
+            Err(Error::other(CLOSED))
+        }
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        if let Some(init) = &mut self.init {
+            // Keep the pin and replay the current framebuffer size to new windows.
+            init[1..3].copy_from_slice(&width.to_be_bytes());
+            init[3..5].copy_from_slice(&height.to_be_bytes());
+        }
+        self.displays = None;
+    }
+
+    pub(super) fn attach(&mut self, view_id: String, channel: Channel<Response>) -> Result<()> {
+        if self.ended || self.init.is_none() || view_id == "primary" {
+            return Err(Error::other(CLOSED));
+        }
+        for cached in [
+            &self.init,
+            &self.displays,
+            &self.clipboard_available,
+            &self.transfer,
+            &self.mic,
+            &self.view_only,
+            &self.diagnostics,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            channel
+                .send(Response::new(cached.clone()))
+                .map_err(|_| Error::other(CLOSED))?;
+        }
+        self.views.insert(view_id, channel);
+        Ok(())
+    }
+
+    pub(super) fn detach(&mut self, view_id: &str) {
+        self.views.remove(view_id);
+    }
+}
+
+pub(super) fn broadcast(hub: &Arc<Mutex<ViewHub>>, bytes: Vec<u8>) -> Result<()> {
+    hub.lock()
+        .map_err(|_| Error::other(CLOSED))?
+        .broadcast(bytes)
+}
+
+fn broadcast_resize(
+    hub: &Arc<Mutex<ViewHub>>,
+    bytes: Vec<u8>,
+    width: u16,
+    height: u16,
+) -> Result<()> {
+    let mut views = hub.lock().map_err(|_| Error::other(CLOSED))?;
+    views.resize(width, height);
+    views.broadcast(bytes)
+}
+
+fn report_driver_error(hub: &Arc<Mutex<ViewHub>>, error: Error) -> Error {
+    use std::io::ErrorKind;
+    let Ok(mut views) = hub.lock() else {
+        return error;
+    };
+    // Handshake failures belong to the setup form. A graceful termination already
+    // supplied a more precise reason, such as a local takeover, to every view.
+    if views.init.is_none() || views.ended {
+        return error;
+    }
+    let reason = match error.kind() {
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::UnexpectedEof
+        | ErrorKind::TimedOut
+        | ErrorKind::NotConnected
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::NetworkDown => TerminationReason::NetworkLoss,
+        _ => TerminationReason::Unknown,
+    };
+    let info = TerminationInfo {
+        reason,
+        retryable: reason.retryable(),
+        detail: reason.as_str().to_owned(),
+    };
+    if reason == TerminationReason::Unknown {
+        // The primary receives the specific protocol error from desktop_open.
+        // An earlier generic end packet would hide it on the connection form.
+        views.detach("primary");
+    }
+    if let Ok(bytes) = packet(8, &info) {
+        let _ = views.broadcast(bytes);
+    }
+    if reason == TerminationReason::NetworkLoss {
+        Error::other(format!("DESKTOP_TERMINATED:{}", reason.as_str()))
+    } else {
+        error
+    }
+}
+
+pub(super) fn emit_termination(hub: &Arc<Mutex<ViewHub>>, info: &TerminationInfo) {
+    if let Ok(bytes) = packet(8, info) {
+        let _ = broadcast(hub, bytes);
+    }
+}
 
 #[derive(Clone, PartialEq, Serialize)]
 struct Display {
@@ -39,7 +299,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{Error, Result},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU16, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tauri::{
@@ -91,10 +354,15 @@ pub(crate) struct Target {
     microphone: bool,
     folder: Option<String>,
     trust: Option<String>,
+    #[serde(default)]
+    view_only: bool,
     password: Zeroizing<String>,
 }
 
-async fn transport(ssh: &SshSessions, target: &Target) -> Result<(Stream, String)> {
+async fn transport(
+    ssh: &SshSessions,
+    target: &Target,
+) -> Result<(Stream, String, Option<std::net::TcpStream>)> {
     let host = target
         .profile
         .host
@@ -126,13 +394,29 @@ async fn transport(ssh: &SshSessions, target: &Target) -> Result<(Stream, String
         Ok((
             Box::new(channel.into_stream()),
             format!("{protocol}/ssh/{label}/{port}"),
+            None,
         ))
     } else {
         let stream = TcpStream::connect((host.as_str(), port))
             .await
-            .map_err(|_| Error::other("VNC_CONNECT"))?;
+            .map_err(|err| {
+                #[cfg(target_os = "macos")]
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::EHOSTUNREACH | libc::EACCES | libc::EPERM)
+                ) {
+                    return Error::other("DESKTOP_NETWORK_PERMISSION");
+                }
+                let _ = err;
+                Error::other("VNC_CONNECT")
+            })?;
         stream.set_nodelay(true)?;
-        Ok((Box::new(stream), format!("{protocol}/direct/{host}/{port}")))
+        let observer = rtt::observe(&stream);
+        Ok((
+            Box::new(stream),
+            format!("{protocol}/direct/{host}/{port}"),
+            observer,
+        ))
     }
 }
 
@@ -253,14 +537,33 @@ pub(crate) enum Input {
         enabled: bool,
     },
     #[serde(skip)]
+    ViewOnly {
+        enabled: bool,
+    },
+    #[serde(skip)]
+    RefreshFrame,
+    #[serde(skip)]
     Request(Vec<u8>),
 }
 
 impl Input {
+    pub(crate) fn blocked_in_view_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Key { .. }
+                | Self::Pointer { .. }
+                | Self::Clipboard { .. }
+                | Self::ReceiveFiles
+                | Self::Offer(_)
+                | Self::Microphone { enabled: true }
+                | Self::Sharing { enabled: true }
+        )
+    }
+
     fn encode(self, bytes: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::Request(message) => bytes.extend(message),
-            Self::Sharing { .. } => {}
+            Self::Sharing { .. } | Self::ViewOnly { .. } | Self::RefreshFrame => {}
             Self::Key { down, keysym, .. } => {
                 bytes.extend([4, down as u8, 0, 0]);
                 bytes.extend(keysym.to_be_bytes());
@@ -281,24 +584,67 @@ impl Input {
     }
 }
 
-struct Session {
-    protocol: Protocol,
-    tx: mpsc::Sender<Vec<Input>>,
+pub(crate) struct Session {
+    pub(crate) protocol: Protocol,
+    security: &'static str,
+    pub(crate) connection_id: String,
+    pub(crate) ssh_session: Option<String>,
+    pub(crate) view_only: Arc<AtomicBool>,
+    pub(crate) views: Arc<Mutex<ViewHub>>,
+    pub(crate) tx: mpsc::Sender<Vec<Input>>,
     ack: Arc<Notify>,
-    cancel: Option<oneshot::Sender<()>>,
+    cancel: Option<oneshot::Sender<TerminationReason>>,
+}
+
+impl Session {
+    pub(crate) fn is_view_only(&self) -> bool {
+        self.view_only.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
-pub(crate) struct Sessions(Mutex<HashMap<String, Session>>);
+pub(crate) struct Sessions(pub(crate) Mutex<HashMap<String, Session>>);
 
 impl Sessions {
     pub(crate) fn shutdown(&self) {
         if let Ok(mut map) = self.0.lock() {
             for session in map.values_mut() {
-                // Dropping the sender wakes desktop_open even during a handshake.
-                session.cancel.take();
+                if let Some(cancel) = session.cancel.take() {
+                    let _ = cancel.send(TerminationReason::UserDisconnect);
+                }
             }
         }
+    }
+
+    pub(crate) fn dependents_of_ssh(&self, ssh_session_id: &str) -> Vec<String> {
+        let Ok(map) = self.0.lock() else {
+            return Vec::new();
+        };
+        map.iter()
+            .filter(|(_, s)| s.ssh_session.as_deref() == Some(ssh_session_id))
+            .map(|(id, s)| {
+                if s.connection_id.is_empty() {
+                    id.clone()
+                } else {
+                    format!("{id}:{}", s.connection_id)
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn disconnect_by_ssh_session(&self, ssh_session_id: &str) -> Vec<String> {
+        let mut closed = Vec::new();
+        if let Ok(mut map) = self.0.lock() {
+            for (id, session) in map.iter_mut() {
+                if session.ssh_session.as_deref() == Some(ssh_session_id) {
+                    closed.push(id.clone());
+                    if let Some(cancel) = session.cancel.take() {
+                        let _ = cancel.send(TerminationReason::TunnelLost);
+                    }
+                }
+            }
+        }
+        closed
     }
 }
 
@@ -309,29 +655,32 @@ async fn await_consumer(ack: &Notify) -> Result<()> {
         .map_err(|_| Error::other(CLOSED))
 }
 
-fn request(desktop: &Desktop, full: bool) -> Vec<u8> {
+fn request_rect(width: u16, height: u16, full: bool) -> Vec<u8> {
     let mut bytes = vec![3, (!full) as u8, 0, 0, 0, 0];
-    bytes.extend(desktop.width.to_be_bytes());
-    bytes.extend(desktop.height.to_be_bytes());
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
     bytes
+}
+
+fn request(desktop: &Desktop, full: bool) -> Vec<u8> {
+    request_rect(desktop.width, desktop.height, full)
 }
 
 async fn run(
     stream: Stream,
     mut desktop: Desktop,
     fingerprint: Option<String>,
-    output: Channel<Response>,
+    views: Arc<Mutex<ViewHub>>,
+    view_only: Arc<AtomicBool>,
     ack: Arc<Notify>,
     tx: mpsc::Sender<Vec<Input>>,
     mut input: mpsc::Receiver<Vec<Input>>,
+    observer: Option<std::net::TcpStream>,
 ) -> Result<()> {
     let (reader, mut writer) = tokio::io::split(stream);
-    let mut reader = BufReader::new(reader);
-    let send = |bytes| {
-        output
-            .send(Response::new(bytes))
-            .map_err(|_| Error::other(CLOSED))
-    };
+    // Count encoded RFB bytes consumed, excluding prefetch and expanded RGBA pixels.
+    let mut reader = BufReader::new(reader).take(u64::MAX);
+    let send = |bytes: Vec<u8>| broadcast(&views, bytes);
     let mut init = vec![1];
     init.extend(desktop.width.to_be_bytes());
     init.extend(desktop.height.to_be_bytes());
@@ -339,14 +688,43 @@ async fn run(
         init.extend(pin.as_bytes());
     }
     send(init)?;
+    send(packet(
+        10,
+        &ViewOnlyState {
+            view_only: view_only.load(Ordering::Acquire),
+        },
+    )?)?;
+    let mut diag = DiagnosticsTracker::new();
+    let mut tick = DiagnosticsTracker::timer();
+    let fb_width = AtomicU16::new(desktop.width);
+    let fb_height = AtomicU16::new(desktop.height);
     writer.write_all(&request(&desktop, true)).await?;
-    let sharing = std::sync::atomic::AtomicBool::new(false);
+    let sharing = AtomicBool::new(false);
     let receive = async {
         loop {
-            let full = match reader.read_u8().await? {
+            // Only race the first byte. Dropping an in-progress rectangle read would
+            // desynchronize the RFB stream. Incremental requests can stay idle indefinitely.
+            let kind = tokio::select! {
+                _ = tick.tick() => {
+                    diag.record_bytes((u64::MAX - reader.limit()) as usize);
+                    reader.set_limit(u64::MAX);
+                    send(packet(9, &diag.sample(observer.as_ref()))?)?;
+                    await_consumer(&ack).await?;
+                    continue;
+                }
+                kind = reader.read_u8() => kind?,
+            };
+            let full = match kind {
                 0 => {
                     let (frame, resized) = desktop.update(&mut reader).await?;
-                    send(frame)?;
+                    fb_width.store(desktop.width, Ordering::Release);
+                    fb_height.store(desktop.height, Ordering::Release);
+                    diag.record_frame();
+                    if resized {
+                        broadcast_resize(&views, frame, desktop.width, desktop.height)?;
+                    } else {
+                        send(frame)?;
+                    }
                     Some(resized)
                 }
                 2 => continue, // Bell
@@ -358,7 +736,7 @@ async fn run(
                     }
                     let mut bytes = vec![2; length + 1];
                     reader.read_exact(&mut bytes[1..]).await?;
-                    if !sharing.load(std::sync::atomic::Ordering::Acquire) {
+                    if view_only.load(Ordering::Acquire) || !sharing.load(Ordering::Acquire) {
                         continue;
                     }
                     send(bytes)?;
@@ -380,22 +758,62 @@ async fn run(
         }
     };
     let transmit = async {
+        let mut held = std::collections::BTreeSet::new();
+        let mut drag = None;
         while let Some(events) = input.recv().await {
             let mut bytes = Vec::new();
             for event in events {
+                let locked = view_only.load(Ordering::Acquire);
                 match event {
+                    Input::ViewOnly { enabled } => {
+                        view_only.store(enabled, Ordering::Release);
+                        if enabled {
+                            sharing.store(false, Ordering::Release);
+                            // The native lock can overtake key-up or pointer-up in any view.
+                            for keysym in std::mem::take(&mut held) {
+                                Input::Key {
+                                    down: false,
+                                    keysym,
+                                    scan: None,
+                                }
+                                .encode(&mut bytes)?;
+                            }
+                            if let Some((x, y)) = drag.take() {
+                                Input::Pointer { mask: 0, x, y }.encode(&mut bytes)?;
+                            }
+                            writer.write_all(&bytes).await?;
+                            bytes.clear();
+                        }
+                        send(packet(10, &ViewOnlyState { view_only: enabled })?)?;
+                    }
+                    Input::RefreshFrame => {
+                        let w = fb_width.load(Ordering::Acquire);
+                        let h = fb_height.load(Ordering::Acquire);
+                        bytes.extend(request_rect(w, h, true));
+                    }
                     Input::Sharing { enabled } => {
-                        sharing.store(enabled, std::sync::atomic::Ordering::Release)
+                        sharing.store(enabled && !locked, Ordering::Release);
                     }
-                    Input::Clipboard { .. }
-                        if !sharing.load(std::sync::atomic::Ordering::Acquire) =>
-                    {
-                        continue
+                    other if locked && other.blocked_in_view_only() => continue,
+                    Input::Clipboard { .. } if !sharing.load(Ordering::Acquire) => continue,
+                    Input::Key { keysym, down, .. } => {
+                        if down {
+                            held.insert(keysym);
+                        } else {
+                            held.remove(&keysym);
+                        }
+                        event.encode(&mut bytes)?;
                     }
-                    _ => event.encode(&mut bytes)?,
+                    Input::Pointer { mask, x, y } => {
+                        drag = (mask != 0).then_some((x, y));
+                        event.encode(&mut bytes)?;
+                    }
+                    other => other.encode(&mut bytes)?,
                 }
             }
-            writer.write_all(&bytes).await?;
+            if !bytes.is_empty() {
+                writer.write_all(&bytes).await?;
+            }
         }
         Ok(())
     };
@@ -440,8 +858,11 @@ pub(crate) async fn desktop_open(
     output: Channel<Response>,
 ) -> std::result::Result<(), String> {
     let (tx, input) = mpsc::channel(32);
-    let (cancel, cancelled) = oneshot::channel();
+    let (cancel, cancelled) = oneshot::channel::<TerminationReason>();
     let ack = Arc::new(Notify::new());
+    let initial_view_only = target.view_only || target.profile.preferences.view_only;
+    let view_only = Arc::new(AtomicBool::new(initial_view_only));
+    let views = ViewHub::new(output, initial_view_only);
     {
         let mut map = sessions.0.lock().map_err(|_| CLOSED)?;
         if map.contains_key(&id) || map.len() >= 10 {
@@ -451,15 +872,51 @@ pub(crate) async fn desktop_open(
             id.clone(),
             Session {
                 protocol: target.profile.protocol,
+                security: match (
+                    target.profile.preferences.rsa,
+                    target.ssh_session.is_some(),
+                    target.profile.tls,
+                ) {
+                    (RsaMode::Encrypted, _, _) => "rsa",
+                    (RsaMode::LoginOnly, _, _) => "sshRsa",
+                    (_, true, true) => "sshTls",
+                    (_, true, false) => "ssh",
+                    (_, false, true) => "tls",
+                    (_, false, false) => "plain",
+                },
+                connection_id: target.profile.id.clone(),
+                ssh_session: target.ssh_session.clone(),
+                view_only: view_only.clone(),
+                views: views.clone(),
                 tx: tx.clone(),
                 ack: ack.clone(),
                 cancel: Some(cancel),
             },
         );
     }
+    let views_for_conn = views.clone();
+    let view_only_for_conn = view_only.clone();
     let connection = async {
-        crate::account::require(&app).await.map_err(Error::other)?;
         let mut target = target;
+        if initial_view_only {
+            target.folder = None;
+            target.microphone = false;
+        }
+        if !target.profile.id.is_empty() {
+            let conn_id = target.profile.id.clone();
+            let needs_repair = storage::blocking(app.clone(), move |storage| {
+                match storage.connection_record(&conn_id) {
+                    Ok(conn) => Ok(conn.repair_issue.is_some()),
+                    Err("SSH_HOST_NOT_FOUND") => Ok(false),
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            .map_err(Error::other)?;
+            if needs_repair {
+                return Err(Error::other("CONNECTION_NEEDS_REPAIR"));
+            }
+        }
         target
             .profile
             .validate()
@@ -469,7 +926,7 @@ pub(crate) async fn desktop_open(
                 .await
                 .map_err(Error::other)?;
         }
-        let (stream, endpoint) = timeout(CONNECT_TIMEOUT, transport(&ssh, &target))
+        let (stream, endpoint, observer) = timeout(CONNECT_TIMEOUT, transport(&ssh, &target))
             .await
             .map_err(|_| Error::other("VNC_TIMEOUT"))??;
         match target.profile.protocol {
@@ -480,7 +937,18 @@ pub(crate) async fn desktop_open(
                 )
                 .await
                 .map_err(|_| Error::other("VNC_TIMEOUT"))??;
-                run(stream, desktop, fingerprint, output, ack, tx, input).await
+                run(
+                    stream,
+                    desktop,
+                    fingerprint,
+                    views_for_conn,
+                    view_only_for_conn,
+                    ack,
+                    tx,
+                    input,
+                    observer,
+                )
+                .await
             }
             Protocol::Rdp => {
                 // Keep synchronous bitmap decoding off Tokio's I/O workers. Dropping
@@ -490,28 +958,33 @@ pub(crate) async fn desktop_open(
                 let result = tokio::task::spawn_blocking(move || {
                     tokio::runtime::Handle::current().block_on(async move {
                         tokio::select! {
-                            result = rdp::run(app, stream, endpoint, target, output, ack, input) => result,
+                            result = rdp::run(app, stream, observer, endpoint, target, views_for_conn, view_only_for_conn, ack, input) => result,
                             _ = stopped => Ok(()),
                         }
                     })
-                }).await.map_err(|_| Error::other(CLOSED))?;
+                })
+                .await
+                .map_err(|_| Error::other(CLOSED))?;
                 drop(stop);
                 result
             }
         }
     };
-    let expiry = async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            if let Err(code) = crate::account::require(&app).await {
-                break Error::other(code);
+    let result = tokio::select! {
+        result = connection => result.map_err(|error| report_driver_error(&views, error)),
+        reason = cancelled => {
+            let reason = reason.unwrap_or(TerminationReason::UserDisconnect);
+            emit_termination(&views, &TerminationInfo {
+                reason,
+                retryable: reason.retryable(),
+                detail: reason.as_str().to_owned(),
+            });
+            if reason == TerminationReason::UserDisconnect {
+                Ok(())
+            } else {
+                Err(Error::other(format!("DESKTOP_TERMINATED:{}", reason.as_str())))
             }
         }
-    };
-    let result = tokio::select! {
-        result = connection => result,
-        _ = cancelled => Ok(()),
-        error = expiry => Err(error),
     };
     sessions.0.lock().map_err(|_| CLOSED)?.remove(&id);
     result.map_err(|e| e.to_string())
@@ -526,15 +999,18 @@ pub(crate) async fn desktop_input(
     if events.len() > 128 {
         return Err("VNC_LIMIT".into());
     }
-    let tx = {
+    let (tx, is_view_only) = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
         let session = map.get(&id).ok_or(CLOSED)?;
         if matches!(events.as_slice(), [Input::Ack]) {
             session.ack.notify_one();
             return Ok(());
         }
-        session.tx.clone()
+        (session.tx.clone(), session.is_view_only())
     };
+    if is_view_only && events.iter().any(Input::blocked_in_view_only) {
+        return Err("DESKTOP_VIEW_ONLY".into());
+    }
     if events
         .iter()
         .any(|event| matches!(event, Input::Clipboard { text } if text.len() > MAX_TEXT))
@@ -545,13 +1021,97 @@ pub(crate) async fn desktop_input(
 }
 
 #[tauri::command]
+pub(crate) async fn desktop_set_view_only(
+    sessions: State<'_, Sessions>,
+    id: String,
+    enabled: bool,
+) -> std::result::Result<bool, String> {
+    set_view_only(&sessions, &id, enabled).await
+}
+
+async fn set_view_only(
+    sessions: &Sessions,
+    id: &str,
+    enabled: bool,
+) -> std::result::Result<bool, String> {
+    let (tx, lock) = {
+        let map = sessions.0.lock().map_err(|_| CLOSED)?;
+        let session = map.get(id).ok_or(CLOSED)?;
+        (session.tx.clone(), session.view_only.clone())
+    };
+    // Each protocol owns its teardown. Block new input before scheduling the lock,
+    // and let the driver reopen input only when it reaches the unlock in order.
+    if enabled {
+        lock.store(true, Ordering::Release);
+    }
+    tx.send(vec![Input::ViewOnly { enabled }])
+        .await
+        .map_err(|_| CLOSED.to_owned())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub(crate) async fn desktop_attach_view(
+    window: tauri::WebviewWindow,
+    sessions: State<'_, Sessions>,
+    id: String,
+    view_id: String,
+    output: Channel<Response>,
+) -> std::result::Result<(), String> {
+    if !windows::belongs_to_session(window.label(), &id) {
+        return Err("DESKTOP_WINDOW_INVALID".into());
+    }
+    let (tx, hub) = {
+        let map = sessions.0.lock().map_err(|_| CLOSED)?;
+        let session = map.get(&id).ok_or(CLOSED)?;
+        session
+            .views
+            .lock()
+            .map_err(|_| CLOSED)?
+            .attach(view_id.clone(), output)
+            .map_err(|_| CLOSED)?;
+        (session.tx.clone(), Arc::downgrade(&session.views))
+    };
+    // Closing a native window can destroy the webview without Vue unmounting.
+    // Remove this exact attachment even if the user reopens the same window label.
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            if let Some(hub) = hub.upgrade() {
+                if let Ok(mut views) = hub.lock() {
+                    views.detach(&view_id);
+                }
+            }
+        }
+    });
+    tx.send(vec![Input::RefreshFrame])
+        .await
+        .map_err(|_| CLOSED.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn desktop_detach_view(
+    sessions: State<'_, Sessions>,
+    id: String,
+    view_id: String,
+) -> std::result::Result<(), String> {
+    if let Ok(map) = sessions.0.lock() {
+        if let Some(session) = map.get(&id) {
+            if let Ok(mut views) = session.views.lock() {
+                views.detach(&view_id);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) fn desktop_close(
     sessions: State<'_, Sessions>,
     id: String,
 ) -> std::result::Result<(), String> {
     if let Some(session) = sessions.0.lock().map_err(|_| CLOSED)?.get_mut(&id) {
         if let Some(cancel) = session.cancel.take() {
-            let _ = cancel.send(());
+            let _ = cancel.send(TerminationReason::UserDisconnect);
         }
     }
     Ok(())

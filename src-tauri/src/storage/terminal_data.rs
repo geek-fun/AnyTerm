@@ -153,7 +153,7 @@ pub(crate) async fn remember_terminal_command(
         let tx = storage.db.transaction().map_err(|_| DB_ERROR)?;
         tx.execute(
             "INSERT INTO terminal_history (host_name, command, host_id)
-             SELECT name, ?2, id FROM hosts WHERE id = ?1",
+             SELECT h.name, ?2, c.id FROM connections c JOIN host_records h ON h.id = c.host_id WHERE c.id = ?1",
             params![connection_id, command],
         )
         .map_err(|_| DB_ERROR)?;
@@ -190,12 +190,10 @@ mod tests {
     fn migrates_and_reopens_terminal_data_without_losing_host_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("storage.db");
-        let db = open_db(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(crate::storage::SCHEMA).unwrap();
         db.execute_batch(
-            "DROP TABLE terminal_snippets; DROP TABLE terminal_history;
-             DROP TABLE sftp_bookmarks; DROP TABLE sftp_transfers;
-             DROP TABLE desktop_certificates; DROP TABLE desktop_profiles;
-             UPDATE schema_version SET version = 6;
+            "INSERT INTO schema_version VALUES (1, 6);
              INSERT INTO host_groups VALUES ('g', 'Existing group');",
         )
         .unwrap();

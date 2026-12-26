@@ -133,7 +133,7 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
         }}</span>
       </Button>
     </DialogTrigger>
-    <DialogContent class="session-activity">
+    <DialogContent mobile="page" class="session-activity">
       <DialogHeader>
         <DialogTitle>{{ $t('continuity.title') }}</DialogTitle>
         <DialogDescription class="truncate"

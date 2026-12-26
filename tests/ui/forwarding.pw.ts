@@ -68,6 +68,13 @@ test('saved rules restore into a terminal tab and a failed start can be retried'
   await start.focus();
   await page.keyboard.press('Space');
   await expect(dialog.getByText('Listening', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('.session-tab-close').click();
+  const warning = page.getByRole('dialog', { name: 'Disconnect shared SSH transport?' });
+  await expect(warning).toContainText('1 running port forward(s)');
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('ssh_disconnect');
+  await forwarding.click();
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Remove rule' }).click();
@@ -113,12 +120,9 @@ test('compact Chinese editor asks for explicit non-loopback consent', async ({ p
   });
 });
 
-test('a restricted policy keeps saved rules and warns before a direct connection', async ({
-  page,
-}) => {
+test('signed-out users can start forwarding and keep their SSH jump route', async ({ page }) => {
   await page.addInitScript(installDesktopFixture, {
     ultimate: false,
-    routeAllowed: false,
     jumpHost: true,
   });
   await page.goto('/');
@@ -129,18 +133,18 @@ test('a restricted policy keeps saved rules and warns before a direct connection
 
   await page.getByRole('button', { name: 'Port forwarding' }).click();
   const dialog = page.getByRole('dialog', { name: 'Port forwarding' });
-  await expect(
-    dialog.getByText('Starting forwarding rules requires an active Ultimate subscription.'),
-  ).toBeVisible();
+  await expect(dialog).not.toContainText(/Ultimate|Sign in with GEEKFUN/);
   await dialog.getByRole('button', { name: 'Add rule' }).click();
   await dialog.getByLabel('Target host').fill('127.0.0.1');
   await dialog.locator('#forwarding-target-port').fill('5432');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Close Example host' }).click();
-  await page.getByRole('link', { name: 'Browse hosts' }).click();
+  await expect(page.locator('#home-add-item')).toBeFocused();
 
   await page.getByRole('button', { name: 'Actions for host Example host' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
@@ -150,11 +154,19 @@ test('a restricted policy keeps saved rules and warns before a direct connection
   await page.getByRole('option', { name: 'Fixture jump' }).click();
   await editor.getByRole('button', { name: 'Add', exact: true }).click();
   await editor.getByRole('button', { name: 'Test SSH' }).click();
-  await expect(editor.getByText(/saved route is skipped/)).toBeVisible();
+  await expect(editor.getByText(/saved route is skipped/)).toHaveCount(0);
   await expect(editor.getByText('Connection test succeeded.')).toBeVisible();
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await connect.click();
-  await expect(page.getByText(/saved route is skipped/)).toBeVisible();
+  await expect(page.getByText(/saved route is skipped/)).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'ssh_test_connection')?.[1],
+    ),
+  ).toMatchObject({ args: { routeHops: ['jump-1'] } });
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'get_anyterm_account',
+  );
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 });
 
@@ -182,9 +194,15 @@ test('an ordered route can be reordered by keyboard and a saved fingerprint can 
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   expect(
     await page.evaluate(
-      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host')?.[1],
+      () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host_record')?.[1],
     ),
-  ).toMatchObject({ host: { routeHops: ['jump-2', 'jump-1'], useSystemProxy: true } });
+  ).toMatchObject({
+    host: {
+      connections: [
+        expect.objectContaining({ routeHops: ['jump-2', 'jump-1'], useSystemProxy: true }),
+      ],
+    },
+  });
 });
 
 test('a second terminal shows the same listener and takes ownership when the first closes', async ({
@@ -205,8 +223,8 @@ test('a second terminal shows the same listener and takes ownership when the fir
 
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'New terminal session' }).click();
-  await page.getByRole('menuitem', { name: 'Example host' }).click();
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('menuitem', { name: /Example host/ }).click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   const forwarding = page.getByRole('button', { name: 'Port forwarding' });
   await forwarding.click();
@@ -219,6 +237,7 @@ test('a second terminal shows the same listener and takes ownership when the fir
     page.locator('.terminal-pane[data-focused="true"] .xterm-helper-textarea'),
   ).toBeFocused();
   await page.getByRole('button', { name: 'Close Example host' }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
   await forwarding.click();
   await expect(dialog.getByText('Running in this tab')).toBeVisible();
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click();

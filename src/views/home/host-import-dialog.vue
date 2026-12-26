@@ -1,6 +1,7 @@
 <template>
   <Dialog :open="show" @update:open="setOpen">
     <DialogContent
+      mobile="page"
       :show-close="!pending"
       class="max-h-[calc(100dvh-2rem)] overflow-y-auto"
       @close-auto-focus="onClose"
@@ -59,18 +60,20 @@
       <p v-if="error" role="alert" class="text-sm text-destructive-text">{{ error }}</p>
       <p class="sr-only" role="status">{{ pending ? $t(`hostLibrary.${pending}`) : '' }}</p>
       <DialogFooter class="flex-wrap">
-        <Button variant="outline" :disabled="!!pending" @click="setOpen(false)">
+        <Button variant="outline" data-page-cancel :disabled="!!pending" @click="setOpen(false)">
           {{ $t('dialogOps.cancel') }}
         </Button>
-        <Button
-          id="host-import-submit"
-          :disabled="!!pending || !canImport"
-          :pending="pending === 'importing'"
-          :pending-label="$t('hostLibrary.importing')"
-          @click="save"
+        <DialogPageAction
+          ><Button
+            id="host-import-submit"
+            :disabled="!!pending || !canImport"
+            :pending="pending === 'importing'"
+            :pending-label="$t('hostLibrary.importing')"
+            @click="save"
+          >
+            {{ $t('hostLibrary.importHosts') }}
+          </Button></DialogPageAction
         >
-          {{ $t('hostLibrary.importHosts') }}
-        </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>
@@ -82,6 +85,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogPageAction,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -130,11 +134,23 @@ const selectedHosts = computed(
   () => archive.value?.hosts.filter(host => selected.value.has(host.id)) ?? [],
 );
 const missingJump = computed(() => {
+  const owners = new Map<string, HostArchive['hosts'][number]>();
+  for (const host of archive.value?.hosts ?? []) {
+    if (!host.connections?.length) owners.set(host.id, host);
+    for (const conn of host.connections ?? []) {
+      if (conn.protocol === 'ssh') owners.set(conn.id, host);
+    }
+  }
   for (const host of selectedHosts.value) {
-    const missing = host.routeHops?.find(id => !selected.value.has(id));
-    if (missing) {
-      const jump = archive.value?.hosts.find(entry => entry.id === missing);
-      return { host: host.name, jump: jump?.name ?? missing };
+    const dependencies = host.connections?.length
+      ? host.connections.flatMap(conn => [
+          ...(conn.routeHops ?? []),
+          ...(conn.desktopSshConnectionId ? [conn.desktopSshConnectionId] : []),
+        ])
+      : (host.routeHops ?? []);
+    for (const id of dependencies) {
+      const jump = owners.get(id);
+      if (!jump || !selected.value.has(jump.id)) return { host: host.name, jump: jump?.name ?? id };
     }
   }
   return null;

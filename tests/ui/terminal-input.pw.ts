@@ -148,7 +148,9 @@ test('touch input uses one committed edit, virtual modifiers and application arr
   await page.setViewportSize({ width: 820, height: 580 });
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
   await connect(page);
-  await expect(draft(page)).toBeVisible();
+  await expect(draft(page)).toBeHidden();
+  await expect(live(page)).toBeFocused();
+  await button(page, 'Command Mode').click();
   await draft(page).fill('pwd');
   await draft(page).press('Enter');
   expect(await writes(page)).toEqual([]);
@@ -227,10 +229,7 @@ test('compact Chinese touch layout keeps the draft in view and respects reduced 
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
-  await page
-    .getByRole('button', { name: /Example host/ })
-    .first()
-    .click();
+  await page.getByRole('button', { name: /连接 Example host/ }).click();
   const editor = page.getByRole('textbox', { name: '命令草稿' });
   await expect(editor).toBeEnabled();
   await editor.fill('中文');
@@ -255,6 +254,7 @@ test('mobile submission keeps the keyboard target and protects later non-cancell
   await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'iPad' }));
   await connect(page);
   await output(page, prompt);
+  await button(page, 'Command Mode').click();
   await draft(page).fill('pwd');
   await page.evaluate(() => window.anytermFixture.defer('ssh_write'));
   await button(page, 'Run').click();
@@ -298,9 +298,9 @@ test('queued drafts never follow a tab change or an intervening change in paste 
   await output(page, '\x1b[6n');
   await expect.poll(() => writes(page)).toHaveLength(2);
   await button(page, 'Insert').click();
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.evaluate(() => window.anytermFixture.settle('ssh_write'));
-  await page.getByRole('link', { name: 'Terminal', exact: true }).click();
+  await page.locator('.session-tab-select').click();
   await expect(draft(page)).toHaveValue('pwd');
   expect(await writes(page)).toHaveLength(2);
 });

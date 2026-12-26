@@ -34,6 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libasound2-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends openssl tigervnc-standalone-server tigervnc-common xterm x11-xserver-utils xclip xdotool xfonts-base
       - name: install frontend dependencies
         run: npm ci
       - run: npm run lint:check
@@ -71,17 +72,24 @@ jobs:
           "ANYTERM_WSL_TEST_ROOTFS=$rootfs" >> $env:GITHUB_ENV
       - name: Test mobile account state, file retries and terminal schemes
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- mobile_account_state:: sftp::queue:: terminal_schemes::
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- mobile_account_state:: sftp::queue:: sftp::copy:: terminal_schemes::
       - name: Test native local terminals
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --locked local_terminal::
       - name: Test remote desktop protocols
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --locked desktop::
-      - name: Test native host imports on Windows
-        if: matrix.os == 'windows-latest'
+      - name: Verify RDP sign-in, remote input, files, images and text on loopback
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 3
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib desktop::rdp::loopback::rdp_input_and_clipboard_round_trip -- --exact --ignored
+      - name: Verify live VNC input, display changes and clipboard on an isolated display
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 3
+        run: bash scripts/test-desktop-vnc.sh
+      - name: Test native host imports, migrations and access policies
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked host_transfer::
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_system:: host_transfer:: storage::unified:: storage::tests::upgrading_v13
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

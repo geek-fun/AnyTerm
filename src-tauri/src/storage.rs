@@ -20,23 +20,14 @@ use zeroize::Zeroizing;
 
 pub(crate) mod assistant_data;
 pub(crate) mod terminal_data;
+pub(crate) mod unified;
 pub(crate) mod vault_files;
-
-pub(crate) const DESKTOP_SCHEMA: &str = "CREATE TABLE desktop_certificates (
-    endpoint TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
-);
-CREATE TABLE desktop_profiles (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
-    host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL,
-    tls INTEGER NOT NULL, ssh_host_id TEXT REFERENCES hosts(id) ON DELETE RESTRICT,
-    keychain_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
-    resolution TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}'
-);";
 
 pub(crate) const DB_ERROR: &str = "STORAGE_UNAVAILABLE";
 const DB_FILENAME: &str = "anyterm.db";
-const DB_VERSION: u32 = 12;
-const SCHEMA: &str = "
+const DB_VERSION: u32 = 14;
+#[cfg(test)]
+pub(crate) const SCHEMA: &str = "
 CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
 CREATE TABLE keychains (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, kind TEXT NOT NULL
@@ -150,7 +141,7 @@ UPDATE schema_version SET version = 6 WHERE id = 1;";
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum AuthMethod {
     #[default]
@@ -241,19 +232,20 @@ pub(crate) struct HostDetails {
     pub ssh_options: Vec<String>,
     #[serde(default)]
     pub ai_prompt: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_permissions: Option<String>,
-}
-
-const HOST_COLUMNS: &str =
-    "id, name, host, port, username, secret_id, auth_method, identity_file, agent_socket, agent_identity,
-     (SELECT name FROM host_groups WHERE id = hosts.group_id),
-     (SELECT json_group_array(tags.name ORDER BY tags.name)
-        FROM host_tags JOIN tags ON tags.id = host_tags.tag_id WHERE host_id = hosts.id),
-     color, icon, keepalive_seconds, ssh_options, ai_prompt, ai_permissions";
-
-fn read_json_array(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
-    serde_json::from_str(row.get_ref(column)?.as_str()?).map_err(|_| rusqlite::Error::InvalidQuery)
+    #[serde(default)]
+    pub host_id: Option<String>,
+    #[serde(default)]
+    pub host_name: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operating_system: Option<String>,
+    #[serde(default)]
+    pub repair_issue: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -310,42 +302,6 @@ fn read_kind(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<SecretK
     }
 }
 
-fn read_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
-    Ok(Host {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        target: HostTarget {
-            host: row.get(2)?,
-            port: row.get(3)?,
-            username: row.get(4)?,
-            secret_id: row.get(5)?,
-            auth_method: match row.get_ref(6)?.as_str()? {
-                "password" => AuthMethod::Password,
-                "savedKey" => AuthMethod::SavedKey,
-                "keyFile" => AuthMethod::KeyFile,
-                "agent" => AuthMethod::Agent,
-                "keyboardInteractive" => AuthMethod::KeyboardInteractive,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            },
-            identity_file: row.get(7)?,
-            agent_socket: row.get(8)?,
-            agent_identity: row.get(9)?,
-            route_hops: Vec::new(),
-            use_system_proxy: false,
-            keepalive_seconds: row.get(14)?,
-        },
-        details: HostDetails {
-            group: row.get(10)?,
-            tags: read_json_array(row, 11)?,
-            color: row.get(12)?,
-            icon: row.get(13)?,
-            ssh_options: read_json_array(row, 15)?,
-            ai_prompt: row.get(16)?,
-            ai_permissions: row.get(17)?,
-        },
-    })
-}
-
 fn read_keychain(row: &rusqlite::Row<'_>) -> rusqlite::Result<Keychain> {
     let id: String = row.get(4)?;
     let id = Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -385,7 +341,14 @@ fn open_db(path: &Path) -> Result<Connection> {
         )
         .map_err(|_| DB_ERROR)?;
     if tables == 0 {
-        tx.execute_batch(SCHEMA).map_err(|_| DB_ERROR)?;
+        tx.execute_batch(unified::SCHEMA_V14)
+            .map_err(|_| DB_ERROR)?;
+        tx.execute_batch(terminal_data::SCHEMA)
+            .map_err(|_| DB_ERROR)?;
+        tx.execute_batch(unified::SFTP_SCHEMA_V13)
+            .map_err(|_| DB_ERROR)?;
+        tx.execute_batch(assistant_data::SCHEMA)
+            .map_err(|_| DB_ERROR)?;
         tx.execute("INSERT INTO schema_version VALUES (1, ?1)", [DB_VERSION])
             .map_err(|_| DB_ERROR)?;
     }
@@ -399,61 +362,83 @@ fn open_db(path: &Path) -> Result<Connection> {
     if !(1..=DB_VERSION).contains(&version) {
         return Err("STORAGE_SCHEMA_UNSUPPORTED");
     }
-    if version == 1 {
-        tx.execute_batch(MIGRATE_V1).map_err(|_| DB_ERROR)?;
-    }
-    if version <= 2 {
-        tx.execute_batch(MIGRATE_V2).map_err(|_| DB_ERROR)?;
-    }
-    if version <= 3 {
-        tx.execute_batch(MIGRATE_V3).map_err(|_| DB_ERROR)?;
-        if tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|_| DB_ERROR)?
-        {
-            return Err(DB_ERROR);
+    if tables != 0 {
+        if version == 1 {
+            tx.execute_batch(MIGRATE_V1).map_err(|_| DB_ERROR)?;
         }
-    }
-    if version <= 4 {
-        tx.execute_batch(MIGRATE_V4).map_err(|_| DB_ERROR)?;
-    }
-    if version <= 5 {
-        tx.execute_batch(MIGRATE_V5).map_err(|_| DB_ERROR)?;
-    }
-    if tables == 0 || version <= 6 {
-        tx.execute_batch(terminal_data::SCHEMA)
+        if version <= 2 {
+            tx.execute_batch(MIGRATE_V2).map_err(|_| DB_ERROR)?;
+        }
+        if version <= 3 {
+            tx.execute_batch(MIGRATE_V3).map_err(|_| DB_ERROR)?;
+            if tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| DB_ERROR)?
+            {
+                return Err(DB_ERROR);
+            }
+        }
+        if version <= 4 {
+            tx.execute_batch(MIGRATE_V4).map_err(|_| DB_ERROR)?;
+        }
+        if version <= 5 {
+            tx.execute_batch(MIGRATE_V5).map_err(|_| DB_ERROR)?;
+        }
+        if version <= 6 {
+            tx.execute_batch(terminal_data::SCHEMA)
+                .map_err(|_| DB_ERROR)?;
+        }
+        if version <= 7 {
+            tx.execute_batch(crate::sftp::SCHEMA)
+                .map_err(|_| DB_ERROR)?;
+        }
+        if version <= 8 {
+            assistant_data::migrate_v8(&tx)?;
+        }
+        if version <= 9 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS desktop_certificates (
+                    endpoint TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS desktop_profiles (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
+                    host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL,
+                    tls INTEGER NOT NULL, ssh_host_id TEXT REFERENCES hosts(id) ON DELETE RESTRICT,
+                    keychain_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
+                    resolution TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}'
+                );",
+            )
             .map_err(|_| DB_ERROR)?;
-    }
-    if tables == 0 || version <= 7 {
-        tx.execute_batch(crate::sftp::SCHEMA)
+        }
+        if version == 10
+            && !tx
+                .column_exists(None, "desktop_profiles", "preferences")
+                .map_err(|_| DB_ERROR)?
+        {
+            tx.execute_batch(
+                "ALTER TABLE desktop_profiles ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'",
+            )
             .map_err(|_| DB_ERROR)?;
-    }
-    if tables == 0 {
-        tx.execute_batch(assistant_data::SCHEMA)
-            .map_err(|_| DB_ERROR)?;
-    } else if version <= 8 {
-        assistant_data::migrate_v8(&tx)?;
-    }
-    if tables == 0 || version <= 9 {
-        tx.execute_batch(DESKTOP_SCHEMA).map_err(|_| DB_ERROR)?;
-    }
-    if tables != 0 && version == 10 {
-        tx.execute_batch(
-            "ALTER TABLE desktop_profiles ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'",
-        )
-        .map_err(|_| DB_ERROR)?;
-    }
-    if (tables == 0 || version < 12)
-        && !tx
-            .column_exists(None, "terminal_history", "host_id")
-            .map_err(|_| DB_ERROR)?
-    {
-        tx.execute_batch("ALTER TABLE terminal_history ADD COLUMN host_id TEXT")
-            .map_err(|_| DB_ERROR)?;
+        }
+        if version < 12
+            && !tx
+                .column_exists(None, "terminal_history", "host_id")
+                .map_err(|_| DB_ERROR)?
+        {
+            tx.execute_batch("ALTER TABLE terminal_history ADD COLUMN host_id TEXT")
+                .map_err(|_| DB_ERROR)?;
+        }
+        if version < 13 {
+            unified::migrate_v12_to_v13(&tx)?;
+        }
+        if version < 14 {
+            tx.execute_batch("ALTER TABLE host_records ADD COLUMN operating_system TEXT")
+                .map_err(|_| DB_ERROR)?;
+        }
     }
     if tables == 0 || version < DB_VERSION {
         tx.execute(
@@ -510,54 +495,11 @@ impl Storage {
     }
 
     pub(crate) fn hosts(&self) -> Result<Vec<Host>> {
-        let mut statement = self
-            .db
-            .prepare(&format!(
-                "SELECT {HOST_COLUMNS} FROM hosts ORDER BY name, id"
-            ))
-            .map_err(|_| DB_ERROR)?;
-        let rows = statement.query_map([], read_host).map_err(|_| DB_ERROR)?;
-        rows.map(|row| self.read_route(row.map_err(|_| DB_ERROR)?))
-            .collect()
+        self.ssh_hosts_view()
     }
 
     pub(crate) fn host(&self, id: &str) -> Result<Host> {
-        let host = self
-            .db
-            .query_row(
-                &format!("SELECT {HOST_COLUMNS} FROM hosts WHERE id = ?1"),
-                [id],
-                read_host,
-            )
-            .optional()
-            .map_err(|_| DB_ERROR)?
-            .ok_or("SSH_HOST_NOT_FOUND")?;
-        self.read_route(host)
-    }
-
-    fn read_route(&self, mut host: Host) -> Result<Host> {
-        let mut statement = self
-            .db
-            .prepare(
-                "SELECT hop_kind, ref_id FROM route_hops WHERE owner_id = ?1 ORDER BY position",
-            )
-            .map_err(|_| DB_ERROR)?;
-        let mut rows = statement.query([&host.id]).map_err(|_| DB_ERROR)?;
-        while let Some(row) = rows.next().map_err(|_| DB_ERROR)? {
-            match row
-                .get_ref(0)
-                .and_then(|value| Ok(value.as_str()?))
-                .map_err(|_| DB_ERROR)?
-            {
-                "ssh_host" => host
-                    .target
-                    .route_hops
-                    .push(row.get(1).map_err(|_| DB_ERROR)?),
-                "proxy_system" => host.target.use_system_proxy = true,
-                _ => return Err("SSH_ROUTE_UNSUPPORTED"),
-            }
-        }
-        Ok(host)
+        self.ssh_host_view(id)
     }
 
     fn save_host(&mut self, mut host: Host) -> Result<()> {
@@ -581,7 +523,8 @@ impl Storage {
         }
         self.db
             .execute(
-                "UPDATE hosts SET ai_permissions = ?1 WHERE id = ?2",
+                "UPDATE connections SET ai_permissions = ?1, revision = revision + 1, updated_at = unixepoch()
+                 WHERE id = ?2 AND protocol = 'ssh'",
                 params![ai_permissions, host_id],
             )
             .map_err(|_| DB_ERROR)?;
@@ -637,28 +580,103 @@ impl Storage {
             serde_json::from_str::<crate::terminal_context::AiPermissionPolicy>(raw_perm)
                 .map_err(|_| "SSH_HOST_INVALID")?;
         }
+        let existing_host_id: Option<String> = tx
+            .query_row(
+                "SELECT host_id FROM connections WHERE id = ?1",
+                [&host.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DB_ERROR)?;
+        let parent_host_id = existing_host_id
+            .or_else(|| details.host_id.clone())
+            .unwrap_or_else(|| unified::deterministic_id("host-from-ssh", &host.id));
+        let host_display_name = details
+            .host_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(host.name.trim());
+        let environment = details
+            .environment
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         tx.execute(
-            "INSERT INTO hosts (id, name, host, port, username, secret_id, auth_method, identity_file,
-                agent_socket, agent_identity, group_id, color, icon, keepalive_seconds, ssh_options,
-                ai_prompt, ai_permissions)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-            ON CONFLICT (id) DO UPDATE SET name = excluded.name, host = excluded.host,
-            port = excluded.port, username = excluded.username, secret_id = excluded.secret_id,
-            auth_method = excluded.auth_method, identity_file = excluded.identity_file,
-            agent_socket = excluded.agent_socket, agent_identity = excluded.agent_identity,
-            group_id = excluded.group_id, color = excluded.color, icon = excluded.icon,
-            keepalive_seconds = excluded.keepalive_seconds, ssh_options = excluded.ssh_options,
-            ai_prompt = excluded.ai_prompt, ai_permissions = excluded.ai_permissions",
+            "INSERT INTO host_records (id, name, address, environment, group_id, color, icon, operating_system)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (id) DO UPDATE SET
+                name = excluded.name,
+                address = excluded.address,
+                environment = COALESCE(excluded.environment, host_records.environment),
+                operating_system = CASE WHEN host_records.address = excluded.address
+                    THEN COALESCE(excluded.operating_system, host_records.operating_system)
+                    ELSE excluded.operating_system END,
+                group_id = excluded.group_id,
+                color = excluded.color,
+                icon = excluded.icon,
+                revision = host_records.revision + 1,
+                updated_at = unixepoch()",
             params![
-                host.id, host.name, target.host, target.port, target.username, target.secret_id,
-                target.auth_method.name(), target.identity_file, target.agent_socket,
-                target.agent_identity, group, details.color, details.icon, target.keepalive_seconds,
-                ssh_options, ai_prompt, ai_permissions
+                parent_host_id,
+                host_display_name,
+                target.host,
+                environment,
+                group,
+                details.color,
+                details.icon,
+                details.operating_system.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             ],
         )
         .map_err(|_| DB_ERROR)?;
-        tx.execute("DELETE FROM host_tags WHERE host_id = ?1", [&host.id])
-            .map_err(|_| DB_ERROR)?;
+
+        tx.execute(
+            "INSERT INTO connections (
+                id, host_id, label, protocol, host_override, port, username, secret_id,
+                auth_method, identity_file, agent_socket, agent_identity, keepalive_seconds,
+                ssh_options, ai_prompt, ai_permissions, repair_issue
+            ) VALUES (?1, ?2, ?3, 'ssh', NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)
+            ON CONFLICT (id) DO UPDATE SET
+                host_id = excluded.host_id,
+                label = excluded.label,
+                port = excluded.port,
+                username = excluded.username,
+                secret_id = excluded.secret_id,
+                auth_method = excluded.auth_method,
+                identity_file = excluded.identity_file,
+                agent_socket = excluded.agent_socket,
+                agent_identity = excluded.agent_identity,
+                keepalive_seconds = excluded.keepalive_seconds,
+                ssh_options = excluded.ssh_options,
+                ai_prompt = excluded.ai_prompt,
+                ai_permissions = excluded.ai_permissions,
+                revision = connections.revision + 1,
+                updated_at = unixepoch()",
+            params![
+                host.id,
+                parent_host_id,
+                details.label.as_deref().unwrap_or(""),
+                target.port,
+                target.username,
+                target.secret_id,
+                target.auth_method.name(),
+                target.identity_file,
+                target.agent_socket,
+                target.agent_identity,
+                target.keepalive_seconds,
+                ssh_options,
+                ai_prompt,
+                ai_permissions,
+            ],
+        )
+        .map_err(|_| DB_ERROR)?;
+
+        tx.execute(
+            "DELETE FROM host_record_tags WHERE host_id = ?1",
+            [&parent_host_id],
+        )
+        .map_err(|_| DB_ERROR)?;
         for name in details
             .tags
             .iter()
@@ -671,8 +689,8 @@ impl Storage {
             )
             .map_err(|_| DB_ERROR)?;
             tx.execute(
-                "INSERT OR IGNORE INTO host_tags SELECT ?1, id FROM tags WHERE name = ?2",
-                params![host.id, name],
+                "INSERT OR IGNORE INTO host_record_tags SELECT ?1, id FROM tags WHERE name = ?2",
+                params![parent_host_id, name],
             )
             .map_err(|_| DB_ERROR)?;
         }
@@ -734,7 +752,11 @@ impl Storage {
                 if owner == Some(id.as_str()) || !seen.insert(id) {
                     return Err("SSH_JUMP_CYCLE");
                 }
-                let mut target = self.host(id)?.target;
+                let host = self.host(id)?;
+                if host.details.repair_issue.is_some() {
+                    return Err("CONNECTION_NEEDS_REPAIR");
+                }
+                let mut target = host.target;
                 target.route_hops.clear();
                 target.use_system_proxy = false;
                 Ok(target)
@@ -870,7 +892,8 @@ impl Storage {
         // fails, the existing references stay usable and orphans are collected on unlock.
         let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
         tx.execute("INSERT INTO keychains (id, name, username, kind) VALUES (?1, ?2, ?3, ?4)
-            ON CONFLICT (id) DO UPDATE SET name = excluded.name, username = excluded.username, kind = excluded.kind",
+            ON CONFLICT (id) DO UPDATE SET name = excluded.name, username = excluded.username, kind = excluded.kind,
+            revision = keychains.revision + 1, updated_at = unixepoch()",
             params![input.id, input.name, input.username, kind_name(input.kind)]).map_err(|_| DB_ERROR)?;
         if !same_kind {
             tx.execute(
@@ -906,7 +929,7 @@ impl Storage {
     fn desktop_uses_keychain(&self, id: &str) -> Result<bool> {
         self.db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM desktop_profiles WHERE keychain_id = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM connections WHERE secret_id = ?1 AND protocol IN ('rdp', 'vnc'))",
                 [id],
                 |row| row.get(0),
             )
@@ -921,7 +944,7 @@ impl Storage {
         let in_use: bool = self
             .db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM hosts WHERE secret_id = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM connections WHERE secret_id = ?1)",
                 [id],
                 |row| row.get(0),
             )
@@ -929,6 +952,23 @@ impl Storage {
         if in_use {
             return Err("SSH_KEYCHAIN_IN_USE");
         }
+        let rev: i64 = self
+            .db
+            .query_row("SELECT revision FROM keychains WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| DB_ERROR)?
+            .unwrap_or(1);
+        self.db
+            .execute(
+                "INSERT INTO sync_tombstones (entity_type, entity_id, revision, deleted_at)
+                 VALUES ('keychain', ?1, ?2, unixepoch())
+                 ON CONFLICT (entity_type, entity_id) DO UPDATE SET
+                    revision = excluded.revision, deleted_at = excluded.deleted_at",
+                params![id, rev + 1],
+            )
+            .map_err(|_| DB_ERROR)?;
         self.db
             .execute("DELETE FROM keychains WHERE id = ?1", [id])
             .map_err(|_| DB_ERROR)?;
@@ -1227,7 +1267,7 @@ pub(crate) fn record_connection(app: AppHandle, host_id: String) {
             storage
                 .db
                 .execute(
-                    "INSERT INTO connection_history (host_id) SELECT id FROM hosts WHERE id = ?1",
+                    "INSERT INTO connection_history (host_id) SELECT id FROM connections WHERE id = ?1",
                     [host_id],
                 )
                 .map_err(|_| DB_ERROR)?;
@@ -1403,18 +1443,68 @@ pub(crate) async fn remove_host(
         if used {
             return Err("SSH_JUMP_IN_USE");
         }
-        let desktop_route: bool = storage.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM desktop_profiles WHERE ssh_host_id = ?1)",
-            [&id], |row| row.get(0),
-        ).map_err(|_| DB_ERROR)?;
+        let desktop_route: bool = storage
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM connections WHERE desktop_ssh_connection_id = ?1)",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DB_ERROR)?;
         if desktop_route {
             return Err("DESKTOP_HOST_IN_USE");
         }
-        storage
+        let parent: Option<(String, i64)> = storage
             .db
-            .execute("DELETE FROM hosts WHERE id = ?1", [id])
+            .query_row(
+                "SELECT host_id, revision FROM connections WHERE id = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
             .map_err(|_| DB_ERROR)?;
-        Ok(())
+        let tx = storage.db.transaction().map_err(|_| DB_ERROR)?;
+        if let Some((parent_id, rev)) = parent {
+            tx.execute(
+                "INSERT INTO sync_tombstones (entity_type, entity_id, revision, deleted_at)
+                 VALUES ('connection', ?1, ?2, unixepoch())
+                 ON CONFLICT (entity_type, entity_id) DO UPDATE SET
+                    revision = excluded.revision, deleted_at = excluded.deleted_at",
+                params![&id, rev + 1],
+            )
+            .map_err(|_| DB_ERROR)?;
+            tx.execute("DELETE FROM connections WHERE id = ?1", [&id])
+                .map_err(|_| DB_ERROR)?;
+            let remaining: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM connections WHERE host_id = ?1",
+                    [&parent_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| DB_ERROR)?;
+            if remaining == 0 {
+                let hrev: i64 = tx
+                    .query_row(
+                        "SELECT revision FROM host_records WHERE id = ?1",
+                        [&parent_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| DB_ERROR)?
+                    .unwrap_or(1);
+                tx.execute(
+                    "INSERT INTO sync_tombstones (entity_type, entity_id, revision, deleted_at)
+                     VALUES ('host', ?1, ?2, unixepoch())
+                     ON CONFLICT (entity_type, entity_id) DO UPDATE SET
+                        revision = excluded.revision, deleted_at = excluded.deleted_at",
+                    params![&parent_id, hrev + 1],
+                )
+                .map_err(|_| DB_ERROR)?;
+                tx.execute("DELETE FROM host_records WHERE id = ?1", [&parent_id])
+                    .map_err(|_| DB_ERROR)?;
+            }
+        }
+        tx.commit().map_err(|_| DB_ERROR)
     })
     .await?;
     drop(hosts);
@@ -1468,13 +1558,45 @@ mod tests {
     const FIXTURE: &str = "plain-schema-regression-fixture";
 
     #[test]
-    fn upgrading_desktop_profiles_keeps_existing_hosts_and_disables_new_devices() {
+    fn upgrading_v13_preserves_host_metadata_without_guessing_a_system() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DB_FILENAME);
         let db = open_db(&path).unwrap();
         db.execute_batch(
-            "ALTER TABLE desktop_profiles DROP COLUMN preferences;
-            UPDATE schema_version SET version=10;
+            "ALTER TABLE host_records DROP COLUMN operating_system;
+             UPDATE schema_version SET version = 13;
+             INSERT INTO host_records (id, name, address, icon, favorite, revision)
+             VALUES ('h', 'Windows proxy', 'proxy.example.test', 'cloud', 1, 7);",
+        )
+        .unwrap();
+        drop(db);
+        let db = open_db(&path).unwrap();
+        let row: (String, bool, i64, Option<String>) = db.query_row(
+            "SELECT icon, favorite, revision, operating_system FROM host_records WHERE id = 'h'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        ).unwrap();
+        assert_eq!(row, ("cloud".to_owned(), true, 7, None));
+    }
+
+    #[test]
+    fn upgrading_desktop_profiles_keeps_existing_hosts_and_disables_new_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(terminal_data::SCHEMA).unwrap();
+        db.execute_batch(crate::sftp::SCHEMA).unwrap();
+        db.execute_batch(assistant_data::SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO schema_version VALUES (1, 10);
+            CREATE TABLE desktop_certificates (endpoint TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
+            CREATE TABLE desktop_profiles (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
+                host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL,
+                tls INTEGER NOT NULL, ssh_host_id TEXT REFERENCES hosts(id) ON DELETE RESTRICT,
+                keychain_id TEXT REFERENCES keychains(id) ON DELETE RESTRICT,
+                resolution TEXT NOT NULL
+            );
             INSERT INTO desktop_profiles(id,name,protocol,host,port,username,tls,resolution)
             VALUES('p','Existing','rdp','example.test',3389,'operator',1,'1600x900');",
         )
@@ -1483,13 +1605,13 @@ mod tests {
         let db = open_db(&path).unwrap();
         let json: String = db
             .query_row(
-                "SELECT preferences FROM desktop_profiles WHERE host='example.test'",
+                "SELECT c.desktop_preferences FROM connections c JOIN host_records h ON h.id = c.host_id WHERE h.address='example.test'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        let prefs: crate::desktop::Preferences = serde_json::from_str(&json).unwrap();
-        assert!(!prefs.span && !prefs.sound && prefs.rsa == crate::desktop::RsaMode::Off);
+        let prefs: unified::DesktopPreferences = serde_json::from_str(&json).unwrap();
+        assert!(!prefs.span && !prefs.sound && prefs.rsa == unified::DesktopRsaMode::Off);
     }
 
     #[test]
@@ -1606,7 +1728,7 @@ mod tests {
 
         let db = open_db(&path).unwrap();
         let (password, key): (String, String) = db.query_row(
-            "SELECT (SELECT auth_method FROM hosts WHERE id = 'old'), (SELECT auth_method FROM hosts WHERE id = 'key')",
+            "SELECT (SELECT auth_method FROM connections WHERE id = 'old'), (SELECT auth_method FROM connections WHERE id = 'key')",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
@@ -1621,15 +1743,14 @@ mod tests {
         assert_eq!(forwarding_flags, (false, false));
         let bindings: i64 = db
             .query_row(
-                "SELECT (SELECT count(*) FROM host_tags WHERE host_id = 'old') +
-                    (SELECT count(*) FROM connection_history WHERE host_id = 'old')",
+                "SELECT count(*) FROM connection_history WHERE host_id = 'old'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(bindings, 2);
+        assert_eq!(bindings, 1);
         db.execute(
-            "UPDATE hosts SET secret_id = NULL, auth_method = 'agent' WHERE id = 'old'",
+            "UPDATE connections SET secret_id = NULL, auth_method = 'agent' WHERE id = 'old'",
             [],
         )
         .unwrap();
@@ -1669,7 +1790,8 @@ mod tests {
             legacy_provider_absent: false,
         };
         let storage = open();
-        storage.db.execute("INSERT INTO hosts (id,name,host,port,username,auth_method) VALUES ('fixture','Fixture','example.test',22,'test','agent')",[]).unwrap();
+        storage.db.execute("INSERT INTO host_records (id,name,address) VALUES ('h-fixture','Fixture','example.test')", []).unwrap();
+        storage.db.execute("INSERT INTO connections (id,host_id,protocol,port,username,auth_method) VALUES ('fixture','h-fixture','ssh',22,'test','agent')",[]).unwrap();
         let legacy = BTreeMap::from([("fixture".into(), Grant::default())]);
         assert!(resolve_mcp_grants(&storage, &legacy).unwrap().is_empty());
         drop(storage);
@@ -1739,6 +1861,7 @@ mod tests {
             tags: vec!["app".to_owned(), "linux".to_owned(), "app".to_owned()],
             color: Some("teal".to_owned()),
             icon: Some("cloud".to_owned()),
+            operating_system: Some("Ubuntu 24.04".into()),
             ssh_options: vec!["FutureDirective preserved".to_owned()],
             ai_prompt: Some("Ubuntu 24.04 web node".to_owned()),
             ai_permissions: Some(
@@ -1747,6 +1870,7 @@ mod tests {
                 ))
                 .unwrap(),
             ),
+            ..HostDetails::default()
         };
         storage.save_host(target).unwrap();
         assert_eq!(
@@ -1781,6 +1905,10 @@ mod tests {
         assert_eq!(target.details.tags, ["app", "linux"]);
         assert_eq!(target.details.color.as_deref(), Some("teal"));
         assert_eq!(target.details.icon.as_deref(), Some("cloud"));
+        assert_eq!(
+            target.details.operating_system.as_deref(),
+            Some("Ubuntu 24.04")
+        );
         assert_eq!(target.details.ssh_options, ["FutureDirective preserved"]);
         assert_eq!(
             target.details.ai_prompt.as_deref(),

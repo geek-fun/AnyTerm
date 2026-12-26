@@ -38,11 +38,13 @@ pub(crate) type HostCredentials = (HostIdentity, SshCredentials);
 pub(crate) async fn saved_session(
     app: &AppHandle,
     id: String,
-    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
-        let saved = storage.host(&id)?.target;
-        resolve_chain(storage, Some(&id), saved, allow_jumps)
+        let host = storage.host(&id)?;
+        if host.details.repair_issue.is_some() {
+            return Err("CONNECTION_NEEDS_REPAIR");
+        }
+        resolve_chain(storage, Some(&id), host.target)
     })
     .await
 }
@@ -51,14 +53,9 @@ fn resolve_chain(
     storage: &mut storage::Storage,
     id: Option<&str>,
     target: HostTarget,
-    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, &'static str> {
     storage.require_unlocked()?;
-    let mut chain = if allow_jumps {
-        storage.jump_targets(id, &target.route_hops)?
-    } else {
-        Vec::new()
-    };
+    let mut chain = storage.jump_targets(id, &target.route_hops)?;
     chain.push(target);
     let mut hops: Vec<HostCredentials> = chain
         .into_iter()
@@ -92,7 +89,11 @@ fn resolve_chain(
 
 pub(crate) fn review_identity(app: &AppHandle, id: &str) -> Result<HostIdentity, String> {
     storage::with(app, |storage| {
-        let saved = storage.host(id)?.target;
+        let host = storage.host(id)?;
+        if host.details.repair_issue.is_some() {
+            return Err("CONNECTION_NEEDS_REPAIR");
+        }
+        let saved = host.target;
         let username = storage.ssh_credentials(&saved)?.username;
         let jump_chain = storage
             .jump_targets(Some(id), &saved.route_hops)?
@@ -150,10 +151,16 @@ pub(crate) async fn authentication(
     app: &AppHandle,
     id: Option<String>,
     target: HostTarget,
-    allow_jumps: bool,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
-        resolve_chain(storage, id.as_deref(), target, allow_jumps)
+        if let Some(id) = id.as_deref() {
+            match storage.connection_record(id) {
+                Ok(c) if c.repair_issue.is_some() => return Err("CONNECTION_NEEDS_REPAIR"),
+                Err(e) if e != "SSH_HOST_NOT_FOUND" => return Err(e),
+                _ => {}
+            }
+        }
+        resolve_chain(storage, id.as_deref(), target)
     })
     .await
 }

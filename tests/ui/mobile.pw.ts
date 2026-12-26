@@ -1,3 +1,4 @@
+import { focusStep } from './keyboard';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -33,17 +34,21 @@ test('phone retains separate SSH drafts across host navigation and rotation', as
   await connect(page);
   const draft = page.getByRole('textbox', { name: 'Command draft' });
   await draft.fill('echo first');
-  await button(page, 'New terminal session').tap();
+  await button(page, 'New session').tap();
   await page.getByRole('menuitem', { name: 'Example host' }).tap();
-  await expect(page.locator('.session-tab')).toHaveCount(2);
+  await expect(button(page, 'Open tabs (2)')).toBeVisible();
   await expect(draft).toHaveValue('');
   await draft.fill('echo second');
   await page.getByRole('link', { name: 'Browse hosts' }).tap();
-  await expect(button(page, 'Open Example host')).toBeVisible();
-  await page.getByRole('link', { name: 'Terminal', exact: true }).tap();
+  await expect(button(page, 'Choose SSH connection for Example host')).toBeVisible();
+  await button(page, 'Open tabs (2)').tap();
+  const sheet = page.locator('.tab-picker[data-mobile-surface="sheet"]');
+  await expect(sheet).toBeVisible();
+  await sheet.locator('.picker-select').last().tap();
   await expect(draft).toHaveValue('echo second');
   await page.setViewportSize({ width: 844, height: 390 });
-  await page.locator('.session-tab-select').first().tap();
+  await button(page, 'Open tabs (2)').tap();
+  await sheet.locator('.picker-select').first().tap();
   await expect(draft).toHaveValue('echo first');
   await expect(draft).toBeInViewport({ ratio: 1 });
   expect(
@@ -80,6 +85,7 @@ for (const accept of [true, false]) {
       await launch(page, { sshAuthentication: 'hostKey' });
       await button(page, 'Connect to Example host').tap();
       const prompt = page.getByRole('dialog');
+      await expect(prompt).not.toHaveAttribute('data-mobile-surface', 'sheet');
       await expect(prompt.locator('code')).toHaveText('SHA256:fixture-key');
       await prompt
         .getByRole('button', { name: accept ? 'Trust and save' : 'Cancel', exact: true })
@@ -102,7 +108,7 @@ for (const accept of [true, false]) {
     },
   );
 }
-test('touch selection opens the existing terminal copy menu', async ({ page }) => {
+test('touch selection opens the existing terminal copy menu', async ({ page, browserName }) => {
   await launch(page);
   await connect(page);
   const screen = page.locator('.xterm-screen');
@@ -111,15 +117,35 @@ test('touch selection opens the existing terminal copy menu', async ({ page }) =
   await expect(page.locator('.xterm-rows')).toContainText('selection test');
   const rect = await screen.boundingBox();
   if (!rect) throw Error('Terminal not laid out');
-  const session = await page.context().newCDPSession(page);
-  const start = { x: rect.x + 5, y: rect.y + 8 };
-  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
-  await page.waitForTimeout(500);
-  await session.send('Input.dispatchTouchEvent', {
-    type: 'touchMove',
-    touchPoints: [{ ...start, x: start.x + 72 }],
-  });
-  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  if (browserName === 'chromium') {
+    const session = await page.context().newCDPSession(page);
+    const start = { x: rect.x + 5, y: rect.y + 8 };
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+    await page.waitForTimeout(500);
+    await session.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ ...start, x: start.x + 72 }],
+    });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    // WebKit has no CDP touch injector. Drive the same long-press handlers with touch coordinates.
+    await screen.evaluate(async target => {
+      const rect = target.getBoundingClientRect();
+      const fire = (type: string, offset: number) => {
+        const point = { clientX: rect.x + offset, clientY: rect.y + 8 };
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.assign(event, {
+          touches: type === 'touchend' ? [] : [point],
+          changedTouches: [point],
+        });
+        target.dispatchEvent(event);
+      };
+      fire('touchstart', 5);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      fire('touchmove', 77);
+      fire('touchend', 77);
+    });
+  }
   await expect(
     page.locator('.terminal-context-menu').getByText('Copy', { exact: true }),
   ).toBeVisible();
@@ -134,7 +160,8 @@ test('in-app login, registration and recovery stay reachable on a narrow phone',
   await expect(sheet.locator('input[type=password]')).toBeVisible();
   await sheet.getByText('Forgot password?').tap();
   await expect(button(page, 'Send reset link')).toBeVisible();
-  await sheet.locator('.dialog-close-button').tap();
+  await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
+  await expect(sheet.locator('input[type=password]')).toBeVisible();
   await button(page, 'Create account').tap();
   await expect(sheet.locator('button[aria-pressed=true]')).toHaveText('Create account');
   await expect(sheet.locator('input[type=email]')).toBeVisible();
@@ -147,6 +174,141 @@ test.describe('tablet', () => {
   test.use({
     viewport: { width: 834, height: 1050 },
     userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
+  });
+  test('iPad sends live input to the focused SSH tab and keeps drafting opt-in per pane', async ({
+    page,
+  }) => {
+    await launch(page);
+    await connect(page);
+    const live = page.locator('.terminal-pane[data-focused=true] .xterm-helper-textarea');
+    const draft = page.getByRole('textbox', { name: 'Command draft' });
+    const writes = () =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([command]) => command === 'ssh_write')
+          .map(([, args]) => args as { sessionId: string; data: string }),
+      );
+    await expect(draft).toHaveCount(0);
+    await expect(live).toBeFocused();
+    await page.keyboard.type('a');
+    await expect.poll(writes).toHaveLength(1);
+    await button(page, 'Command Mode').tap();
+    await draft.fill('still editing');
+    await button(page, 'New session').tap();
+    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await expect(page.locator('.session-tab-select')).toHaveCount(2);
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(draft).toHaveCount(0);
+    await expect(live).toBeFocused();
+    await page.keyboard.type('b');
+    await expect.poll(writes).toHaveLength(2);
+    const [first, second] = await writes();
+    expect(first.data).toBe('a');
+    expect(second.data).toBe('b');
+    expect(first.sessionId).not.toBe(second.sessionId);
+    await page.setViewportSize({ width: 520, height: 840 });
+    await expect(button(page, 'Command Mode')).toBeVisible();
+    await expect(draft).toHaveCount(0);
+    await page.setViewportSize({ width: 1180, height: 768 });
+    await page.locator('.session-tab-select').first().tap();
+    await expect(draft).toHaveValue('still editing');
+    await page.locator('.session-tab-close').first().tap();
+    await expect(page.locator('.session-tab-select')).toHaveCount(1);
+    await expect(live).toBeFocused();
+    await page.keyboard.type('c');
+    await expect
+      .poll(writes)
+      .toMatchObject([first, second, { sessionId: second.sessionId, data: 'c' }]);
+  });
+
+  test('iOS offers a deliberate retry after local network access becomes available', async ({
+    page,
+  }) => {
+    await launch(page);
+    await page.evaluate(() => window.anytermFixture.defer('ssh_connect'));
+    await button(page, 'Connect to Example host').tap();
+    await expect
+      .poll(() => page.evaluate(() => window.anytermFixture.calls.includes('ssh_connect')))
+      .toBe(true);
+    await page.evaluate(() =>
+      window.anytermFixture.settle(
+        'ssh_connect',
+        'SSH_CONNECT_FAILED: No route to host (os error 65)',
+      ),
+    );
+    await expect(page.getByRole('alert')).toContainText('Local Network');
+    await button(page, 'Reconnect').tap();
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(page.locator('.session-tab-select')).toHaveCount(1);
+    await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+  });
+
+  test('a mobile vault lock protects live input and restores the same SSH session in place', async ({
+    page,
+  }) => {
+    await launch(page, { hasVaultPassword: true, hasRecovery: true });
+    await connect(page);
+    const field = page.locator('.xterm-helper-textarea');
+    const writes = () =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([cmd]) => cmd === 'ssh_write')
+          .map(([, args]) => (args as { data: string }).data),
+      );
+    await expect(field).toBeFocused();
+    await page.keyboard.type('a');
+    await expect.poll(writes).toEqual(['a']);
+    await page.evaluate(() => window.anytermFixture.lockVault());
+    const password = page.locator('#vault-passphrase');
+    await expect(password).toBeFocused();
+    await expect(field).toBeHidden();
+    await expect(page.locator('.app-main-body')).toHaveJSProperty('inert', true);
+    await field.evaluate(node => {
+      (node as HTMLTextAreaElement).value = 'x';
+      node.dispatchEvent(new InputEvent('input', { data: 'x', bubbles: true }));
+    });
+    await button(page, 'Use Recovery Key').tap();
+    await expect(button(page, 'Choose Recovery Key')).toBeVisible();
+    await button(page, 'Cancel').tap();
+    await password.fill('incorrect');
+    await button(page, 'Unlock vault').tap();
+    await expect(page.getByRole('alert')).toContainText('Could not unlock');
+    await expect(field).toBeHidden();
+    await password.fill('test fixture passphrase');
+    await page.evaluate(() => window.anytermFixture.defer('vault_unlock'));
+    await button(page, 'Unlock vault').tap();
+    await expect(button(page, 'Working…')).toHaveAttribute('aria-busy', 'true');
+    await expect(field).toBeHidden();
+    await page.evaluate(() => window.anytermFixture.settle('vault_unlock'));
+    await expect(field).toBeFocused();
+    await page.keyboard.type('b');
+    await expect.poll(writes).toEqual(['a', 'b']);
+    expect(
+      await page.evaluate(() =>
+        window.anytermFixture.calls.filter(name =>
+          ['ssh_connect', 'ssh_disconnect'].includes(name),
+        ),
+      ),
+    ).toEqual(['ssh_connect']);
+  });
+
+  test('split view changes presentation without losing keychain fields or duplicating Save', async ({
+    page,
+  }) => {
+    await launch(page);
+    await button(page, 'Add keychain').tap();
+    const editor = page.getByRole('dialog', { name: 'Add keychain' });
+    await editor.getByLabel('Keychain name').fill('Rotation');
+    await page.setViewportSize({ width: 520, height: 840 });
+    const compact = page.getByRole('region', { name: 'Add keychain' });
+    await expect(compact.getByLabel('Keychain name')).toHaveValue('Rotation');
+    await expect(compact.locator('.mobile-page-bar button[type=submit]')).toBeVisible();
+    await compact.getByLabel('Username').fill('admin');
+    await page.setViewportSize({ width: 834, height: 1050 });
+    await expect(editor.getByLabel('Username')).toHaveValue('admin');
+    await expect(editor.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1);
+    await expect(editor.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.locator('[data-mobile-surface]')).toHaveCount(0);
   });
   test('keeps account management and device verification inside the app', async ({ page }) => {
     await launch(page, { mobileProfile: true });
@@ -175,7 +337,7 @@ test.describe('tablet', () => {
     await expect(page.locator('.sidebar')).toBeVisible();
     await page.getByRole('link', { name: 'Agents', exact: true }).tap();
     await expect(page.locator('#audit-title')).toBeVisible();
-    await page.getByRole('link', { name: 'Terminal', exact: true }).tap();
+    await page.locator('.session-tab-select').tap();
     await expect(page.locator('.session-tab')).toHaveCount(1);
   });
 });
@@ -221,9 +383,21 @@ test('phone keeps jump hosts and forwarding in the host editor and prevents dupl
   await launch(page, { jumpHost: true });
   await button(page, 'Actions for host Example host').tap();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).tap();
-  const dialog = page.getByRole('dialog', { name: 'Edit host' });
-  await dialog.getByRole('tab', { name: 'Port forwarding' }).tap();
-  await expect(button(page, 'Add rule')).toBeVisible();
+  const host = page.getByRole('region', { name: 'Edit host' });
+  await host.locator('.connection-heading').tap();
+  const dialog = page.getByRole('region', { name: 'SSH connection' });
+  const forwarding = dialog.getByRole('button', { name: 'Port forwarding' });
+  await forwarding.tap();
+  const rules = page.getByRole('region', { name: 'Port forwarding' });
+  await expectFrontPage(page, 'Port forwarding');
+  await rules.getByRole('button', { name: 'Add rule' }).tap();
+  await rules.getByLabel('Listen address').fill('127.0.0.2');
+  await androidBack(page);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).tap();
+  await expect(rules.getByLabel('Listen address')).toHaveValue('127.0.0.2');
+  await androidBack(page);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Discard changes' }).tap();
+  await expect(forwarding).toBeFocused();
   await dialog.getByRole('tab', { name: 'Route', exact: true }).tap();
   await dialog.getByRole('combobox', { name: 'Jump hosts' }).tap();
   await page.getByRole('option', { name: 'Fixture jump' }).tap();
@@ -269,7 +443,7 @@ test('landscape software keyboard preserves multiple PTY rows and restores the s
     .toBeGreaterThanOrEqual(4);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await expect(page.locator('.session-tab')).toHaveCount(1);
+  await expect(button(page, 'Open tabs (1)')).toBeVisible();
 });
 
 for (const importedAuth of ['keyFile', 'agent'] as const) {
@@ -277,7 +451,9 @@ for (const importedAuth of ['keyFile', 'agent'] as const) {
     await launch(page, { importedAuth });
     await button(page, 'Actions for host Example host').tap();
     await page.getByRole('menuitem', { name: 'Edit', exact: true }).tap();
-    const dialog = page.getByRole('dialog', { name: 'Edit host' });
+    const host = page.getByRole('region', { name: 'Edit host' });
+    await host.locator('.connection-heading').tap();
+    const dialog = page.getByRole('region', { name: 'SSH connection' });
     const method = dialog.locator('#conn-method');
     await expect(method).toHaveText(importedAuth === 'agent' ? 'SSH agent' : 'Private key file');
     await expect(dialog.getByText(/SSH agents and local key files/)).toBeVisible();
@@ -285,11 +461,14 @@ for (const importedAuth of ['keyFile', 'agent'] as const) {
       0,
     );
     await expect(button(page, 'Test SSH')).toBeDisabled();
-    await expect(button(page, 'Save')).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Done' }).tap();
+    await expect(host.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await host.locator('.connection-heading').tap();
     await method.tap();
     await page.getByRole('option', { name: 'Password', exact: true }).tap();
     await expect(button(page, 'Test SSH')).toBeEnabled();
-    await expect(button(page, 'Save')).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Done' }).tap();
+    await expect(host.getByRole('button', { name: 'Save' })).toBeEnabled();
     const calls = await page.evaluate(() => window.anytermFixture.calls);
     expect(calls).not.toContain('ssh_pick_key_file');
     expect(calls).not.toContain('ssh_agent_identities');
@@ -298,6 +477,7 @@ for (const importedAuth of ['keyFile', 'agent'] as const) {
 
 test('provider retry and keyboard activation work without reopening the sheet', async ({
   page,
+  browserName,
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
   await launch(page, { mobileGoogle: true });
@@ -326,8 +506,8 @@ test('provider retry and keyboard activation work without reopening the sheet', 
   }
   const register = sheet.locator('button[aria-pressed=false]');
   await register.focus();
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press(focusStep(browserName));
+  await page.keyboard.press(focusStep(browserName, true));
   await expect(register).toBeFocused();
   await expect(register).toHaveCSS('outline-style', 'solid');
   await page.keyboard.press('Enter');
@@ -403,7 +583,7 @@ test('profile refresh recovers sign-in methods and email changes update Settings
   await sheet.locator('input[name=code]').fill('123456');
   await button(page, 'Verify email').tap();
   await expect(sheet.getByText('new@example.test')).toBeVisible();
-  await sheet.locator('.dialog-close-button').tap();
+  await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
   await expect(button(page, 'new@example.test')).toBeVisible();
 });
 
@@ -440,15 +620,41 @@ test('the Chinese host editor explains unsupported authentication on a tablet', 
   await button(page, '主机 Example host 的操作').tap();
   await page.getByRole('menuitem', { name: '编辑', exact: true }).tap();
   const dialog = page.getByRole('dialog', { name: '编辑主机' });
+  await expect(dialog).not.toHaveAttribute('data-mobile-surface', 'page');
   await expect(dialog.getByText(/仅支持桌面端/)).toBeVisible();
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
+});
+
+test('phone adds SSH directly when it is the only supported protocol', async ({ page }) => {
+  await launch(page);
+  await page.locator('#home-add-item').tap();
+  await page.getByRole('menuitem', { name: 'Add host' }).tap();
+  const editor = page.getByRole('region', { name: 'Add host' });
+  const add = editor.getByRole('button', { name: 'Add SSH' });
+  await expect(editor).not.toContainText(/multiple protocols|RDP|VNC|Ultimate/);
+  await add.tap();
+  const details = page.getByRole('region', { name: 'SSH connection' });
+  await expect(details.getByLabel('Username', { exact: true })).toBeFocused();
+  await details.getByRole('button', { name: 'Done' }).tap();
+  await expect(editor.locator('.connection-entry')).toHaveCount(1);
+  await add.tap();
+  await details.getByLabel('Port', { exact: true }).fill('70000');
+  await details.getByRole('button', { name: 'Back' }).tap();
+  await expect(editor.locator('.connection-entry')).toHaveCount(2);
+  await expect(editor.locator('[data-protocol="ssh"]')).toHaveCount(2);
+  await editor.getByLabel('Display name').fill('Build');
+  await editor.getByLabel('Host address').fill('192.0.2.87');
+  await editor.getByRole('button', { name: 'Save', exact: true }).tap();
+  await expect(details.getByRole('alert')).toContainText('65535');
+  await expect(details.getByLabel('Port', { exact: true })).toBeFocused();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_host_record');
 });
 
 test('phone imports only the hosts selected from an explicit OpenSSH file', async ({ page }) => {
   await launch(page, { importHostCount: 5 });
   await page.locator('#home-add-item').tap();
   await page.getByRole('menuitem', { name: 'Import hosts' }).tap();
-  const dialog = page.getByRole('dialog', { name: 'Import hosts' });
+  const dialog = page.getByRole('region', { name: 'Import hosts' });
   await dialog.getByRole('combobox', { name: 'Source' }).tap();
   await expect(page.getByRole('option', { name: 'OpenSSH · ~/.ssh/config' })).toHaveCount(0);
   await page.getByRole('option', { name: 'OpenSSH config file' }).tap();
@@ -463,14 +669,14 @@ test('phone imports only the hosts selected from an explicit OpenSSH file', asyn
   await expect(button(page, 'Connect to Build runner')).toHaveCount(0);
 });
 
-test('a narrow phone keeps credential types, inputs and save actions within the dialog', async ({
+test('a narrow phone keeps credential types, inputs and save actions within the page', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await launch(page);
   const opener = button(page, 'Add keychain');
   await opener.tap();
-  const dialog = page.getByRole('dialog', { name: 'Add keychain' });
+  const dialog = page.getByRole('region', { name: 'Add keychain' });
   const type = dialog.getByRole('combobox', { name: 'Credential type' });
   await expect(type).toHaveText('Username and password');
   for (const name of ['SSH key', 'Key passphrase', 'One-time code', 'Username and password']) {
@@ -482,13 +688,352 @@ test('a narrow phone keeps credential types, inputs and save actions within the 
     await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({
       ratio: 1,
     });
-    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole('button', { name: 'Back' })).toBeInViewport({ ratio: 1 });
     if (name === 'SSH key') {
       await dialog.getByLabel('Key passphrase (optional)').scrollIntoViewIfNeeded();
       await expect(dialog.getByLabel('Key passphrase (optional)')).toBeInViewport({ ratio: 1 });
     }
   }
-  await dialog.getByRole('button', { name: 'Cancel' }).tap();
+  await dialog.getByLabel('Keychain name').fill('Unfinished key');
+  await dialog.getByRole('button', { name: 'Back' }).tap();
+  const discard = page.getByRole('alertdialog');
+  await expect(discard).toBeVisible();
+  await discard.getByRole('button', { name: 'Discard changes' }).tap();
   await expect(dialog).toBeHidden();
   await expect(opener).toBeFocused();
+});
+
+// Hit testing normally skips inactive pages even when they visually cover the current one.
+const expectFrontPage = async (page: Page, name: string) => {
+  const active = page.getByRole('region', { name, exact: true });
+  await expect(active).toBeVisible();
+  await expect
+    .poll(() =>
+      active.evaluate(el => {
+        const style = document.createElement('style');
+        style.textContent = '[data-mobile-surface="page"] { pointer-events: auto !important }';
+        document.head.append(style);
+        try {
+          return (
+            document
+              .elementFromPoint(innerWidth / 2, 24)
+              ?.closest('[data-mobile-surface="page"]') === el
+          );
+        } finally {
+          style.remove();
+        }
+      }),
+    )
+    .toBe(true);
+};
+
+const androidBack = (page: Page) => page.evaluate(() => window.anytermFixture.androidBack());
+
+test('phone pages keep the host draft, apply the new keychain and save the host only once', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await launch(page);
+  await page.locator('#home-add-item').tap();
+  const menu = page.getByRole('menu');
+  await expect(menu).toHaveAttribute('data-mobile-surface', 'sheet');
+  await expect
+    .poll(async () => (await menu.boundingBox())!.y + (await menu.boundingBox())!.height)
+    .toBeCloseTo(844, 0);
+  await menu.getByRole('menuitem', { name: 'Add host' }).tap();
+  const host = page.getByRole('region', { name: 'Add host', exact: true });
+  await expect(host).toHaveAttribute('data-mobile-surface', 'page');
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await expect(host).toBeInViewport({ ratio: 1 });
+  await expect(host).toHaveCSS('width', '390px');
+  await expect(host).toHaveCSS('height', '844px');
+  await host.getByLabel('Display name').fill('Build');
+  await host.getByLabel('Host address').fill('192.0.2.87');
+  await host.getByRole('button', { name: 'Add SSH' }).tap();
+  const ssh = page.getByRole('region', { name: 'SSH connection' });
+  await ssh.getByLabel('Username').fill('ops');
+  await ssh.getByRole('combobox', { name: 'Keychain' }).tap();
+  const picker = page.getByRole('listbox');
+  await expect(picker).toHaveAttribute('data-mobile-surface', 'sheet');
+  await expect(picker.getByRole('option', { name: 'Example keychain' })).toBeInViewport({
+    ratio: 1,
+  });
+  await androidBack(page);
+  await expect(picker).toBeHidden();
+  await expect(ssh.getByLabel('Username')).toHaveValue('ops');
+  await ssh.getByRole('button', { name: 'Add keychain' }).tap();
+  const key = page.getByRole('region', { name: 'Add keychain' });
+  await expectFrontPage(page, 'Add keychain');
+  await key.getByLabel('Keychain name').fill('Build SSH');
+  await key.getByLabel('Username').fill('ops');
+  await key.getByLabel('Password', { exact: true }).fill('fixture-only');
+  await page.setViewportSize({ width: 844, height: 320 });
+  const saveKey = key.getByRole('button', { name: 'Save', exact: true });
+  await expect(saveKey).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => window.anytermFixture.defer('save_keychain'));
+  await saveKey.tap();
+  await expect(key.locator('[aria-busy=true]')).toBeDisabled();
+  await expect(key.getByRole('button', { name: 'Back' })).toBeDisabled();
+  await androidBack(page);
+  await expect(key).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.settle('save_keychain', 'UNAVAILABLE'));
+  await expect(key.getByRole('alert')).toBeVisible();
+  await expect(key.getByLabel('Keychain name')).toHaveValue('Build SSH');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await saveKey.tap();
+  await expect(ssh.getByRole('combobox', { name: 'Keychain' })).toHaveText('Build SSH');
+  await expectFrontPage(page, 'SSH connection');
+  await expect(ssh.getByRole('button', { name: 'Add keychain' })).toBeFocused();
+  await androidBack(page);
+  await expect(host.getByLabel('Display name')).toHaveValue('Build');
+  await expect(host.locator('.connection-heading')).toContainText('ops@192.0.2.87:22');
+  await androidBack(page);
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toContainText('Discard changes?');
+  await confirm.getByRole('button', { name: 'Cancel' }).tap();
+  await host.getByRole('button', { name: 'Save', exact: true }).tap();
+  await expect(host).toBeHidden();
+  await expect(page.locator('.sidebar')).toBeVisible();
+  const args = await page.evaluate(() =>
+    window.anytermFixture.arguments.filter(([cmd]) => cmd === 'save_host_record'),
+  );
+  expect(args).toHaveLength(1);
+  expect(args[0][1]).toMatchObject({
+    host: { name: 'Build', connections: [{ username: 'ops', secretId: expect.any(String) }] },
+  });
+});
+
+test('phone authentication sheet follows the visible keyboard edge and Back cancels without sending', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await launch(page, { sshAuthentication: 'keyboardInteractive' });
+  await button(page, 'Connect to Example host').tap();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet).toHaveAttribute('data-mobile-surface', 'sheet');
+  await expect(sheet).toHaveCSS('animation-name', 'none');
+  await sheet.getByLabel('Remote password').fill('not-sent');
+  await page.setViewportSize({ width: 390, height: 410 });
+  await sheet.getByLabel('Verification code').focus();
+  await expect(sheet.getByLabel('Verification code')).toBeInViewport();
+  await expect
+    .poll(async () => {
+      const box = (await sheet.boundingBox())!;
+      return box.y + box.height;
+    })
+    .toBeCloseTo(410, 0);
+  await androidBack(page);
+  await expect(sheet).toBeHidden();
+  const answers = await page.evaluate(() =>
+    window.anytermFixture.arguments.filter(([cmd]) => cmd === 'ssh_auth_answer'),
+  );
+  expect(answers).toHaveLength(1);
+  expect((answers[0][1] as { answer?: unknown }).answer ?? null).toBeNull();
+});
+
+test('phone setup cannot be bypassed and leaves the generated password step on Back', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
+  await page.goto('/');
+  const setup = page.getByRole('region', { name: 'Set up your credential vault' });
+  await expect(setup).toHaveAttribute('data-mobile-surface', 'page');
+  await androidBack(page);
+  await expect(setup).toBeVisible();
+  await setup.getByRole('button', { name: 'Generate master password' }).tap();
+  const generated = page.getByRole('region', { name: 'Save your master password' });
+  await expect(generated).toBeVisible();
+  await androidBack(page);
+  await expect(setup).toBeVisible();
+  await expect(page.locator('.vault-setup code')).toHaveCount(0);
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_setup');
+});
+
+test('phone security Back returns to devices, then the profile, then Settings', async ({
+  page,
+}) => {
+  await launch(page, { mobileProfile: true });
+  await account(page);
+  const profile = button(page, 'demo@example.test');
+  await profile.tap();
+  await button(page, 'Manage devices').tap();
+  await button(page, 'Sign out other devices').tap();
+  await expect(page.locator('.account-sheet input[type=password]')).toBeVisible();
+  await androidBack(page);
+  await expect(button(page, 'Sign out other devices')).toBeVisible();
+  await androidBack(page);
+  await expect(button(page, 'Manage devices')).toBeVisible();
+  await androidBack(page);
+  await expect(page.locator('.account-sheet')).toBeHidden();
+  await expect(profile).toBeVisible();
+});
+
+test.describe('iPhone', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' });
+  test('only an intentional edge swipe navigates back and a dirty host still needs confirmation', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+    await page.addInitScript(installDesktopFixture, {});
+    await page.goto('/');
+    const opener = page.locator('#home-add-item');
+    await opener.tap();
+    await page.getByRole('menuitem', { name: '添加主机' }).tap();
+    const host = page.getByRole('region', { name: '添加主机' });
+    await host.locator('#conn-name').fill('Build');
+    await host.locator('#add-connection').tap();
+    const swipe = (start: number, end: number, dy = 0) =>
+      page
+        .locator('[data-mobile-surface="page"]')
+        .last()
+        .evaluate(
+          (el, { start, end, dy }) => {
+            // WebKit exposes native touches but does not allow constructing Touch objects.
+            el.dispatchEvent(
+              Object.assign(new Event('touchstart', { bubbles: true }), {
+                touches: [{ identifier: 1, clientX: start, clientY: 220 }],
+              }),
+            );
+            el.dispatchEvent(
+              Object.assign(new Event('touchend', { bubbles: true }), {
+                changedTouches: [{ identifier: 1, clientX: end, clientY: 220 + dy }],
+              }),
+            );
+          },
+          { start, end, dy },
+        );
+    const ssh = page.getByRole('region', { name: 'SSH 连接' });
+    await expect(ssh).toBeVisible();
+    await swipe(90, 210);
+    await swipe(8, 105, 160);
+    await expect(ssh).toBeVisible();
+    await swipe(8, 160);
+    await expect(ssh).toBeHidden();
+    await expect(host.locator('#conn-name')).toHaveValue('Build');
+    await swipe(6, 155);
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('alertdialog')).toBeHidden();
+    await expect(host.locator('#conn-name')).toHaveValue('Build');
+    expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+      'save_host_record',
+    );
+  });
+});
+
+test('Android Back dismisses the switcher, leaves the terminal running and restores Hosts after the last close', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 650 });
+  await launch(page);
+  await connect(page);
+  await expect(page.locator('.sidebar')).toBeHidden();
+  const picker = button(page, 'Open tabs (1)');
+  const sheet = page.locator('.tab-picker[data-mobile-surface="sheet"]');
+  const draft = page.getByRole('textbox', { name: 'Command draft' });
+  await draft.fill('pwd');
+  await picker.tap();
+  await expect(sheet.locator('.picker-select')).toHaveAttribute('aria-pressed', 'true');
+  await androidBack(page);
+  await expect(sheet).toBeHidden();
+  await expect(draft).toHaveValue('pwd');
+  await androidBack(page);
+  await expect(page.locator('.sidebar a')).toHaveCount(4);
+  await expect(page.locator('.home-actions')).toBeVisible();
+  const search = page.getByRole('searchbox');
+  await expect(search).toBeInViewport({ ratio: 1 });
+  const box = (await picker.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.x + box.width).toBeLessThanOrEqual((await search.boundingBox())!.x);
+  await page.getByRole('link', { name: 'Agents', exact: true }).tap();
+  await picker.tap();
+  await expect(sheet.locator('.picker-select')).toHaveAttribute('aria-pressed', 'false');
+  await sheet.locator('.picker-select').tap();
+  await expect(draft).toHaveValue('pwd');
+  await page.getByRole('link', { name: 'Browse hosts' }).tap();
+  await picker.tap();
+  const close = sheet.getByRole('button', { name: 'Close Example host' });
+  await expect(close).toBeInViewport({ ratio: 1 });
+  expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await close.tap();
+  await expect(picker).toHaveCount(0);
+  await expect(page.locator('.sidebar')).toBeVisible();
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Home');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.anytermFixture.calls.filter(cmd => cmd === 'ssh_disconnect').length,
+      ),
+    )
+    .toBe(1);
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.calls.filter(cmd => cmd === 'ssh_connect').length,
+    ),
+  ).toBe(1);
+});
+
+test('mobile quick connect is reachable without an open tab and never exposes a local shell or remote desktop', async ({
+  page,
+}) => {
+  await launch(page);
+  const create = button(page, 'New session');
+  await create.tap();
+  await expect(page.getByRole('menuitem', { name: /Default shell|Remote desktop/ })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
+  const dialog = page.getByRole('dialog', { name: /Quick connect/ });
+  await expect(dialog).toHaveAttribute('data-mobile-surface', 'sheet');
+  await androidBack(page);
+  await expect(create).toBeFocused();
+  await create.tap();
+  await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
+  await dialog.getByLabel('Host', { exact: true }).fill('dev.example');
+  await dialog.getByLabel('Username').fill('ops');
+  await dialog.getByRole('button', { name: 'Connect', exact: true }).tap();
+  await expect(button(page, 'Open tabs (1)')).toBeVisible();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_host_record');
+  await button(page, 'Close dev.example').tap();
+  await expect(page.locator('.home-actions')).toBeVisible();
+});
+
+test('a narrow phone keeps tabs, transfers and tools separate during an upload', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await launch(page, {
+    initialTransfers: [
+      {
+        id: 'sample',
+        hostId: 'host-1',
+        host: 'example.test',
+        direction: 'upload',
+        status: 'running',
+        local: '/sample.txt',
+        remote: '/sample.txt',
+        bytes: 0,
+        total: 10,
+        error: null,
+      },
+    ],
+  });
+  await connect(page);
+  const header = page.getByRole('banner');
+  const targets = await header
+    .locator('button:visible, a:visible')
+    .evaluateAll(els => els.map(el => el.getBoundingClientRect()).sort((a, b) => a.x - b.x));
+  for (const [index, target] of targets.entries()) {
+    expect(target.x).toBeGreaterThanOrEqual(targets[index - 1]?.right ?? 0);
+    expect(target.right).toBeLessThanOrEqual(320);
+  }
+  await button(page, 'Session tools').tap();
+  await expect(page.getByRole('menuitem', { name: 'Toggle Assistant panel' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await button(page, 'Close Example host').tap();
+  await expect(page.locator('#workspace-switcher')).toHaveCount(0);
+  await button(page, 'Transfers').tap();
+  await expect(page.locator('.transfer-popover')).toContainText('sample.txt');
 });

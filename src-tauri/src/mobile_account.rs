@@ -574,7 +574,6 @@ pub(crate) struct Runtime(std::sync::Mutex<Option<Plan>>);
 
 pub(crate) fn invalidate(app: &AppHandle) {
     *app.state::<Runtime>().0.lock().unwrap() = None;
-    app.state::<crate::agent::Runtime>().cancel_all();
 }
 
 async fn plan(vault: &mut Vault, handle: &str) -> Result<Plan, String> {
@@ -631,31 +630,6 @@ pub(crate) async fn get_anyterm_account(app: AppHandle, force: bool) -> Result<V
     view["ultimate"] = json!(cached.as_ref().is_some_and(Plan::active));
     view["expiresAt"] = json!(cached.as_ref().and_then(|p| p.expiry.as_deref()));
     Ok(view)
-}
-
-pub(crate) async fn require(app: &AppHandle) -> Result<(), &'static str> {
-    let view = get_anyterm_account(app.clone(), false)
-        .await
-        .map_err(|_| "ACCOUNT_UNAVAILABLE")?;
-    if view["signedIn"] != true {
-        return Err("ACCOUNT_SIGN_IN_REQUIRED");
-    }
-    if !view["error"].is_null() {
-        return Err("ACCOUNT_UNAVAILABLE");
-    }
-    if !check_current(app) {
-        return Err("ACCOUNT_ULTIMATE_REQUIRED");
-    }
-    Ok(())
-}
-
-pub(crate) fn check_current(app: &AppHandle) -> bool {
-    app.state::<Runtime>()
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(Plan::active)
 }
 
 #[tauri::command]

@@ -15,6 +15,9 @@ use uuid::Uuid;
 const BLOCK: usize = 32 * 1024;
 const EDIT_LIMIT: u64 = 1024 * 1024;
 const SOURCE_CHANGED: &str = "SFTP_SOURCE_CHANGED";
+const DESTINATION_CHANGED: &str = "SFTP_DESTINATION_CHANGED";
+const METADATA_UNSUPPORTED: &str = "SFTP_METADATA_UNSUPPORTED";
+const RESULT_UNCERTAIN: &str = "SFTP_RESULT_UNCERTAIN";
 const PAUSED: &str = "SFTP_PAUSED";
 
 pub(super) fn local_stage(path: &Path, id: Uuid) -> Result<PathBuf, String> {
@@ -143,6 +146,29 @@ pub(super) async fn download(
     fs::rename(stage, local).await.map_err(detail)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CommitMode {
+    Create,
+    Replace,
+}
+
+fn commit_mode(
+    expected: Option<&FileAttributes>,
+    current: Option<&FileAttributes>,
+) -> Result<CommitMode, String> {
+    match (expected, current) {
+        (None, None) => Ok(CommitMode::Create),
+        (Some(old), Some(now))
+            if now.is_regular()
+                && (old.size, old.mtime, old.permissions)
+                    == (now.size, now.mtime, now.permissions) =>
+        {
+            Ok(CommitMode::Replace)
+        }
+        _ => Err(DESTINATION_CHANGED.into()),
+    }
+}
+
 struct RemoteWriter {
     raw: RawSftpSession,
     posix_rename: bool,
@@ -187,24 +213,39 @@ impl RemoteWriter {
         Ok(handle.handle)
     }
 
-    async fn commit(&self, stage: &str, destination: &str) -> Result<(), String> {
-        match self.raw.lstat(destination).await {
-            Ok(attrs) if !attrs.attrs.is_regular() => Err("SFTP_REGULAR_FILE_REQUIRED".into()),
-            Ok(_) if !self.posix_rename => Err("SFTP_ATOMIC_UNSUPPORTED".into()),
-            Ok(_) => self
-                .raw
-                .posix_rename(stage, destination)
-                .await
-                .map(|_| ())
-                .map_err(detail),
-            Err(error) if missing(&error) => self
-                .raw
-                .rename(stage, destination)
-                .await
-                .map(|_| ())
-                .map_err(detail),
-            Err(error) => Err(detail(error)),
-        }
+    async fn commit(
+        &self,
+        stage: &str,
+        destination: &str,
+        expected: Option<&FileAttributes>,
+    ) -> Result<(), String> {
+        let current = match self.raw.lstat(destination).await {
+            Ok(attrs) => Some(attrs.attrs),
+            Err(error) if missing(&error) => None,
+            Err(error) => return Err(detail(error)),
+        };
+        let result = match commit_mode(expected, current.as_ref())? {
+            // SFTP v3 RENAME must fail if another writer creates the file after lstat.
+            // Never upgrade a create to a replacing POSIX rename.
+            CommitMode::Create => {
+                let rename = self.raw.rename(stage, destination).await;
+                if matches!(rename, Err(russh_sftp::client::error::Error::Status(_)))
+                    && self.raw.lstat(destination).await.is_ok()
+                {
+                    return Err(DESTINATION_CHANGED.into());
+                }
+                rename.map(|_| ())
+            }
+            CommitMode::Replace if !self.posix_rename => {
+                return Err("SFTP_ATOMIC_UNSUPPORTED".into())
+            }
+            CommitMode::Replace => self.raw.posix_rename(stage, destination).await.map(|_| ()),
+        };
+        result.map_err(|error| match error {
+            russh_sftp::client::error::Error::Status(_) => detail(error),
+            // A dropped channel or lost acknowledgement mid-rename leaves the remote commit uncertain.
+            _ => RESULT_UNCERTAIN.into(),
+        })
     }
 }
 
@@ -237,6 +278,12 @@ pub(super) async fn upload_file(
     let total = original.len();
     let stage = remote_stage(remote, id)?;
     let sftp = connect(host).await?;
+    let existing_dest = match sftp.symlink_metadata(remote).await {
+        Ok(attrs) if attrs.is_regular() => Some(attrs),
+        Ok(_) => return Err("SFTP_REGULAR_FILE_REQUIRED".into()),
+        Err(error) if missing(&error) => None,
+        Err(error) => return Err(detail(error)),
+    };
     let writer = RemoteWriter::connect(host).await?;
     let (mut bytes, resume) = match sftp.symlink_metadata(stage.as_str()).await {
         Ok(attrs) if attrs.is_regular() => (attrs.size.ok_or("SFTP_FILE_SIZE_UNAVAILABLE")?, true),
@@ -295,6 +342,39 @@ pub(super) async fn upload_file(
         if after.len() != total || after.modified().ok() != original.modified().ok() {
             return Err(SOURCE_CHANGED.into());
         }
+        // Preserve existing remote executable/file permissions on overwrite, or fail before replacing.
+        if let Some(attrs) = &existing_dest {
+            let perms = attrs.permissions.ok_or(METADATA_UNSUPPORTED)? & 0o7777;
+            writer
+                .raw
+                .fsetstat(
+                    handle.clone(),
+                    FileAttributes {
+                        permissions: Some(perms),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|_| METADATA_UNSUPPORTED.to_owned())?;
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let local_mode = original.permissions().mode() & 0o777;
+                if local_mode & 0o111 != 0 {
+                    let _ = writer
+                        .raw
+                        .fsetstat(
+                            handle.clone(),
+                            FileAttributes {
+                                permissions: Some(local_mode),
+                                ..Default::default()
+                            },
+                        )
+                        .await;
+                }
+            }
+        }
         writer.raw.fsync(handle.clone()).await.map_err(detail)?;
         Ok(())
     }
@@ -305,7 +385,7 @@ pub(super) async fn upload_file(
     if cancelled() {
         return Err(PAUSED.into());
     }
-    writer.commit(&stage, remote).await
+    writer.commit(&stage, remote, existing_dest.as_ref()).await
 }
 
 fn revision(text: &str, attrs: &FileAttributes) -> String {
@@ -420,7 +500,7 @@ pub(super) async fn save_document_checked(
         if !allowed() {
             return Err("SFTP_ACCESS_REVOKED".into());
         }
-        writer.commit(&stage, path).await?;
+        writer.commit(&stage, path, Some(&attrs)).await?;
         Ok(Document {
             revision: revision(&text, &written),
             text,
@@ -431,4 +511,44 @@ pub(super) async fn save_document_checked(
         let _ = sftp.remove_file(stage).await;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_cannot_switch_from_create_to_replace() {
+        let mut file = FileAttributes {
+            permissions: Some(0o100644),
+            size: Some(4),
+            mtime: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(commit_mode(None, None), Ok(CommitMode::Create));
+        assert_eq!(
+            commit_mode(None, Some(&file)),
+            Err(DESTINATION_CHANGED.into())
+        );
+        assert_eq!(
+            commit_mode(Some(&file), None),
+            Err(DESTINATION_CHANGED.into())
+        );
+        assert_eq!(
+            commit_mode(Some(&file), Some(&file)),
+            Ok(CommitMode::Replace)
+        );
+        let original = file.clone();
+        file.permissions = Some(0o100600);
+        assert_eq!(
+            commit_mode(Some(&original), Some(&file)),
+            Err(DESTINATION_CHANGED.into())
+        );
+        file.permissions = original.permissions;
+        file.size = Some(5);
+        assert_eq!(
+            commit_mode(Some(&original), Some(&file)),
+            Err(DESTINATION_CHANGED.into())
+        );
+    }
 }

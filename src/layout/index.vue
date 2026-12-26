@@ -7,7 +7,7 @@
     class="app-shell"
     :class="{ 'app-shell--ready': shellReady }"
     :data-traffic-lights="reserveTrafficLights || undefined"
-    :data-sidebar-collapsed="app.sidebarCollapsed"
+    :data-sidebar-collapsed="sidebarCollapsed"
     :data-pane-open="rightPane.config.value.open || undefined"
     :style="{
       '--right-pane-gap': rightPane.config.value.open ? `${rightPane.config.value.gapPx}px` : '0px',
@@ -17,7 +17,10 @@
         : lastRightPaneWidthCss,
     }"
   >
-    <AppSidebar :show-compact-window-controls="compactShell && showWindowControls" />
+    <AppSidebar
+      v-model:collapsed="sidebarCollapsed"
+      :show-compact-window-controls="compactShell && showWindowControls"
+    />
     <div
       ref="mainTrack"
       class="app-main-track"
@@ -35,14 +38,18 @@
       <main class="app-main">
         <AppMainBar
           :page-title="pageTitle"
+          :desktop-active="desktopActive"
           :show-window-controls="
             !compactShell && showWindowControls && !rightPane.config.value.open
           "
           @palette="togglePalette"
           @local-shell="openLocalShell"
-        />
+        >
+          <template #leading><WorkspaceBar /></template>
+        </AppMainBar>
+        <LockedWorkspace v-if="showWorkspaceLock" />
         <div
-          v-if="vault.status?.locked && !vault.status.needsSetup && !viewingVault"
+          v-else-if="vault.status?.locked && !vault.status.needsSetup && !viewingVault"
           class="vault-notice"
         >
           <span role="status">{{ $t('vault.locked') }}</span>
@@ -52,7 +59,12 @@
             </RouterLink>
           </Button>
         </div>
-        <div ref="viewport" class="app-main-body">
+        <div
+          v-show="!showWorkspaceLock"
+          ref="viewport"
+          class="app-main-body"
+          :inert="showWorkspaceLock"
+        >
           <RouterView v-slot="{ Component }">
             <KeepAlive :include="cachedViews">
               <component :is="Component" />
@@ -98,11 +110,27 @@ import {
   usePlatform,
   useWindowControls,
 } from '@/composables';
+import LockedWorkspace from './components/locked-workspace.vue';
 import AppSidebar from './components/the-aside.vue';
-import { useAppStore, useConnectionStore, useSessionStore } from '@/store';
+import {
+  isDesktopSession,
+  useAppStore,
+  useConnectionStore,
+  useSecretStore,
+  useSessionStore,
+} from '@/store';
+import {
+  buildTargetSummary,
+  type ConnectionRecord,
+  type HostRecord,
+  type HostSystemUpdate,
+} from '@/common/hosts';
+import { launchSavedConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
+import WorkspaceBar from '@/components/terminal/workspace-bar.vue';
+import { provideWorkspaceTabs } from '@/components/terminal/workspaceTabs';
 import CommandPalette from '@/components/terminal/command-palette.vue';
 import ShortcutsDialog from '@/components/terminal/shortcuts-dialog.vue';
 import {
@@ -134,14 +162,38 @@ const route = useRoute();
 const router = useRouter();
 const { t } = useLang();
 const hostStore = useConnectionStore();
+const secretStore = useSecretStore();
 const sessions = useSessionStore();
+const workspace = provideWorkspaceTabs();
 useJobEvents();
 watch(
-  () => [sessions.tabs.map(t => [t.tree, t.focusedId]), sessions.activeId, app.rememberLayout],
+  () => [
+    sessions.tabs.map(t => [t.tree, t.focusedId]),
+    sessions.sessions.map(s => [
+      s.id,
+      s.kind,
+      isDesktopSession(s) ? s.viewOnly : undefined,
+      s.termination?.reason,
+      s.kind === 'ssh' ? s.lastVerifiedCwd : undefined,
+    ]),
+    sessions.activeId,
+    app.rememberLayout,
+  ],
   () => sessions.saveLayout(app.rememberLayout),
   { deep: true, immediate: true },
 );
 const compactShell = useMediaQuery('(max-width: 790px)');
+const desktopActive = computed(
+  () => route.name === 'Terminal' && isDesktopSession(sessions.activeSession),
+);
+const desktopRail = ref(true);
+const sidebarCollapsed = computed({
+  get: () => (desktopActive.value && !touchTerminal ? desktopRail.value : app.sidebarCollapsed),
+  set: (collapsed: boolean) => {
+    if (desktopActive.value && !touchTerminal) desktopRail.value = collapsed;
+    else app.sidebarCollapsed = collapsed;
+  },
+});
 const reducedMotion = usePreferredReducedMotion();
 const shellElement = ref<HTMLElement>();
 const mobileViewport = window.visualViewport;
@@ -291,17 +343,57 @@ const openHost = (host: (typeof hostStore.connections)[number]) => {
   if (sessions.open(host)) void router.push({ name: 'Terminal' });
   else toast.error(t('sessions.limit'));
 };
+const openSavedConnection = (host: HostRecord, conn: ConnectionRecord) => {
+  const result = launchSavedConnection(host, conn, {
+    allHosts: hostStore.hostRecords,
+    secrets: secretStore.secrets,
+  });
+  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
+    void router.push({ name: 'Terminal' });
+  } else if (result.kind === 'limit_reached') {
+    toast.error(t('sessions.limit'));
+  } else if (result.kind === 'repair_required') {
+    toast.error(t('home.repairHelp', { issue: result.issue }));
+  } else if (result.kind === 'ssh_tunnel_required') {
+    toast.error(t('desktop.errors.VNC_SSH'));
+  }
+};
 const openLocalShell = (shell: LocalShell) => {
   if (sessions.openLocal(shell)) void router.push({ name: 'Terminal' });
   else toast.error(t('sessions.limit'));
 };
+const hostPaletteActions = computed<PaletteAction[]>(() => {
+  if (hostStore.hostRecords.length) {
+    return hostStore.hostRecords.flatMap(host =>
+      host.connections.map(conn => {
+        const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
+        const labelSuffix = conn.label.trim() ? ` · ${conn.label.trim()}` : '';
+        const name = `${host.name}${labelSuffix} (${conn.protocol.toUpperCase()})`;
+        return {
+          id: `host-${conn.id}`,
+          label: t('terminalExperience.openHost', { name }),
+          detail: [host.environment, summary.effectiveEndpoint, summary.routeSummary]
+            .filter(Boolean)
+            .join(' · '),
+          run: () => openSavedConnection(host, conn),
+        };
+      }),
+    );
+  }
+  return hostStore.connections.map(host => ({
+    id: `host-${host.id}`,
+    label: t('terminalExperience.openHost', { name: host.name }),
+    detail: host.host,
+    run: () => openHost(host),
+  }));
+});
 const actions = computed<PaletteAction[]>(() => [
   {
     id: 'new-connection',
     label: t('terminalExperience.newConnection'),
     run: () => router.push({ name: 'Home', query: { addHost: '1' } }),
   },
-  ...(['Home', 'Terminal', 'Monitoring', 'Agents', 'Settings'] as const).map(name => ({
+  ...(['Home', 'Monitoring', 'Agents', 'Settings'] as const).map(name => ({
     id: `view-${name}`,
     label: t(`navigation.${name.toLowerCase()}`),
     run: () => router.push({ name }),
@@ -317,10 +409,28 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => router.push({ name: 'Settings', query: { section: 'terminal' } }),
   },
   { id: 'keyboard-shortcuts', label: t('terminalExperience.shortcuts'), run: showShortcuts },
+  ...workspace.tabViews.value.map((tab, index) => ({
+    id: 'tab-' + tab.id,
+    label: t('sessions.switchTo', { name: tab.name }),
+    detail: [
+      tab.icon === 'local'
+        ? t('localTerminal.title')
+        : tab.icon === 'files'
+          ? 'SFTP'
+          : tab.icon.toUpperCase(),
+      '#' + (index + 1),
+    ].join(' · '),
+    run: () => workspace.selectPane(tab.focusedId),
+  })),
   ...terminalActions.value,
   ...(touchTerminal
     ? []
     : [
+        {
+          id: 'desktop',
+          label: t('desktop.open'),
+          run: () => workspace.openQuickDesktop(),
+        },
         {
           id: 'new-local-terminal',
           label: t('localTerminal.openDefault'),
@@ -332,16 +442,11 @@ const actions = computed<PaletteAction[]>(() => [
           run: () => openLocalShell(shell),
         })),
       ]),
-  ...hostStore.connections.map(host => ({
-    id: `host-${host.id}`,
-    label: t('terminalExperience.openHost', { name: host.name }),
-    detail: host.host,
-    run: () => openHost(host),
-  })),
+  ...hostPaletteActions.value,
 ]);
 
 const onShortcut = (event: KeyboardEvent) => {
-  if (event.defaultPrevented || ignoreShortcutEvent(event)) return;
+  if (showWorkspaceLock.value || event.defaultPrevented || ignoreShortcutEvent(event)) return;
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (target?.closest('[data-shortcut-input]')) return;
   if (
@@ -355,7 +460,7 @@ const onShortcut = (event: KeyboardEvent) => {
   if (
     !insidePalette &&
     document.querySelector(
-      '[role="dialog"][data-state="open"]:not([data-non-modal]), [role="alertdialog"][data-state="open"]',
+      '[data-mobile-surface="page"], [role="dialog"][data-state="open"]:not([data-non-modal]), [role="alertdialog"][data-state="open"]',
     )
   )
     return;
@@ -420,11 +525,15 @@ onMounted(() => {
   }
 });
 const vault = useVaultStore();
+const showWorkspaceLock = computed(
+  () => vault.workspaceLocked && route.name === 'Terminal' && sessions.tabs.length > 0,
+);
 const onVisibility = () => {
   document.documentElement.toggleAttribute('data-private', document.hidden);
   if (!document.hidden && isTauri()) {
     void vault.refresh();
-    void refreshAccount(true).catch(() => {});
+    if (route.name === 'Settings' && route.query.section === 'account')
+      void refreshAccount(true).catch(() => {});
   }
 };
 if (touchTerminal) {
@@ -433,10 +542,19 @@ if (touchTerminal) {
 }
 const viewingVault = computed(() => route.name === 'Settings' && route.query.section === 'vault');
 let unlistenVault: UnlistenFn | undefined;
+let unlistenSystem: UnlistenFn | undefined;
 let disposed = false;
 
 onMounted(async () => {
   if (!isTauri()) return;
+  const system = await listen<HostSystemUpdate>('host-system-detected', ({ payload }) =>
+    hostStore.applyHostSystem(payload),
+  ).catch(() => undefined);
+  if (disposed) {
+    system?.();
+    return;
+  }
+  unlistenSystem = system;
   const stop = await listen<VaultStatus>('credential-vault-status', ({ payload }) =>
     vault.apply(payload),
   ).catch(() => undefined);
@@ -480,6 +598,7 @@ onBeforeUnmount(() => {
   clearClosePaneTimer();
   if (resetTransitionFrame !== undefined) cancelAnimationFrame(resetTransitionFrame);
   unlistenVault?.();
+  unlistenSystem?.();
   routeFade?.cancel();
   window.removeEventListener('keydown', onShortcut, true);
   document.removeEventListener('focusin', syncAfterFocus);

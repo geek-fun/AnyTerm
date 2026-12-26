@@ -168,15 +168,7 @@
         </span>
       </div>
       <p>{{ $t('agents.accessDescription') }}</p>
-      <div v-if="loaded && !accountStatus?.ultimate && !mcpState.access.enabled">
-        <p>{{ $t('account.ultimateRequired') }}</p>
-        <Button as-child variant="outline" size="sm">
-          <RouterLink :to="{ name: 'Settings', query: { section: 'account' } }">
-            {{ $t('account.title') }}
-          </RouterLink>
-        </Button>
-      </div>
-      <label v-else class="access-toggle">
+      <label class="access-toggle">
         <input
           type="checkbox"
           :checked="mcpState.access.enabled"
@@ -193,6 +185,21 @@
         <fieldset v-for="host in hosts" :key="host.id" class="host-grants">
           <legend class="host-grant-legend">
             <span>{{ host.name }}</span>
+            <small
+              v-if="host.environment || host.host"
+              class="ms-1.5 text-muted-foreground font-normal"
+            >
+              {{
+                [
+                  host.environment,
+                  host.username
+                    ? `${host.username}@${host.host}:${host.port}`
+                    : `${host.host}:${host.port}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              }}
+            </small>
             <Badge variant="outline" class="ms-2 text-[11px]">
               {{ $t(hostPolicyLabelKey(host)) }}
             </Badge>
@@ -216,9 +223,12 @@
             :disabled="busy"
             @change="share(tab, $event)"
           />
-          <span
-            >{{ tab.connection.name }} <small>{{ tab.id }}</small></span
-          >
+          <span>
+            {{ tab.connection.name }}
+            <small v-if="tab.effectiveEndpoint"> · {{ tab.effectiveEndpoint }}</small>
+            <small v-if="tab.routeSummary"> · {{ tab.routeSummary }}</small>
+            <small> · {{ tab.id }}</small>
+          </span>
         </label>
       </template>
     </section>
@@ -235,7 +245,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useRouteActive } from '@/composables';
-import { accountStatus, refreshAccount } from '@/common/account';
 import {
   assistantConfig,
   exportAiAuditLog,
@@ -245,6 +254,7 @@ import {
 } from '@/common/assistant';
 import {
   applyMcpState,
+  setTerminalSharing,
   mcpToolGrants,
   mcpOperationKey,
   mcpState,
@@ -483,7 +493,7 @@ const exportAudit = async (format: 'json' | 'csv') => {
 onMounted(async () => {
   if (!isTauri()) return;
   try {
-    await Promise.all([refreshMcp(), refreshAccount(), hostStore.fetchConnections(), loadAudit()]);
+    await Promise.all([refreshMcp(), hostStore.fetchConnections(), loadAudit()]);
     loaded.value = true;
   } catch {
     error.value = 'mcp.loadFailed';
@@ -536,13 +546,8 @@ const updateGrant = async (id: string, field: keyof Grant, event: Event) => {
 const share = (tab: SshSession, event: Event) => {
   const shared = checked(event);
   return perform('mcp.saveFailed', async () => {
-    applyMcpState(
-      await invoke<McpStatus>('share_mcp_terminal', {
-        connectionId: tab.connection.id,
-        sessionId: tab.id,
-        shared,
-      }),
-    );
+    if (!tab.connection.id) throw new Error('SSH_HOST_NOT_FOUND');
+    await setTerminalSharing(tab.connection.id, tab.id, shared);
   });
 };
 

@@ -72,6 +72,16 @@ pub(crate) struct Runtime {
     // The runner emits final results after retries, sometimes without a preceding
     // tool-call event. Keep trusted metadata until that final outcome arrives.
     calls: Mutex<HashMap<String, AuditLogEntry>>,
+    // Server-issued single-use tokens for direct code-block/suggestion runs that require review.
+    direct_confirmations: Mutex<HashMap<String, DirectConfirmation>>,
+}
+
+struct DirectConfirmation {
+    connection_id: String,
+    session_id: String,
+    command: String,
+    risk_level: String,
+    created_at: std::time::Instant,
 }
 
 enum RunPhase {
@@ -977,7 +987,7 @@ impl TerminalAgentExecutor<'_> {
             let current = ai_permissions::effective_policy_for_target(app, &self.connection_id)
                 .map_err(ToolExecutionError::Denied)?
                 .2;
-            if current != self.permissions || !crate::account::check_current(app) {
+            if current != self.permissions {
                 return Err(ToolExecutionError::Denied(
                     "POLICY_DENIED[host_policy]: Access changed during this turn.".into(),
                 ));
@@ -1447,6 +1457,16 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 let write = sftp::FileWrite::parse(args)?;
                 let path = write.path.clone();
                 let sessions = app.state::<SshSessions>();
+                let sftp_runtime = app.state::<sftp::Runtime>();
+                sftp::check_session_remote_conflict(
+                    &sftp_runtime,
+                    &sessions,
+                    &self.connection_id,
+                    self.expected_identity()?,
+                    &self.terminal_session_id,
+                    &path,
+                )
+                .await?;
                 let doc = sftp::write_text_for_session(
                     &sessions,
                     &self.connection_id,
@@ -1719,7 +1739,6 @@ pub(crate) async fn run_agent_loop(
     }
     let _reservation = runtime.reserve(&thread_id, Some(&session_id))?;
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
 
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let config = agent_provider::load_config(&app).await?;
@@ -1910,7 +1929,6 @@ pub(crate) async fn get_agent_context_usage(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| session_id.clone());
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let settings = load_agent_context_settings(&app, provider_id, model, is_local).await?;
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
@@ -1940,7 +1958,6 @@ pub(crate) async fn compact_agent_session(
         .unwrap_or_else(|| session_id.clone());
     let _reservation = runtime.reserve(&target_thread, Some(&session_id))?;
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = connection_id == LOCAL_CONNECTION_ID;
     let config = agent_provider::load_config(&app).await?;
     let system_prompt =
@@ -1964,9 +1981,6 @@ pub(crate) async fn compact_agent_session(
         return Err("ASSISTANT_HOST_ACCESS_DENIED".into());
     }
     verify_terminal_output(&app, &connection_id, &session_id).await?;
-    if !crate::account::check_current(&app) {
-        return Err("ACCOUNT_ULTIMATE_REQUIRED".into());
-    }
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     runtime
         .cancel
@@ -2212,6 +2226,7 @@ pub(crate) struct DirectRunArgs {
     command: String,
     approval_mode: Option<String>,
     confirmed: Option<bool>,
+    confirmation_token: Option<String>,
     declined: Option<String>,
 }
 
@@ -2226,6 +2241,8 @@ pub(crate) struct DirectRunResult {
     reason: Option<String>,
     policy_source: Option<String>,
     target_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirmation_token: Option<String>,
 }
 
 /// Run a command directly from a Markdown code block or Suggestion card through the exact
@@ -2239,7 +2256,6 @@ pub(crate) async fn run_assistant_command_direct(
     args: DirectRunArgs,
 ) -> Result<DirectRunResult, String> {
     verify_terminal_output(&app, &args.connection_id, &args.session_id).await?;
-    crate::account::require(&app).await.map_err(str::to_owned)?;
     let is_local = args.connection_id == LOCAL_CONNECTION_ID;
     let config = agent_provider::load_config(&app).await?;
     let (host_name, _, permissions) =
@@ -2313,22 +2329,60 @@ pub(crate) async fn run_assistant_command_direct(
             reason: None,
             policy_source: None,
             target_label,
+            confirmation_token: None,
         });
     }
     let denial = match outcome {
         ConfirmationOutcome::HardDenied { reason } => Some((reason, "hard_guard")),
         ConfirmationOutcome::PolicyDenied { reason, source } => Some((reason, source)),
-        ConfirmationOutcome::RequireConfirmation { .. } if !args.confirmed.unwrap_or(false) => {
-            return Ok(DirectRunResult {
-                status: "needs_confirmation".into(),
-                risk_level: risk_str,
-                output: None,
-                exit_status: None,
-                duration_ms: None,
-                reason: None,
-                policy_source: None,
-                target_label,
-            });
+        ConfirmationOutcome::RequireConfirmation { .. } => {
+            let valid_token = if args.confirmed.unwrap_or(false) {
+                if let Some(token) = args.confirmation_token.as_deref() {
+                    let mut map = runtime.direct_confirmations.lock().unwrap();
+                    map.retain(|_, item| {
+                        item.created_at.elapsed() < std::time::Duration::from_secs(300)
+                    });
+                    map.remove(token).is_some_and(|item| {
+                        item.connection_id == args.connection_id
+                            && item.session_id == args.session_id
+                            && item.command == args.command
+                            && item.risk_level == risk_str
+                    })
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !valid_token {
+                let token = Uuid::new_v4().to_string();
+                let mut map = runtime.direct_confirmations.lock().unwrap();
+                map.retain(|_, item| {
+                    item.created_at.elapsed() < std::time::Duration::from_secs(300)
+                });
+                map.insert(
+                    token.clone(),
+                    DirectConfirmation {
+                        connection_id: args.connection_id.clone(),
+                        session_id: args.session_id.clone(),
+                        command: args.command.clone(),
+                        risk_level: risk_str.clone(),
+                        created_at: std::time::Instant::now(),
+                    },
+                );
+                return Ok(DirectRunResult {
+                    status: "needs_confirmation".into(),
+                    risk_level: risk_str,
+                    output: None,
+                    exit_status: None,
+                    duration_ms: None,
+                    reason: None,
+                    policy_source: None,
+                    target_label,
+                    confirmation_token: Some(token),
+                });
+            }
+            None
         }
         _ => None,
     };
@@ -2355,13 +2409,13 @@ pub(crate) async fn run_assistant_command_direct(
             reason: Some(reason),
             policy_source: Some(source.into()),
             target_label,
+            confirmation_token: None,
         });
     }
     let (_tx, cancel_rx) = watch::channel(false);
     let still_allowed = || {
-        crate::account::check_current(&app)
-            && ai_permissions::effective_policy_for_target(&app, &args.connection_id)
-                .is_ok_and(|(_, _, p)| p == permissions)
+        ai_permissions::effective_policy_for_target(&app, &args.connection_id)
+            .is_ok_and(|(_, _, p)| p == permissions)
             && policy.validate(&args.command).is_ok()
     };
     let started = Instant::now();
@@ -2446,6 +2500,7 @@ pub(crate) async fn run_assistant_command_direct(
         reason,
         policy_source: None,
         target_label,
+        confirmation_token: None,
     })
 }
 
@@ -2514,12 +2569,16 @@ pub(crate) async fn rename_assistant_session(
     runtime: State<'_, Runtime>,
     thread_id: String,
     title: String,
+    scope_id: Option<String>,
 ) -> Result<Option<SessionSummary>, String> {
     let clean = title.trim();
     if clean.is_empty() || clean.chars().count() > 120 {
         return Err("ASSISTANT_INPUT_INVALID".into());
     }
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
     store.rename_session(&thread_id, clean, true).await
 }
 
@@ -2529,9 +2588,13 @@ pub(crate) async fn set_assistant_session_mode(
     runtime: State<'_, Runtime>,
     thread_id: String,
     permissions_mode: String,
+    scope_id: Option<String>,
 ) -> Result<Option<SessionSummary>, String> {
     let mode = ApprovalMode::parse_fail_closed(&permissions_mode);
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
     store
         .update_session_permissions_mode(&thread_id, mode.as_str())
         .await
@@ -2543,8 +2606,12 @@ pub(crate) async fn pin_assistant_session(
     runtime: State<'_, Runtime>,
     thread_id: String,
     pinned: bool,
+    scope_id: Option<String>,
 ) -> Result<Option<SessionSummary>, String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
     store.set_session_pinned(&thread_id, pinned).await
 }
 
@@ -2554,8 +2621,12 @@ pub(crate) async fn archive_assistant_session(
     runtime: State<'_, Runtime>,
     thread_id: String,
     archived: bool,
+    scope_id: Option<String>,
 ) -> Result<Option<SessionSummary>, String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
     store.set_session_archived(&thread_id, archived).await
 }
 
@@ -2564,9 +2635,13 @@ pub(crate) async fn delete_assistant_session(
     app: AppHandle,
     runtime: State<'_, Runtime>,
     thread_id: String,
+    scope_id: Option<String>,
 ) -> Result<(), String> {
-    runtime.cancel(&thread_id);
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
+    runtime.cancel(&thread_id);
     store.delete_session(&thread_id).await
 }
 
@@ -2656,8 +2731,12 @@ pub(crate) async fn list_assistant_confirmation_rules(
     app: AppHandle,
     runtime: State<'_, Runtime>,
     thread_id: String,
+    scope_id: Option<String>,
 ) -> Result<Vec<ConfirmationRule>, String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
     store.list_confirmation_rules(&thread_id).await
 }
 
@@ -2667,8 +2746,12 @@ pub(crate) async fn delete_assistant_confirmation_rule(
     runtime: State<'_, Runtime>,
     thread_id: String,
     tool_name: String,
+    scope_id: Option<String>,
 ) -> Result<(), String> {
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
+    if let Some(scope) = scope_id.as_deref() {
+        verify_thread_scope(&store, &thread_id, scope).await?;
+    }
     store.delete_confirmation_rule(&thread_id, &tool_name).await
 }
 

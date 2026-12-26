@@ -101,7 +101,7 @@ test('tmux reconnect preserves identity and the restored split layout gets new P
   await page.getByRole('button', { name: 'Split terminal' }).click();
   await page.getByRole('menuitem', { name: 'Split right' }).click();
   await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(4);
-  const saved = await page.evaluate(() => localStorage.getItem('anyterm.terminalLayout.v1'));
+  const saved = await page.evaluate(() => localStorage.getItem('anyterm.workspaceLayout.v2'));
   expect(saved).not.toMatch(/ssh\.example\.test|build|broadcast|secret|command/);
   await page.goto('/');
   const restore = page.getByRole('button', { name: 'Restore and connect' });

@@ -3,7 +3,7 @@
     <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
     <p v-if="!accountStatus && busy" role="status">{{ $t('account.checking') }}</p>
     <template v-else-if="accountStatus?.signedIn">
-      <p role="status">{{ $t(accountStatus.ultimate ? 'account.active' : 'account.inactive') }}</p>
+      <p role="status">{{ $t(accountStatus.ultimate ? 'account.active' : 'account.signedIn') }}</p>
       <p v-if="accountStatus.ultimate && accountStatus.expiresAt">
         {{
           $t('account.expires', { date: new Date(accountStatus.expiresAt).toLocaleDateString() })
@@ -13,7 +13,7 @@
         v-if="touchTerminal"
         variant="outline"
         class="justify-self-start"
-        @click="openAccount('manage')"
+        @click="showAccount($event, 'manage')"
         >{{ accountStatus.email || $t('mobileAccount.manage') }}</Button
       >
       <div class="account-actions">
@@ -26,10 +26,10 @@
       </div>
     </template>
     <div v-else-if="touchTerminal" class="account-actions">
-      <Button :disabled="busy" @click="openAccount('login')">{{
+      <Button :disabled="busy" @click="showAccount($event, 'login')">{{
         $t('mobileAccount.login')
       }}</Button>
-      <Button variant="outline" :disabled="busy" @click="openAccount('register')">{{
+      <Button variant="outline" :disabled="busy" @click="showAccount($event, 'register')">{{
         $t('mobileAccount.register')
       }}</Button>
     </div>
@@ -44,10 +44,17 @@
 
 <script setup lang="ts">
 import { touchTerminal } from '@/composables/usePlatform';
-import { openAccount, signOutMobile } from '@/mobile/account';
+import { openAccount, signOutMobile, type AccountPage } from '@/mobile/account';
 import { invoke } from '@tauri-apps/api/core';
 import { accountErrorKey, accountStatus, refreshAccount } from '@/common/account';
 import { Button } from '@/components/ui/button';
+
+const showAccount = (event: MouseEvent, page: AccountPage) => {
+  // WebKit does not focus buttons on tap. Give the dialog a return target.
+  if (event.currentTarget instanceof HTMLElement)
+    event.currentTarget.focus({ preventScroll: true });
+  openAccount(page);
+};
 
 const busy = ref(false);
 const localError = ref('');

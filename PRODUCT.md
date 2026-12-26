@@ -6,28 +6,28 @@
 
 web
 
-AnyTerm is a desktop app for macOS, Windows, and Linux. Tauri v2 hosts the Vue interface in the system webview.
+AnyTerm is a desktop and mobile remote workspace for macOS, Windows, Linux, iOS, and Android. Tauri v2 hosts the Vue interface in the system webview.
 
 ## Users
 
-- People who connect to SSH hosts to inspect systems, troubleshoot issues, and make changes. They need a responsive terminal and can use the built-in assistant when they choose.
-- Developers who use external AI agents with MCP to work with authorized hosts or sessions. They need predictable access, clear request outcomes, and a way to hand an issue to a human operator.
-
-The first redesigned release serves both workflows as primary use cases.
+- Developers who work across multiple remote machines and move between SSH terminals, SFTP files, monitoring, and remote desktops (RDP/VNC) with clear account and route visibility.
+- Operators who manage mixed Linux servers and graphical workstations and need safe recovery, view-only desktop protection, and clear takeover boundaries.
+- Developers who delegate bounded tasks to the built-in assistant or external MCP agents while staying in control of approvals, sharing scope, and revocation.
 
 ## Product Purpose
 
-AnyTerm brings manual SSH work and authorized agent-assisted work into one desktop app. People can find saved hosts and credentials, open a terminal, monitor hosts, and see which session an assistant or external agent is using.
+**AnyTerm is the remote workspace for developers and AI agents.** Save each logical machine once in **Hosts** with independent SSH, RDP, and VNC connections, and switch between terminals, SFTP files and remote desktops from the app bar without losing the active target or connection.
 
 ## Capabilities and Constraints
 
-- The app already provides saved connections, named credentials, and tabbed interactive SSH terminals. The modernization plan adds host organization, a secure credential vault, SFTP, forwarding, a built-in assistant, and MCP access.
-- SSH remains usable without a configured AI provider. Hosts and credentials are managed locally. Sending terminal context to a configured model provider is an explicit user action.
-- External agents receive scoped access to approved resources. The user can review requests, see outcomes, and revoke access from the app.
-- Support the existing light and dark themes and English and Simplified Chinese interfaces. The modernization epic covers the desktop app.
+- **Host cards** show each machine on a single card with its saved system, tags and current session status. Each host can have zero or more independent SSH, RDP and VNC connections, including multiple accounts per protocol. Schema v14 preserves stable IDs through transactional migration.
+- **No implicit dependencies**: Ordinary SSH, vault setup, master passwords, Recovery Keys, local recovery, and access revocation remain usable without account sign-in, hosted services, or an AI provider. Adding or editing a host never reads `~/.ssh/config` automatically.
+- **Operator control and target visibility**: Every terminal, file browser, monitor, forwarding view, desktop, and agent approval identifies the effective account, environment, endpoint, and route. Shell-reported host/path hints never retarget SFTP or grant tool access.
+- All supported features, including RDP, VNC, Assistant and local MCP, work without a GEEKFUN account or subscription. Sign-in is optional. Remote authentication, provider configuration, local access grants and operator approvals still apply.
+- **Cross-platform polish**: Supports light and dark themes, English and Simplified Chinese, compact layouts, keyboard and pointer navigation, and reduced motion.
 
 ## Navigation
 
-Home is the landing view for saved hosts and keychains. Terminal holds active SSH sessions, Monitoring shows host health, and Agents provides access management and request review. The first redesign uses this persistent navigation without a workspace layer.
+**Hosts** is the landing view for saved machines, protocol actions, and Keychains. Global tabs keep SSH, RDP, VNC, Files, local terminals and mixed splits available across pages. Closing the last tab returns to **Hosts**. **Monitoring** tracks host health, **Agents** manages client access and unified activity/approvals, and **Settings** configures account, vault, assistant, terminal, and app preferences.
 
-See the [modernization epic](https://github.com/geek-fun/AnyTerm/issues/30) and [assistant and MCP workstream](https://github.com/geek-fun/AnyTerm/issues/28).
+See [Phase 1 — Unified workspace](https://github.com/geek-fun/AnyTerm/issues/66), the [modernization epic](https://github.com/geek-fun/AnyTerm/issues/30), and the [assistant and MCP workstream](https://github.com/geek-fun/AnyTerm/issues/28).
