@@ -40,6 +40,7 @@ AnyTerm opens on **Hosts**. The four navigation destinations are **Hosts**, **Mo
 - Android Back dismisses the topmost sheet or dialog before returning to Hosts. Home and Back keep the connection open. Preserve each tab’s draft through rotation and navigation. On very narrow screens move secondary tools into the session menu to keep the tab picker clear.
 - Use the session menu for file browsing, port forwarding and monitoring when the toolbar is crowded. Keep transfer progress, the Assistant and the command palette accessible. Show touch feedback on press and keep actions accessible without hover.
 - Keep the remote target and state visible. At very short heights, keep the connected indicator on the active tab and give the extra space to xterm. Keep disconnect and reconnect controls visible on failure.
+- When the vault locks in a mobile workspace, hide session contents and offer unlock in place. Keep sessions mounted, block terminal input and return focus to the selected pane after unlock.
 - Keep the draft separate from live input. A long press starts selection, a drag extends it, and a swipe scrolls the buffer. Preview multiline live pastes before sending. Never resend input on reconnect.
 
 ### Choosing a mobile surface
@@ -68,7 +69,8 @@ Apply the compact layout on iOS and Android at widths up to 790 px or heights up
 ## Views and interactions
 
 - Terminal keeps active PTYs and scrollback alive while the user visits other views. Status and recovery actions belong next to the host identity. The session tools panel links to Agents.
-- Default to Terminal Mode on desktop. Use it for interactive programs and password prompts. On a mobile keyboard, start in Command Mode and keep the mode switch above the keyboard. Provide Esc, Tab, arrows, one-shot Ctrl and Alt, and a separate Ctrl+C in Terminal Mode.
+- Start desktop and iPad sessions in Terminal Mode. Send typing directly to the focused terminal with either the hardware or on-screen keyboard. Offer Command Mode for optional drafting. Keep the chosen mode per pane through tab switches, rotation and Split View resizing.
+- Start iPhone and Android sessions in Command Mode. On touch devices keep the mode switch above the keyboard. Provide Esc, Tab, arrows, one-shot Ctrl and Alt, and a separate Ctrl+C in Terminal Mode.
 - Keep each Command Mode draft in memory in its own pane. Stage pasted text, snippets, history and validated assistant suggestions for review. Enter edits the draft. Insert sends text only and returns to Terminal Mode. Run or Ctrl/Command + Enter requires a confirmed empty shell prompt. Review multiline text before sending and require bracketed paste for tabs and line breaks.
 - Do not submit while an input method is composing or when focus changes. Never broadcast a draft. Keep terminal protocol replies active in both modes.
 - Keep Session activity beside terminal search. Scope command blocks, file links and shell settings to the initiating pane. Show the command, elapsed time and exit status together. Stage failed commands for review and preserve an existing Assistant draft.

@@ -172,9 +172,6 @@ html[data-mobile] .command-editor .command-actions button {
   min-width: 0;
   width: auto;
 }
-html[data-mobile] [data-session] .vault-notice + .app-main-body {
-  visibility: hidden;
-}
 
 @media (min-width: 791px) {
   html[data-mobile] .app-shell {

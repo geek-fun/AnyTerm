@@ -1571,6 +1571,8 @@ export const zhCN = {
     unAuthorized: '认证失败，请输入正确的用户名和密码！',
     connecting: '正在连接…',
     connectionClosed: '连接已关闭',
+    iosUnreachable:
+      '无法访问主机。请检查网络。连接局域网主机时，请允许 AnyTerm 访问本地网络，然后重试。',
     connectTimeout: '连接 {target} 超时',
     requestDenied: '服务器拒绝了 {request} 请求',
     hostKeyChanged: '{path} 的主机密钥已变更。请先向服务器管理员确认新密钥，再清除已保存的指纹。',

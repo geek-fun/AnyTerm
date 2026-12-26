@@ -128,3 +128,10 @@ opt-level = 3
 
 [profile.dev.package.crypto-primes]
 opt-level = 3
+
+# Keep bitmap decompression and per-pixel conversion off the input latency path in debug builds.
+[profile.dev.package.ironrdp-graphics]
+opt-level = 3
+
+[profile.dev.package.ironrdp-session]
+opt-level = 3

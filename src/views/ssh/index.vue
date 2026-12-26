@@ -1,6 +1,10 @@
 <template>
   <section class="terminal-page">
-    <Teleport v-if="isPageActive && !desktopActive" to="#app-main-bar-actions" defer>
+    <Teleport
+      v-if="isPageActive && !vault.workspaceLocked && !desktopActive"
+      to="#app-main-bar-actions"
+      defer
+    >
       <div class="terminal-bar-actions flex items-center justify-end gap-1">
         <DropdownMenu v-if="compactTools && activeSshSession">
           <DropdownMenuTrigger as-child>
@@ -603,8 +607,8 @@
                           .filter(Boolean)
                           .join(' · ')
                       "
-                      :active="route.name === 'Terminal' && pane.visible"
-                      :focused="route.name === 'Terminal' && pane.session.id === activeId"
+                      :active="workspaceActive && pane.visible"
+                      :focused="workspaceActive && pane.session.id === activeId"
                       @focus="
                         pane.visible && isPageActive && sessionStore.activate(pane.session.id)
                       "
@@ -696,7 +700,7 @@
                         : terminalFor(pane.session.parentSshSessionId)?.cwd
                     "
                     :requested-file="pane.session.requestedFile"
-                    :active="route.name === 'Terminal' && pane.visible"
+                    :active="workspaceActive && pane.visible"
                     @configure-host="hint => openEditorForHintHost(hint)"
                   />
                   <RemoteDesktop
@@ -704,7 +708,7 @@
                     :ref="element => registerDesktop(pane.session.id, element)"
                     :session-record="pane.session"
                     :initial-session="pane.session.parentSshSessionId ?? ''"
-                    :active="route.name === 'Terminal' && pane.visible"
+                    :active="workspaceActive && pane.visible"
                     :has-ssh-on-host="hostHasSsh(pane.session.hostId)"
                     :focused-pane="pane.session.id === activeId"
                     :address="desktopAddress(pane.session)"
@@ -757,7 +761,14 @@
 
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-show="isPageActive && !compactDock && activeSession && !desktopActive && dockOpen"
+          v-show="
+            isPageActive &&
+            !vault.workspaceLocked &&
+            !compactDock &&
+            activeSession &&
+            !desktopActive &&
+            dockOpen
+          "
           class="terminal-dock terminal-dock--shell"
           :aria-label="$t('sessions.tools')"
         >
@@ -1122,6 +1133,7 @@ import ForwardingDialog from './components/forwarding-dialog.vue';
 import HostEditorDialog from './components/host-editor-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
+import { useVaultStore } from '@/store/vaultStore';
 import { touchTerminal } from '@/composables/usePlatform';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
@@ -1135,6 +1147,7 @@ import { mcpState, refreshMcp, setTerminalSharing } from '@/common/mcp';
 defineOptions({ name: 'TerminalView' });
 
 const sessionStore = useSessionStore();
+const vault = useVaultStore();
 const hostStore = useConnectionStore();
 const secretStore = useSecretStore();
 const { sessions, tabs, activeId, activeSession, activeTerminalSession, activeTab } =
@@ -1258,7 +1271,11 @@ const askAiFromSelection = (sessionId: string, selectedText: string, prompt?: st
 };
 
 const showDockInRightPane = computed(
-  () => !compactDock.value && !desktopActive.value && Boolean(activeSession.value),
+  () =>
+    !vault.workspaceLocked &&
+    !compactDock.value &&
+    !desktopActive.value &&
+    Boolean(activeSession.value),
 );
 const syncTerminalRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
@@ -1285,6 +1302,7 @@ onDeactivated(() => rightPane?.resetConfig('terminal'));
 onBeforeUnmount(() => rightPane?.resetConfig('terminal'));
 
 const route = useRoute();
+const workspaceActive = computed(() => route.name === 'Terminal' && !vault.workspaceLocked);
 const { t, te } = useLang();
 const app = useAppStore();
 const monitoring = useMonitoringStore();

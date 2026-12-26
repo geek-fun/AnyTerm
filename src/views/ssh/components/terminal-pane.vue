@@ -139,7 +139,8 @@ import { SearchAddon } from '@xterm/addon-search';
 import { toast } from 'vue-sonner';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as TerminalIcon, TextCursorInput } from 'lucide-vue-next';
-import { touchTerminal } from '@/composables/usePlatform';
+import { useVaultStore } from '@/store/vaultStore';
+import { isIPad, touchTerminal } from '@/composables/usePlatform';
 import CommandInput from './command-input.vue';
 import { bindTouchSelection } from './touch-selection';
 import { bindTouchKeyboard } from './touch-keyboard';
@@ -199,9 +200,10 @@ const emit = defineEmits<{
 const { t, te } = useLang();
 const store = useSessionStore();
 const app = useAppStore();
+const vault = useVaultStore();
 const container = ref<HTMLElement>();
 const editor = ref<InstanceType<typeof CommandInput>>();
-const commandMode = ref(touchTerminal);
+const commandMode = ref(touchTerminal && !isIPad);
 const draftTarget = computed(() => {
   const session = props.session;
   if (session.kind === 'local') return props.target;
@@ -792,7 +794,7 @@ const pasteClipboard = (text: string) => {
 };
 
 terminal.onData(data => {
-  if (commandMode.value && broadcastableInput(data)) return;
+  if ((vault.workspaceLocked || commandMode.value) && broadcastableInput(data)) return;
   if (transfers?.busy()) {
     if (data === '\x03') transfers.stop();
     return;

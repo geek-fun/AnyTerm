@@ -148,7 +148,9 @@ test('touch input uses one committed edit, virtual modifiers and application arr
   await page.setViewportSize({ width: 820, height: 580 });
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
   await connect(page);
-  await expect(draft(page)).toBeVisible();
+  await expect(draft(page)).toBeHidden();
+  await expect(live(page)).toBeFocused();
+  await button(page, 'Command Mode').click();
   await draft(page).fill('pwd');
   await draft(page).press('Enter');
   expect(await writes(page)).toEqual([]);
@@ -252,6 +254,7 @@ test('mobile submission keeps the keyboard target and protects later non-cancell
   await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'iPad' }));
   await connect(page);
   await output(page, prompt);
+  await button(page, 'Command Mode').click();
   await draft(page).fill('pwd');
   await page.evaluate(() => window.anytermFixture.defer('ssh_write'));
   await button(page, 'Run').click();

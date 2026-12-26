@@ -4,10 +4,15 @@ import { computed, ref } from 'vue';
 export type HostPlatform = 'ios' | 'android' | 'macos' | 'windows' | 'linux' | 'unknown';
 
 // iPadOS can request a desktop user agent. A touch screen alone also matches laptops.
-export const touchTerminal =
+export const isIPad =
   typeof navigator !== 'undefined' &&
-  (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (/iPad/i.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+export const isIOS =
+  isIPad || (typeof navigator !== 'undefined' && /iPhone|iPod/i.test(navigator.userAgent));
+export const touchTerminal =
+  isIOS || (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent));
 
 const detectBrowserPlatform = (): HostPlatform => {
   if (typeof navigator === 'undefined') return 'unknown';

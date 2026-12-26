@@ -376,8 +376,9 @@ const clipboardAvailable = ref(false);
 const clipError = ref('');
 const canShare = computed(() => foreground.value && sharing.value && !isViewOnly.value);
 let revision = 0;
-let previous: string | undefined;
-let reading = false;
+// Undefined means we still need a baseline. Null means the clipboard had no shareable text.
+let previous: string | null | undefined;
+let readingRevision: number | undefined;
 const clipboardFailed = (reason = 'desktop.clipError') => {
   sharing.value = false;
   clipError.value = reason;
@@ -387,13 +388,16 @@ const setClipboardAvailable = (available: boolean) => {
   if (!available && sharing.value) clipboardFailed('desktop.clipUnavailable');
 };
 const readClipboard = async (sendInitial: boolean) => {
-  if (reading || !canShare.value) return;
-  reading = true;
+  if (readingRevision === revision || !canShare.value) return;
   const current = revision;
+  readingRevision = current;
   try {
     const text = await invoke<string | null>('desktop_read_text');
-    if (text === null) return;
     if (current !== revision || !canShare.value) return;
+    if (text === null) {
+      previous = null;
+      return;
+    }
     if (new TextEncoder().encode(text).length > 1048576) return clipboardFailed();
     if (text !== previous && (sendInitial || previous !== undefined)) {
       if (!props.rdp && /[\u0100-\uffff]/.test(text))
@@ -404,16 +408,19 @@ const readClipboard = async (sendInitial: boolean) => {
   } catch {
     if (current === revision) clipboardFailed();
   } finally {
-    reading = false;
+    if (readingRevision === current) readingRevision = undefined;
   }
 };
 watch(
-  canShare,
-  (enabled, _, cleanup) => {
+  [canShare, sharing],
+  ([enabled], [wasEnabled, wasSharing], cleanup) => {
+    if (enabled === wasEnabled) return;
     revision++;
     previous = undefined;
     if (props.connected) emit('input', [{ kind: 'sharing', enabled }]);
     if (!enabled) return;
+    // Only an explicit opt-in sends existing text. Refocusing establishes a new baseline.
+    void readClipboard(!wasSharing);
     const interval = window.setInterval(() => void readClipboard(false), 600);
     cleanup(() => clearInterval(interval));
   },
@@ -437,7 +444,6 @@ const toggleClipboard = () => {
   if (isViewOnly.value) return;
   clipError.value = '';
   sharing.value = !sharing.value;
-  if (sharing.value) void readClipboard(true);
 };
 const clipboard = async (text: string) => {
   if (!canShare.value) return;

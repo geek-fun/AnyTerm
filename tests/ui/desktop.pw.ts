@@ -91,6 +91,87 @@ test('signing out leaves an open desktop connected without a subscription', asyn
   expect(await calls(page, 'start_anyterm_sign_in')).toHaveLength(0);
 });
 
+const readyToShare = async (page: Page) => {
+  await standalone(page);
+  await page.getByRole('button', { name: 'RDP', exact: true }).click();
+  await page.getByLabel('Host', { exact: true }).fill('rdp.example.test');
+  await page.getByLabel('Windows account').fill('demo');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await packet(page, [1, 5, 0, 3, 32]);
+  await packet(page, [4, 1]);
+  await controls(page);
+  return page.getByRole('button', { name: 'Share text' });
+};
+
+test('restarting clipboard sharing ignores a slow read from the previous grant', async ({
+  page,
+}) => {
+  const share = await readyToShare(page);
+  await page.evaluate(() => window.anytermFixture.defer('desktop_read_text'));
+  await share.click();
+  await expect.poll(() => calls(page, 'desktop_read_text')).toHaveLength(1);
+  await share.click();
+  await page.evaluate(() => window.anytermFixture.setClipboard('new grant'));
+  await share.click();
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'new grant' });
+  await page.evaluate(() => window.anytermFixture.settle('desktop_read_text', 'stale failure'));
+  await expect(share).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('returning to RDP ignores background copies but sends the next foreground copy', async ({
+  page,
+}) => {
+  const share = await readyToShare(page);
+  await page.evaluate(() => window.anytermFixture.setClipboard('initial'));
+  await share.click();
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'initial' });
+  await page.keyboard.press('Escape');
+  await page.locator('#new-session').click();
+  await page.getByRole('menuitem', { name: /Example host/ }).click();
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'sharing', enabled: false });
+  await page.evaluate(() => {
+    window.anytermFixture.setClipboard('background');
+    window.anytermFixture.desktopPacket([3, ...new TextEncoder().encode('late server text')], 0);
+  });
+  const count = (await calls(page, 'desktop_read_text')).length;
+  await page.locator('.session-tab-select').first().click();
+  await expect
+    .poll(async () => (await calls(page, 'desktop_read_text')).length)
+    .toBeGreaterThan(count);
+  await page.evaluate(() => window.anytermFixture.setClipboard('foreground'));
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'foreground' });
+  expect(await events(page)).not.toContainEqual({ kind: 'clipboard', text: 'background' });
+  expect(await calls(page, 'write_terminal_clipboard')).toHaveLength(0);
+  expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  expect(await calls(page, 'desktop_close')).toHaveLength(0);
+});
+
+test('the first text copied after an empty or file clipboard reaches the desktop', async ({
+  page,
+}) => {
+  const share = await readyToShare(page);
+  await page.evaluate(() => window.anytermFixture.setClipboard(null));
+  await share.click();
+  await expect.poll(() => calls(page, 'desktop_read_text')).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.setClipboard('first copy'));
+  await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'first copy' });
+  await page.evaluate(() => window.anytermFixture.setClipboard(null));
+  const count = (await calls(page, 'desktop_read_text')).length;
+  await expect
+    .poll(async () => (await calls(page, 'desktop_read_text')).length)
+    .toBeGreaterThan(count);
+  await page.evaluate(() => window.anytermFixture.setClipboard('first copy'));
+  await expect
+    .poll(async () =>
+      (await events(page)).filter(e => (e as { kind: string }).kind === 'clipboard'),
+    )
+    .toEqual(Array(2).fill({ kind: 'clipboard', text: 'first copy' }));
+});
+
 test('checks the certificate before connecting and preserves account, profile and recovery state', async ({
   page,
 }) => {

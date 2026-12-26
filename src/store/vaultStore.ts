@@ -1,8 +1,12 @@
 import { defineStore } from 'pinia';
+import { touchTerminal } from '@/composables/usePlatform';
 import { getVaultStatus, type VaultStatus } from '@/common/vault';
 
 export const useVaultStore = defineStore('credentialVault', () => {
   const status = ref<VaultStatus>();
+  const workspaceLocked = computed(
+    () => touchTerminal && !!status.value?.locked && !status.value.needsSetup,
+  );
   const loading = ref(false);
   const error = ref<unknown>();
   let revision = 0;
@@ -43,5 +47,5 @@ export const useVaultStore = defineStore('credentialVault', () => {
     }
   };
 
-  return { status, loading, error, apply, refresh, run, busy };
+  return { status, workspaceLocked, loading, error, apply, refresh, run, busy };
 });

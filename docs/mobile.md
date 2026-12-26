@@ -30,6 +30,7 @@ Run `npm run test:ci`, `npm run test:ui` and `cargo test --manifest-path src-tau
 
 - Compare the first host key against an independent fingerprint. Cancel once. Accept the correct key, reconnect and verify a changed key blocks authentication. Check each jump host separately.
 - Import a host configured for an SSH agent or a desktop key file. Check that the editor asks for a supported method before testing or saving, including for jump hosts.
+- On iPad, type into a new SSH session without switching modes. Check that each key reaches only the active terminal. Switch one session to Command Mode and verify that a second session starts in Terminal Mode. Check both modes in Split View. iPhone and Android start in Command Mode.
 - Exercise password and encrypted key authentication, an incorrect passphrase, vault lock, backgrounding and network loss. Confirm that switching sessions preserves drafts and a reconnect never sends a draft automatically.
 - Check the on-screen keyboard, a hardware keyboard, IME composition, long-press selection, multiline paste cancellation, landscape rotation, split view and terminal resizing. Verify each remote PTY receives the new dimensions.
 - Choose files through the system picker. Verify transfers, retry and export with local and cloud providers. Document grants stay native. After a restart a paused transfer may prompt for a document again. Terminal protocols that normally save into a directory prompt for each incoming file.
