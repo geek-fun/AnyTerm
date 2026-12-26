@@ -144,7 +144,7 @@ test('signed-out users can start forwarding and keep their SSH jump route', asyn
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Close Example host' }).click();
-  await page.getByRole('link', { name: 'Browse hosts' }).click();
+  await expect(page.locator('#home-add-item')).toBeFocused();
 
   await page.getByRole('button', { name: 'Actions for host Example host' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();

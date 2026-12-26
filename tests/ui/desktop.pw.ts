@@ -30,8 +30,8 @@ const events = (page: Page) =>
 const standalone = async (page: Page, ultimate = false) => {
   await page.addInitScript(installDesktopFixture, { ultimate });
   await page.goto('/');
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
-  await page.getByRole('button', { name: 'Remote desktop', exact: true }).click();
+  await page.getByRole('button', { name: 'New session', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
 };
 
 for (const protocol of ['VNC', 'RDP']) {
@@ -71,9 +71,8 @@ test('signing out leaves an open desktop connected without a subscription', asyn
     await expect(page.getByText('Signed in with GEEKFUN.', { exact: true })).toBeVisible();
   };
   await account();
-  const sessions = page.getByRole('link', { name: 'Sessions', exact: true });
-  await sessions.click();
-  await page.getByRole('button', { name: 'Remote desktop', exact: true }).click();
+  await page.getByRole('button', { name: 'New session', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
   await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
   await page.getByLabel('Password', { exact: true }).fill('fixture');
   await defer(page);
@@ -85,7 +84,7 @@ test('signing out leaves an open desktop connected without a subscription', asyn
   await account();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign in with GEEKFUN' })).toBeVisible();
-  await sessions.click();
+  await page.locator('.session-tab-select').click();
   await expect(screen).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
   expect(await calls(page, 'desktop_open')).toHaveLength(1);
@@ -490,9 +489,9 @@ test('restores a spanned desktop and reports microphone access in a compact Chin
       metadata: { currentWindow: { label: 'main' } },
     }),
   );
-  await page.getByRole('link', { name: '会话', exact: true }).click();
+  await page.getByRole('button', { name: '新建会话' }).click();
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  await button('远程桌面').click();
+  await page.getByRole('menuitem', { name: '远程桌面' }).click();
   await button('RDP').click();
   await page.locator('.setup').getByLabel('主机', { exact: true }).fill('windows.test');
   await page.getByLabel('Windows 账户').fill('user');
@@ -652,7 +651,7 @@ test('two desktops keep address, latency, controls and input with their own sess
   await expect(labBar).toContainText('41 ms');
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await expect(page.locator('.sidebar')).toHaveCSS('width', '178px');
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await lab.locator('.session-tab-select').click();
   await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
   await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
 });

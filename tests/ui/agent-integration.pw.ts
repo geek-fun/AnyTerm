@@ -250,7 +250,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await panelAlert.getByRole('link', { name: 'Unlock vault' }).click();
   await page.locator('form').getByLabel('Master password').fill('test fixture passphrase');
   await page.locator('form').getByLabel('Master password').press('Enter');
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await page.locator('.session-tab-select').click();
   await expect(panel.getByRole('alert')).toBeHidden();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();

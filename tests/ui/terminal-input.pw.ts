@@ -297,7 +297,7 @@ test('queued drafts never follow a tab change or an intervening change in paste 
   await button(page, 'Insert').click();
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.evaluate(() => window.anytermFixture.settle('ssh_write'));
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await page.locator('.session-tab-select').click();
   await expect(draft(page)).toHaveValue('pwd');
   expect(await writes(page)).toHaveLength(2);
 });

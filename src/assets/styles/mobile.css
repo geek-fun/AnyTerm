@@ -56,12 +56,39 @@ html[data-mobile] .app-main-bar .session-tabs {
   overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
+html[data-mobile] .app-main-bar .phone-bar :is(button, .workspace-switcher),
+html[data-mobile] .app-main-bar .mobile-hosts {
+  min-width: 44px;
+  min-height: 44px;
+}
+html[data-mobile] .app-main-bar .phone-bar .phone-current {
+  min-width: 44px;
+  overflow: hidden;
+}
+html[data-mobile] [data-page='Home']:has(#workspace-switcher) .app-main-bar-title {
+  display: none;
+}
+@media (min-width: 791px) {
+  html[data-mobile] .app-shell[data-page='Home'] .home-actions .search {
+    width: clamp(90px, calc(100cqw - 450px), 200px);
+    flex: none;
+  }
+}
+html[data-mobile] .app-main-bar .phone-bar.browsing {
+  justify-content: flex-end;
+}
+html[data-mobile] .app-shell[data-session][data-short] .phone-bar button {
+  min-height: 40px;
+}
 html[data-mobile] .mobile-hosts {
   display: none;
 }
 html[data-mobile] .home-actions {
   min-width: 0;
   gap: 3px;
+}
+html[data-mobile] .app-shell[data-page='Home'] .home-actions .search {
+  min-width: 0;
 }
 html[data-mobile] .home-actions .search input {
   height: 38px;
@@ -168,7 +195,7 @@ html[data-mobile] [data-session] .vault-notice + .app-main-body {
   }
   html[data-mobile] .app-shell .sidebar {
     grid-row: 2;
-    grid-template-columns: minmax(0, 4fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
     gap: 0;
     padding: 3px 4px;
     border-block-end: 0;
@@ -229,7 +256,7 @@ html[data-mobile] [data-session] .vault-notice + .app-main-body {
     display: none;
   }
   html[data-mobile] .app-shell[data-page='Home'] .app-main-bar {
-    grid-template-columns: 8px auto 0 minmax(0, 1fr) auto;
+    grid-template-columns: 8px auto auto minmax(0, 1fr) auto;
   }
   html[data-mobile] [data-page='Home'] #app-main-bar-actions {
     width: 100%;

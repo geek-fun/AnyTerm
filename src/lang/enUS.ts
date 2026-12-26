@@ -506,7 +506,6 @@ export const enUS = {
   navigation: {
     main: 'Main navigation',
     home: 'Hosts',
-    terminal: 'Sessions',
     monitoring: 'Monitoring',
     agents: 'Agents',
     settings: 'Settings',
@@ -808,9 +807,8 @@ export const enUS = {
     },
   },
   sessions: {
-    mobileEmpty: 'Connect to a saved SSH host.',
-    empty: 'No active sessions',
-    emptyDescription: 'Open a saved host, a local shell, or a quick SSH, RDP or VNC connection.',
+    switchTabs: 'Open tabs ({count})',
+    switchTo: 'Switch to {name}',
     browseHosts: 'Browse hosts',
     shell: 'Workspace',
     tabs: 'Active sessions',

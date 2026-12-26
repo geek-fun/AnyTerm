@@ -119,7 +119,8 @@ const save = (id: TerminalShortcut, key: Shortcut) => {
 };
 const recordShortcut = (id: TerminalShortcut, event: KeyboardEvent) => {
   if (recording.value !== id) return;
-  if (isShortcutTab(event) && !event.ctrlKey && !event.metaKey && !event.altKey) return;
+  // Leave Tab and macOS Option+Tab to the system for keyboard navigation.
+  if (isShortcutTab(event) && !event.ctrlKey && !event.metaKey) return;
   if (ignoreShortcutEvent(event)) return;
   event.preventDefault();
   if (event.repeat || ['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;

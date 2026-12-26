@@ -1834,4 +1834,17 @@ onMounted(load);
     width: auto;
   }
 }
+
+:global(.app-shell:not([data-touch]) .app-main-bar:has(.session-tabs) .home-actions .search) {
+  flex: none;
+  width: clamp(90px, calc(100cqw - 552px), 220px);
+  min-width: 0;
+}
+@container main-bar (max-width: 500px) {
+  :global(.app-shell:not([data-touch]) .home-actions .search) {
+    flex: none;
+    width: clamp(70px, calc(100cqw - 290px), 130px);
+    min-width: 0;
+  }
+}
 </style>
