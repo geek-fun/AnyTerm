@@ -39,7 +39,6 @@ const createWorkspaceTabs = () => {
   const route = useRoute();
   const router = useRouter();
   const { t, te } = useLang();
-  const filesError = ref('');
   const focusWorkspace = shallowRef<(id: string) => void>();
 
   const showWorkspace = async () => {
@@ -80,7 +79,7 @@ const createWorkspaceTabs = () => {
     return session.profile.sshHostId ? address + ' · SSH' : address;
   };
 
-  const tabViews = computed(() =>
+  const tabDetails = computed(() =>
     tabs.value.map(tab => {
       const paneList = terminalPanes(tab.tree)
         .map(p => byId.value.get(p.id))
@@ -141,6 +140,24 @@ const createWorkspaceTabs = () => {
       };
     }),
   );
+
+  const tabViews = computed(() => {
+    const counts = new Map<string, number>();
+    for (const { icon, name } of tabDetails.value) {
+      const key = icon + ':' + name;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return tabDetails.value.map((tab, index) => {
+      const number = counts.get(tab.icon + ':' + tab.name) === 1 ? '' : '#' + (index + 1);
+      const suffix = number ? ' ' + number : '';
+      return {
+        ...tab,
+        number,
+        ariaLabel: tab.ariaLabel ? tab.ariaLabel + suffix : undefined,
+        closeLabel: tab.closeLabel + suffix,
+      };
+    });
+  });
 
   // Saved connections list for New Session (+) menu and Split With menu
 
@@ -210,9 +227,15 @@ const createWorkspaceTabs = () => {
   };
 
   // Dependency-aware close / disconnect for shared SSH transports
-  type DisconnectConfirmState = {
+  type CloseRequest = {
     kind: 'pane' | 'tab';
     id: string;
+    tabId: string;
+    paneIds: string[];
+    origin: string;
+    focusedId: string;
+  };
+  type DisconnectConfirmState = CloseRequest & {
     targetLabel: string;
     desktops: number;
     forwards: number;
@@ -220,76 +243,108 @@ const createWorkspaceTabs = () => {
     mcpShared: boolean;
   };
   const disconnectConfirm = ref<DisconnectConfirmState | null>(null);
+  const closing = reactive(new Set<string>());
 
-  const inspectSshDependents = async (sshSessionsToClose: WorkspaceSession[]) => {
+  const closeTargets = (kind: CloseRequest['kind'], id: string) =>
+    sessions.value.filter(s => (kind === 'tab' ? s.tabId : s.id) === id);
+
+  // Tab IDs outlive the original pane. Never apply a delayed decision to a
+  // replacement, a moved pane or a split that wasn't part of the request.
+  const stillCurrent = (req: CloseRequest) => {
+    const targets = closeTargets(req.kind, req.id);
+    return (
+      targets.length === req.paneIds.length &&
+      targets.every(s => s.tabId === req.tabId && req.paneIds.includes(s.id))
+    );
+  };
+
+  const inspectSshDependents = async (ssh: WorkspaceSession[]) => {
+    const native = await Promise.all(
+      ssh.map(s =>
+        isTauri()
+          ? invoke<{
+              tunneledDesktops: string[];
+              runningForwards: number;
+              sharedMcp: boolean;
+            }>('ssh_session_dependents', { sessionId: s.id })
+          : undefined,
+      ),
+    );
     let desktops = 0;
     let forwards = 0;
     let files = 0;
     let mcpShared = false;
-    const closingIds = new Set(sshSessionsToClose.map(s => s.id));
-    for (const s of sshSessionsToClose) {
-      if (s.kind !== 'ssh' || s.status !== 'connected') continue;
-      files += sessionStore.filesSessions.filter(
-        f => f.parentSshSessionId === s.id && !closingIds.has(f.id),
-      ).length;
+    for (const [index, s] of ssh.entries()) {
+      const deps = native[index];
+      files += sessionStore.filesSessions.filter(f => f.parentSshSessionId === s.id).length;
       const visibleDesktops = sessionStore.desktopSessions.filter(
-        d => d.parentSshSessionId === s.id && d.status === 'connected' && !closingIds.has(d.id),
+        d =>
+          d.parentSshSessionId === s.id && (d.status === 'connected' || d.status === 'connecting'),
       ).length;
-      if (mcpState.value.shared.includes(s.id)) mcpShared = true;
-      const nativeDeps = isTauri()
-        ? await invoke<{
-            tunneledDesktops: string[];
-            runningForwards: number;
-            sharedMcp: boolean;
-          }>('ssh_session_dependents', { sessionId: s.id }).catch(() => null)
-        : null;
-      desktops += Math.max(visibleDesktops, nativeDeps?.tunneledDesktops.length ?? 0);
-      forwards += nativeDeps?.runningForwards ?? 0;
-      if (nativeDeps?.sharedMcp) mcpShared = true;
+      desktops += Math.max(visibleDesktops, deps?.tunneledDesktops.length ?? 0);
+      forwards += deps?.runningForwards ?? 0;
+      if (mcpState.value.shared.includes(s.id) || deps?.sharedMcp) mcpShared = true;
     }
     return { desktops, forwards, files, mcpShared };
   };
 
-  const closing = reactive(new Set<string>());
-  const executeClose = async (kind: 'tab' | 'pane', id: string, origin = route.fullPath) => {
-    const wasActive = (kind === 'tab' ? activeTab.value?.id : activeId.value) === id;
-    const files = sessionStore.filesSessions.filter(s => (kind === 'tab' ? s.tabId : s.id) === id);
-    if (kind === 'tab') sessionStore.closeTab(id);
-    else sessionStore.close(id);
+  const executeClose = async (req: CloseRequest) => {
+    if (!stillCurrent(req)) {
+      toast.info(t('sessions.closeChanged'));
+      return;
+    }
+    const files = sessionStore.filesSessions.filter(s => req.paneIds.includes(s.id));
+    const restore = req.focusedId === activeId.value && req.origin === route.fullPath;
+    if (req.kind === 'tab') sessionStore.closeTab(req.id);
+    else sessionStore.close(req.id);
     for (const file of files) {
       void invoke('sftp_detach', { tab: file.id }).catch(error => {
         const message = sftpError(error, key => (te(key) ? t(key) : key));
-        if (route.name === 'Terminal' && tabs.value.length) filesError.value = message;
-        else toast.error(message);
+        toast.error(sessionName(file) + ' · ' + message);
       });
     }
+    const nextId = activeId.value;
     await nextTick();
-    if (!activeId.value || origin !== route.fullPath) return;
-    if (wasActive && route.name === 'Terminal') focusWorkspace.value?.(activeId.value);
-    else {
-      const view = tabViews.value.find(v => v.id === activeTab.value?.id);
-      if (view) {
-        const button = document.getElementById(view.buttonId);
-        (button?.offsetWidth ? button : document.getElementById('workspace-switcher'))?.focus();
-      }
+    if (!restore || !nextId || activeId.value !== nextId || req.origin !== route.fullPath) return;
+    if (route.name === 'Terminal') {
+      focusWorkspace.value?.(nextId);
+      return;
+    }
+    const view = tabViews.value.find(v => v.id === activeTab.value?.id);
+    if (view) {
+      const button = document.getElementById(view.buttonId);
+      (button?.offsetWidth ? button : document.getElementById('workspace-switcher'))?.focus();
     }
   };
 
-  const requestClose = async (kind: 'tab' | 'pane', id: string) => {
-    if (closing.has(id) || disconnectConfirm.value) return;
-    const targets = sessions.value.filter(s => (kind === 'tab' ? s.tabId : s.id) === id);
-    if (!targets.length) return;
-    const origin = route.fullPath;
-    closing.add(id);
+  const requestClose = async (kind: CloseRequest['kind'], id: string) => {
+    const targets = closeTargets(kind, id);
+    const tabId = targets[0]?.tabId;
+    if (!tabId || closing.has(tabId) || disconnectConfirm.value) return;
+    const req = {
+      kind,
+      id,
+      tabId,
+      paneIds: targets.map(s => s.id),
+      origin: route.fullPath,
+      focusedId: activeId.value,
+    };
+    const ssh = targets.filter(s => s.kind === 'ssh' && s.status === 'connected');
+    closing.add(tabId);
     try {
-      const ssh = targets.filter(s => s.kind === 'ssh' && s.status === 'connected');
       if (ssh.length) {
-        const deps = await inspectSshDependents(ssh);
-        if (disconnectConfirm.value || !ssh.some(s => byId.value.has(s.id))) return;
+        const deps = await inspectSshDependents(ssh).catch(() => null);
+        if (!deps) {
+          toast.error(t('sessions.closeCheckFailed', { name: ssh.map(sessionName).join(', ') }));
+          return;
+        }
+        if (disconnectConfirm.value || !stillCurrent(req)) {
+          toast.info(t('sessions.closeChanged'));
+          return;
+        }
         if (deps.desktops || deps.forwards || deps.files || deps.mcpShared) {
           disconnectConfirm.value = {
-            kind,
-            id,
+            ...req,
             targetLabel: ssh
               .map(s =>
                 kind === 'pane' && s.kind === 'ssh'
@@ -302,16 +357,16 @@ const createWorkspaceTabs = () => {
           return;
         }
       }
-      await executeClose(kind, id, origin);
+      await executeClose(req);
     } finally {
-      closing.delete(id);
+      closing.delete(tabId);
     }
   };
 
   const confirmDisconnect = async () => {
     const req = disconnectConfirm.value;
     disconnectConfirm.value = null;
-    if (req) await executeClose(req.kind, req.id);
+    if (req) await executeClose(req);
   };
 
   return {
@@ -319,7 +374,6 @@ const createWorkspaceTabs = () => {
     tabViews,
     desktopAddress,
     allSavedEntries,
-    filesError,
     openQuickDesktop,
     focusWorkspace,
     showWorkspace,

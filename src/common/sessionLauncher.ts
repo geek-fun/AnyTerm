@@ -49,12 +49,13 @@ export const launchSavedConnection = (
   const mode = options.splitFrom ? 'split' : options.newSession ? 'new' : 'focus';
   // A request lives exactly as long as its connecting pane. Closing the pane
   // releases its slot even when no native connection has started yet.
-  const launchKey = mode + ':' + conn.id;
+  // Separate splits of the same saved connection can be pending in different tabs.
+  const launchKey = JSON.stringify([mode, conn.id, options.splitFrom?.paneId]);
   const inFlight = sessions.sessions.find(
     s => s.launchKey === launchKey && s.status === 'connecting',
   );
   if (inFlight) {
-    if (mode === 'focus') sessions.activate(inFlight.id);
+    if (mode !== 'split') sessions.activate(inFlight.id);
     return { kind: 'duplicate', requestId: inFlight.id };
   }
 
@@ -99,8 +100,12 @@ export const launchSavedConnection = (
     }
   }
 
-  let parentSshSessionId = options.sshSessionId;
+  let parentSshSessionId: string | undefined;
   if (conn.desktopSshConnectionId) {
+    const anchor = sessions.sshSessions.find(s => s.id === options.splitFrom?.paneId);
+    parentSshSessionId =
+      options.sshSessionId ??
+      (anchor?.connection.id === conn.desktopSshConnectionId ? anchor.id : undefined);
     const liveSsh = sessions.sshSessions.find(
       s =>
         s.connection.id === conn.desktopSshConnectionId &&

@@ -785,6 +785,8 @@ export const zhCN = {
     closeTab: '关闭 {name}',
     closeView: '关闭视图',
     disconnect: '断开连接',
+    closeCheckFailed: '无法检查 {name} 的 SSH 依赖，连接已保留。请重试关闭。',
+    closeChanged: '工作区已变化，请核对分屏后再关闭。',
     disconnectDependentsTitle: '断开共享 SSH 传输？',
     disconnectDependentsBody: '断开 {target} 同时会中断以下依赖工作：',
     dependentDesktopsCount: '{count} 个隧道桌面会话',

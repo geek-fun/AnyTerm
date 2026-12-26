@@ -51,6 +51,7 @@ const detachedLabel = ref<string | null>(props.sessionRecord?.detachedWindowLabe
 const windowPending = ref(false);
 const windowError = ref(false);
 let current = '';
+let disposed = false;
 let queue: InputEvent[] = [];
 let sending = false;
 let unlistenClosed: UnlistenFn | undefined;
@@ -98,10 +99,11 @@ const stop = (reason = '', termInfo?: DesktopTerminationInfo) => {
   });
   if (!reason || reason === 'RDP_AUTH') setup.value?.clearAccess();
   if (id) void invoke('desktop_close', { id }).catch(() => {});
-  void setup.value?.focus();
+  if (!disposed && props.active && props.focusedPane) void setup.value?.focus();
 };
 
 onBeforeUnmount(() => {
+  disposed = true;
   unlistenClosed?.();
   unlistenReturned?.();
   if (current) stop();
@@ -142,6 +144,7 @@ const changingMode = ref(false);
 const toggleViewOnly = async () => {
   const id = current;
   if (!connected.value || !id || changingMode.value) return;
+  if (props.active && props.sessionRecord) sessionStore.activate(props.sessionRecord.id);
   changingMode.value = true;
   try {
     // Packet 10 confirms the change to every attached view after native cleanup.
@@ -299,7 +302,7 @@ const receive = async (id: string, data: ArrayBuffer) => {
         const gainedControl = viewOnly.value && !state.viewOnly;
         viewOnly.value = Boolean(state.viewOnly);
         changingMode.value = false;
-        if (gainedControl && props.active && props.focusedPane && windowMode.value === 'embedded') {
+        if (gainedControl && windowMode.value === 'embedded') {
           await nextTick();
           if (id === current && props.active && props.focusedPane) screen.value?.focus();
         }
@@ -320,7 +323,7 @@ const receive = async (id: string, data: ArrayBuffer) => {
 };
 
 const connect = (target: Target, label: string) => {
-  if (current || pending.value || connected.value) return;
+  if (disposed || current || pending.value || connected.value) return;
   diagnostics.value = undefined;
   if (props.sessionRecord) sessionStore.setDesktopDiagnostics(props.sessionRecord.id, undefined);
   endpoint.value = label;
@@ -348,6 +351,8 @@ const connect = (target: Target, label: string) => {
           : target.tls
             ? 'tls'
             : 'plain';
+  if (props.sessionRecord?.quickConnect)
+    sessionStore.setDesktopTunnel(props.sessionRecord.id, target.sshSession ?? undefined);
   emit('title', target.name || label, label);
   const id = ulid();
   current = id;
@@ -383,14 +388,17 @@ onMounted(async () => {
     const restore = ({ payload }: { payload: DesktopWindowEvent }) => {
       void restoreEmbedded(payload);
     };
-    unlistenClosed = await listen<DesktopWindowEvent>('desktop-window-closed', restore).catch(
-      () => undefined,
+    const subscriptions = await Promise.all(
+      ['desktop-window-closed', 'desktop-window-returned'].map(name =>
+        listen<DesktopWindowEvent>(name, restore).catch(() => undefined),
+      ),
     );
-    unlistenReturned = await listen<DesktopWindowEvent>('desktop-window-returned', restore).catch(
-      () => undefined,
-    );
+    if (disposed) {
+      subscriptions.forEach(stop => stop?.());
+      return;
+    }
+    [unlistenClosed, unlistenReturned] = subscriptions;
   }
-
   ready.value = true;
 });
 

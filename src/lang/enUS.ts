@@ -820,6 +820,9 @@ export const enUS = {
     closeTab: 'Close {name}',
     closeView: 'Close view',
     disconnect: 'Disconnect',
+    closeCheckFailed:
+      'Could not check SSH dependencies for {name}. The connection is still open. Try closing it again.',
+    closeChanged: 'The workspace changed. Check the open panes before closing again.',
     disconnectDependentsTitle: 'Disconnect shared SSH transport?',
     disconnectDependentsBody: 'Disconnecting {target} will also interrupt dependent work:',
     dependentDesktopsCount: '{count} tunneled desktop session(s)',

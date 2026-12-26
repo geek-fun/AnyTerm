@@ -855,7 +855,10 @@ watch(
   },
 );
 
-const disconnect = () => invoke(`${backend}_disconnect`, { sessionId }).catch(() => {});
+// A remote exit, the connection reply and unmount can all request the same cleanup.
+let disconnectRequest: Promise<void> | undefined;
+const disconnect = () =>
+  (disconnectRequest ??= invoke<void>(`${backend}_disconnect`, { sessionId }).catch(() => {}));
 const releaseChannel = () => {
   (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
 };
