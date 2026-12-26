@@ -382,7 +382,9 @@
                   <DropdownMenuSeparator v-if="activeSshSession" />
                   <DropdownMenuItem
                     v-if="activeSshSession"
-                    :disabled="activeSshSession.status !== 'connected' || !canSplit('side')"
+                    :disabled="
+                      openingFiles || activeSshSession.status !== 'connected' || !canSplit('side')
+                    "
                     @select="openFiles(undefined, activeSshSession.id)"
                   >
                     <Folder :size="15" aria-hidden="true" />
@@ -476,9 +478,6 @@
                   pane.split ? $t('terminalExperience.pane', { number: pane.number }) : undefined
                 "
                 :style="pane.style"
-                @click.capture="
-                  !isTerminalSession(pane.session) && sessionStore.activate(pane.session.id)
-                "
               >
                 <div v-if="pane.split" class="pane-header">
                   <Button
@@ -532,25 +531,15 @@
                           <Ellipsis :size="14" aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
+                      <DropdownMenuContent align="end" @close-auto-focus="applyPaneAction">
                         <DropdownMenuItem
                           v-if="paneSiblingId(pane.session.tabId, pane.session.id)"
-                          @select="
-                            sessionStore.swapPanes(
-                              pane.session.tabId,
-                              pane.session.id,
-                              paneSiblingId(pane.session.tabId, pane.session.id)!,
-                            )
-                          "
+                          @select="queuePaneAction(pane.session, 'swap')"
                         >
                           <ArrowLeftRight :size="14" aria-hidden="true" />
                           {{ $t('sessions.swapPane') }}
                         </DropdownMenuItem>
-                        <DropdownMenuItem
-                          @select="
-                            sessionStore.toggleMaximizePane(pane.session.tabId, pane.session.id)
-                          "
-                        >
+                        <DropdownMenuItem @select="queuePaneAction(pane.session, 'maximize')">
                           <Maximize2 :size="14" aria-hidden="true" />
                           {{
                             $t(
@@ -560,7 +549,7 @@
                             )
                           }}
                         </DropdownMenuItem>
-                        <DropdownMenuItem @select="sessionStore.detachPaneToTab(pane.session.id)">
+                        <DropdownMenuItem @select="queuePaneAction(pane.session, 'detach')">
                           <ExternalLink :size="14" aria-hidden="true" />
                           {{ $t('sessions.detachPane') }}
                         </DropdownMenuItem>
@@ -569,9 +558,10 @@
                           <DropdownMenuItem
                             v-for="targetTab in otherTabsFor(pane.session.tabId)"
                             :key="targetTab.id"
-                            @select="sessionStore.movePaneToTab(pane.session.id, targetTab.id)"
+                            @select="queuePaneAction(pane.session, 'move', targetTab.id)"
                           >
                             {{ $t('sessions.movePaneToTab') }} · {{ targetTab.name }}
+                            {{ targetTab.number }}
                           </DropdownMenuItem>
                         </template>
                       </DropdownMenuContent>
@@ -580,6 +570,8 @@
                       type="button"
                       size="icon-sm"
                       variant="ghost"
+                      :disabled="closing.has(pane.session.tabId)"
+                      :aria-busy="closing.has(pane.session.tabId)"
                       :aria-label="$t('terminalExperience.closePane', { number: pane.number })"
                       @click="requestClosePane(pane.session.id)"
                     >
@@ -587,7 +579,11 @@
                     </Button>
                   </div>
                 </div>
-                <div class="pane-viewport">
+                <div
+                  class="pane-viewport"
+                  @pointerdown.capture="activateContent(pane.session, pane.visible)"
+                  @focusin.capture="activateContent(pane.session, pane.visible)"
+                >
                   <template v-if="isTerminalSession(pane.session)">
                     <p
                       v-if="clipboardError?.id === pane.session.id"
@@ -609,7 +605,9 @@
                       "
                       :active="route.name === 'Terminal' && pane.visible"
                       :focused="route.name === 'Terminal' && pane.session.id === activeId"
-                      @focus="sessionStore.activate(pane.session.id)"
+                      @focus="
+                        pane.visible && isPageActive && sessionStore.activate(pane.session.id)
+                      "
                       @paste="text => pasteTerminal(pane.session.id, text)"
                       @broadcast="data => broadcast(pane.session.id, data)"
                       @ask-ai="text => askAiFromSelection(pane.session.id, text)"
@@ -681,6 +679,7 @@
                   </div>
                   <FileBrowser
                     v-else-if="isFilesSession(pane.session)"
+                    :id="'files-pane-' + pane.session.id"
                     :tab="{
                       id: pane.session.id,
                       hostId: pane.session.connectionId,
@@ -1300,15 +1299,23 @@ const monitorEndpointLabel = computed(() => {
   if (monitorOverride.value) return monitorOverride.value.label;
   return activeSshSession.value ? activeTargetEndpoint.value : '';
 });
-const monitorConnected = computed(() => {
-  if (monitorOverride.value) {
-    const live = sessionStore.sshSessions.find(
-      s => s.connection.id === monitorOverride.value?.connectionId && s.status === 'connected',
-    );
-    return Boolean(live);
-  }
-  return activeSshSession.value?.status === 'connected';
+const monitoredSession = computed(() => {
+  const override = monitorOverride.value;
+  if (!override) return activeSshSession.value;
+  return sessionStore.sshSessions.find(
+    s => s.connection.id === override.connectionId && s.id === override.sessionId,
+  );
 });
+const monitorConnected = computed(() => monitoredSession.value?.status === 'connected');
+watch(
+  activeId,
+  () => {
+    if (!monitorOverride.value) return;
+    monitorOpen.value = false;
+    monitorOverride.value = null;
+  },
+  { flush: 'sync' },
+);
 const monitorVisible = computed(() => monitorOpen.value && Boolean(monitorConnectionId.value));
 const reducedMotion = usePreferredReducedMotion();
 const monitorRendered = ref(false);
@@ -1342,14 +1349,8 @@ const monitorTargets = computed(() => {
   const connId = monitorConnectionId.value;
   if (!monitorVisible.value || route.name !== 'Terminal' || !monitoring.windowVisible || !connId)
     return [];
-  const live = monitorOverride.value?.sessionId
-    ? sessionStore.sshSessions.find(
-        s => s.id === monitorOverride.value?.sessionId && s.status === 'connected',
-      )
-    : activeSshSession.value?.status === 'connected'
-      ? activeSshSession.value
-      : sessionStore.sshSessions.find(s => s.connection.id === connId && s.status === 'connected');
-  if (!live) return [];
+  const live = monitoredSession.value;
+  if (!live || live.status !== 'connected' || live.connection.id !== connId) return [];
   return [{ connectionId: connId, sessionId: live.id, interval: monitoring.terminalInterval }];
 });
 watch(monitorTargets, targets => monitoring.setTargets('terminal', targets), {
@@ -1369,13 +1370,18 @@ const toggleMonitor = () => {
   monitorOpen.value = true;
 };
 
-const openingFiles = ref(false);
+const pendingFiles = reactive(new Set<string>());
+const openingFiles = computed(() => pendingFiles.has(activeId.value));
+const filesFailure = ref<{ id: string; message: string }>();
+const filesError = computed(() =>
+  filesFailure.value?.id === activeId.value ? filesFailure.value.message : '',
+);
 const {
   tabViews,
   sessionName,
   desktopAddress,
   allSavedEntries,
-  filesError,
+  closing,
   requestClosePane,
   requestCloseTab,
   selectPane,
@@ -1391,7 +1397,9 @@ const openFilesForSsh = async (
   sshSession: WorkspaceSession & { kind: 'ssh' },
   options?: { path?: string; splitAnchorId?: string },
 ) => {
-  if (sshSession.status !== 'connected' || !sshSession.connection.id || openingFiles.value) return;
+  const owner = options?.splitAnchorId ?? sshSession.id;
+  if (sshSession.status !== 'connected' || !sshSession.connection.id || pendingFiles.has(owner))
+    return;
   if (!options?.splitAnchorId) {
     const existing = sessionStore.filesSessions.find(s => s.parentSshSessionId === sshSession.id);
     if (existing) {
@@ -1400,13 +1408,13 @@ const openFilesForSsh = async (
       return;
     }
   }
-  openingFiles.value = true;
-  filesError.value = '';
+  pendingFiles.add(owner);
+  filesFailure.value = undefined;
   const id = ulid();
   try {
     await invoke('sftp_attach', { tab: id, sessionId: sshSession.id });
     // A global tab close can finish while the native attachment is pending.
-    if (!sessionStore.sessions.some(s => s.id === sshSession.id && s.status === 'connected')) {
+    if (byId.value.get(sshSession.id)?.status !== 'connected' || !byId.value.has(owner)) {
       await invoke('sftp_detach', { tab: id });
       return;
     }
@@ -1428,9 +1436,10 @@ const openFilesForSsh = async (
       parentSshSessionId: sshSession.id,
       requestedFile: options?.path ? { path: options.path } : undefined,
     };
+    const foreground = isPageActive.value && activeId.value === owner;
     const openedId = options?.splitAnchorId
-      ? sessionStore.splitWithTarget(options.splitAnchorId, 'side', target, id)
-      : sessionStore.openTabWithMeta(target, id);
+      ? sessionStore.splitWithTarget(owner, 'side', target, id, foreground)
+      : sessionStore.openTabWithMeta(target, id, foreground);
     if (!openedId) {
       await invoke('sftp_detach', { tab: id }).catch(() => {});
       toast.error(t('sessions.limit'));
@@ -1438,14 +1447,18 @@ const openFilesForSsh = async (
     }
     sessionStore.update(id, 'connected');
     await nextTick();
-    if (!isPageActive.value) return;
-    const tabBtn = document.getElementById(`files-tab-${id}`);
-    tabBtn?.focus();
-    tabBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!isPageActive.value || activeId.value !== id) return;
+    focusPane(id);
+    document
+      .getElementById('files-tab-' + id)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   } catch (error) {
-    filesError.value = sftpError(error, key => (te(key) ? t(key) : key));
+    if (!byId.value.has(owner)) return;
+    const message = sftpError(error, key => (te(key) ? t(key) : key));
+    if (activeId.value === owner && isPageActive.value) filesFailure.value = { id: owner, message };
+    else toast.error(sessionName(sshSession) + ' · ' + message);
   } finally {
-    openingFiles.value = false;
+    pendingFiles.delete(owner);
   }
 };
 
@@ -1535,7 +1548,11 @@ const focusPane = (id: string) => {
   const s = byId.value.get(id);
   if (isTerminalSession(s)) terminalFor(id)?.focus();
   else if (isDesktopSession(s)) desktops.get(id)?.focus();
-  else document.getElementById('files-tab-' + id)?.focus();
+  else if (s?.kind === 'files') {
+    const tab = document.getElementById('files-tab-' + id);
+    if (tab?.offsetWidth) tab.focus();
+    else document.getElementById('files-pane-' + id)?.focus();
+  }
 };
 onActivated(() => {
   focusWorkspace.value = focusPane;
@@ -1638,35 +1655,50 @@ const separatorStyle = (sep: SplitSeparator) => {
 const terminalBody = useTemplateRef<HTMLElement>('terminalBody');
 const { width: terminalWidth, height: terminalHeight } = useElementSize(terminalBody);
 
+let splitDrag: AbortController | undefined;
+const cancelSplitDrag = () => {
+  splitDrag?.abort();
+  splitDrag = undefined;
+};
+onScopeDispose(cancelSplitDrag);
+onDeactivated(cancelSplitDrag);
+watch(
+  () => {
+    const tab = activeTab.value;
+    return tab && !tab.maximizedId
+      ? [tab.id, ...terminalPanes(tab.tree).map(p => p.id)].join('/')
+      : '';
+  },
+  cancelSplitDrag,
+  { flush: 'sync' },
+);
+
 const startSplitResize = (event: PointerEvent, sep: SplitSeparator) => {
   const tab = activeTab.value;
-  const body = terminalBody.value;
-  if (!tab || !body || event.button !== 0) return;
+  const grid = event.currentTarget instanceof HTMLElement && event.currentTarget.parentElement;
+  if (!tab || !grid || event.button !== 0) return;
   event.preventDefault();
-  const rect = body.getBoundingClientRect();
-  const onMove = (moveEvent: PointerEvent) => {
-    if (sep.direction === 'side') {
-      const nodeLeftPx = rect.left + (rect.width * sep.bounds.left) / 100;
-      const nodeWidthPx = (rect.width * sep.bounds.width) / 100;
-      if (nodeWidthPx > 0) {
-        sessionStore.resizeSplit(tab.id, sep.path, (moveEvent.clientX - nodeLeftPx) / nodeWidthPx);
-      }
-    } else {
-      const nodeTopPx = rect.top + (rect.height * sep.bounds.top) / 100;
-      const nodeHeightPx = (rect.height * sep.bounds.height) / 100;
-      if (nodeHeightPx > 0) {
-        sessionStore.resizeSplit(tab.id, sep.path, (moveEvent.clientY - nodeTopPx) / nodeHeightPx);
-      }
-    }
+  cancelSplitDrag();
+  splitDrag = new AbortController();
+  const { signal } = splitDrag;
+  const onMove = (move: PointerEvent) => {
+    if (move.pointerId !== event.pointerId) return;
+    const rect = grid.getBoundingClientRect();
+    const side = sep.direction === 'side';
+    const position = side ? move.clientX - rect.left : move.clientY - rect.top;
+    const size = side ? rect.width : rect.height;
+    const start = side ? sep.bounds.left : sep.bounds.top;
+    const span = side ? sep.bounds.width : sep.bounds.height;
+    if (size && span)
+      sessionStore.resizeSplit(tab.id, sep.path, ((position * 100) / size - start) / span);
   };
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-    window.removeEventListener('pointercancel', onUp);
+  const onEnd = (end: PointerEvent) => {
+    if (end.pointerId === event.pointerId) cancelSplitDrag();
   };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
-  window.addEventListener('pointercancel', onUp);
+  window.addEventListener('pointermove', onMove, { signal });
+  window.addEventListener('pointerup', onEnd, { signal });
+  window.addEventListener('pointercancel', onEnd, { signal });
+  window.addEventListener('blur', cancelSplitDrag, { signal });
 };
 
 const handleSplitKeydown = (event: KeyboardEvent, sep: SplitSeparator) => {
@@ -1709,6 +1741,41 @@ const paneSiblingId = (tabId: string, paneId: string) => {
   const tab = tabs.value.find(item => item.id === tabId);
   if (!tab) return undefined;
   return terminalPanes(tab.tree).find(p => p.id !== paneId)?.id;
+};
+
+const activateContent = (session: WorkspaceSession, visible: boolean) => {
+  if (visible && isPageActive.value && !isTerminalSession(session) && session.id !== activeId.value)
+    sessionStore.activate(session.id);
+};
+
+// The menu trigger may move or disappear. Release its focus trap before changing the tree.
+let paneAction: (() => void) | undefined;
+const queuePaneAction = (
+  pane: WorkspaceSession,
+  action: 'maximize' | 'swap' | 'detach' | 'move',
+  target?: string,
+) => {
+  const { id, tabId } = pane;
+  const sibling = paneSiblingId(tabId, id);
+  paneAction = () => {
+    if (!isPageActive.value || activeTab.value?.id !== tabId || byId.value.get(id)?.tabId !== tabId)
+      return;
+    if (action === 'swap' && sibling) sessionStore.swapPanes(tabId, id, sibling);
+    if (action === 'maximize') sessionStore.toggleMaximizePane(tabId, id);
+    if (action === 'detach') sessionStore.detachPaneToTab(id);
+    if (action === 'move' && target) sessionStore.movePaneToTab(id, target);
+    const focused = activeId.value;
+    void nextTick(() => {
+      if (isPageActive.value && activeId.value === focused) focusPane(focused);
+    });
+  };
+};
+const applyPaneAction = (event: Event) => {
+  const action = paneAction;
+  paneAction = undefined;
+  if (!action) return;
+  event.preventDefault();
+  action();
 };
 
 const otherTabsFor = (tabId: string) => tabViews.value.filter(tab => tab.id !== tabId);
@@ -1869,11 +1936,15 @@ const runDesktopHostSshAction = async (
     splitWithSaved(desktop.id, 'side', host, conn);
     return;
   }
+  const matches = sessionStore.sshSessions.filter(
+    s => s.connection.id === conn.id && s.status === 'connected',
+  );
+  const liveSsh =
+    matches.find(s => s.id === desktop.parentSshSessionId) ??
+    matches.find(s => s.tabId === desktop.tabId) ??
+    matches[0];
   if (action === 'monitoring') {
     const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
-    const liveSsh = sessionStore.sshSessions.find(
-      s => s.connection.id === conn.id && s.status === 'connected',
-    );
     monitorOverride.value = {
       connectionId: conn.id,
       sessionId: liveSsh?.id,
@@ -1883,9 +1954,6 @@ const runDesktopHostSshAction = async (
     return;
   }
   // Files over SSH
-  const liveSsh = sessionStore.sshSessions.find(
-    s => s.connection.id === conn.id && s.status === 'connected',
-  );
   if (liveSsh) {
     await openFilesForSsh(liveSsh, { splitAnchorId: desktop.id });
   } else {
@@ -2094,10 +2162,12 @@ const cycleTabs = async (direction: 1 | -1) => {
   const index = tabsInOrder.findIndex(tab => tab.id === id);
   if (index === -1) return;
   const target = tabsInOrder[(index + direction + tabsInOrder.length) % tabsInOrder.length];
-  await selectPane(target.focusedId);
   const button = document.getElementById(target.buttonId);
-  const targetSession = byId.value.get(target.focusedId);
-  if (!isTerminalSession(targetSession)) button?.focus();
+  // Keep cycling local until Enter or a click explicitly hands keyboard input to the desktop.
+  if (button && !isTerminalSession(byId.value.get(target.focusedId))) {
+    sessionStore.activate(target.focusedId);
+    button.focus();
+  } else await selectPane(target.focusedId);
   button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
 const closeActiveTab = () => {

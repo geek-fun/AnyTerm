@@ -79,7 +79,6 @@ const startSaved = (host: HostRecord, conn: ConnectionRecord) => {
     toast.error(t('home.repairHelp', { issue: result.issue }));
   else if (result.kind === 'ssh_tunnel_required') toast.error(t('desktop.errors.VNC_SSH'));
   else {
-    if (result.kind === 'duplicate') sessionStore.activate(result.requestId);
     return true;
   }
   return false;

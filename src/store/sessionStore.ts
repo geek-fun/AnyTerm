@@ -245,7 +245,7 @@ export const useSessionStore = defineStore('terminalSessions', {
   actions: {
     eligibleBroadcastPanes(tabId: string): TerminalSession[] {
       const tab = this.tabs.find(t => t.id === tabId);
-      if (!tab) return [];
+      if (!tab || tab.maximizedId) return [];
       const ids = new Set(terminalPanes(tab.tree).map(p => p.id));
       return this.sessions.filter(
         (s): s is TerminalSession => ids.has(s.id) && isTerminalSession(s),
@@ -446,11 +446,12 @@ export const useSessionStore = defineStore('terminalSessions', {
           }
           const parentSsh = pane.parentPaneId ? ids.get(pane.parentPaneId) : undefined;
           const parent = pane.parentPaneId ? paneEntries.get(pane.parentPaneId) : undefined;
+          // Restoring an old tunnel must never silently change the route to direct.
+          const tunnel = found.conn.desktopSshConnectionId;
           if (
-            found.conn.desktopSshConnectionId &&
-            (!parentSsh ||
-              parent?.kind !== 'ssh' ||
-              parent.connection.id !== found.conn.desktopSshConnectionId)
+            tunnel
+              ? !parentSsh || parent?.kind !== 'ssh' || parent.connection.id !== tunnel
+              : Boolean(pane.parentPaneId)
           ) {
             skippedItems.push({
               paneId: pane.id,
@@ -467,6 +468,7 @@ export const useSessionStore = defineStore('terminalSessions', {
             pane.lastTermination === 'localTakeover' ||
             pane.lastTermination === 'serverEnded' ||
             pane.lastTermination === 'permissionRevoked';
+          const autoConnect = !blockedAutoReconnect && Boolean(found.conn.secretId);
           paneEntries.set(pane.id, {
             id,
             tabId: '',
@@ -485,8 +487,8 @@ export const useSessionStore = defineStore('terminalSessions', {
             windowMode: 'embedded',
             detachedWindowLabel: null,
             displayWindows: [],
-            status: blockedAutoReconnect ? 'disconnected' : 'connecting',
-            autoConnect: !blockedAutoReconnect && Boolean(found.conn.secretId),
+            status: autoConnect ? 'connecting' : 'disconnected',
+            autoConnect,
             restoreKind: blockedAutoReconnect ? 'takeover_paused' : 'fresh',
             termination: blockedAutoReconnect
               ? {
@@ -565,7 +567,9 @@ export const useSessionStore = defineStore('terminalSessions', {
       }
 
       const skipped = snapshot.panes.length - usedOldIds.size;
-      this.activeId = ids.get(snapshot.activeId) ?? this.tabs[0]?.focusedId ?? '';
+      const requested = usedOldIds.has(snapshot.activeId) ? ids.get(snapshot.activeId) : undefined;
+      this.activeId = '';
+      this.activate(requested ?? this.tabs[0]?.focusedId ?? '');
       this.activeWorkspaceId = '';
       this.lastRestoreReport = {
         restored: usedOldIds.size,
@@ -579,6 +583,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       const session = this.sessions.find(entry => entry.id === id);
       const tab = this.tabs.find(entry => entry.id === session?.tabId);
       if (!tab) return;
+      if (tab.maximizedId && tab.maximizedId !== id) tab.maximizedId = undefined;
       tab.focusedId = id;
       this.activeWorkspaceId = '';
       this.activeId = id;
@@ -601,7 +606,7 @@ export const useSessionStore = defineStore('terminalSessions', {
     openTab(target: SshTarget | LocalTarget, id = ulid()) {
       return Boolean(this.openTabWithMeta(target, id));
     },
-    openTabWithMeta(target: WorkspaceTarget, id = ulid()): string | null {
+    openTabWithMeta(target: WorkspaceTarget, id = ulid(), foreground = true): string | null {
       const terminalCount = this.terminalSessions.length;
       if (
         (target.kind === 'ssh' || target.kind === 'local') &&
@@ -618,8 +623,7 @@ export const useSessionStore = defineStore('terminalSessions', {
           : 'connecting';
       this.sessions.push({ ...target, id, tabId: id, status: initialStatus } as WorkspaceSession);
       this.tabs.push({ id, tree: id, focusedId: id, broadcast: false });
-      this.activeWorkspaceId = '';
-      this.activeId = id;
+      if (foreground || !this.activeId) this.activate(id);
       return id;
     },
     split(direction: SplitDirection) {
@@ -645,6 +649,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       direction: SplitDirection,
       target: WorkspaceTarget,
       id = ulid(),
+      foreground = true,
     ): string | null {
       const anchor = this.sessions.find(s => s.id === anchorPaneId);
       const tab = this.tabs.find(t => t.id === anchor?.tabId);
@@ -665,7 +670,6 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (!tree) return null;
       tab.tree = tree;
       tab.broadcast = false;
-      tab.maximizedId = undefined;
       const initialStatus: SessionStatus =
         target.kind === 'rdp' || target.kind === 'vnc'
           ? target.autoConnect
@@ -678,7 +682,7 @@ export const useSessionStore = defineStore('terminalSessions', {
         tabId: tab.id,
         status: initialStatus,
       } as WorkspaceSession);
-      this.activate(id);
+      if (foreground) this.activate(id);
       return id;
     },
     resizeSplit(tabId: string, path: readonly SplitPathStep[], ratio: number) {
@@ -689,7 +693,11 @@ export const useSessionStore = defineStore('terminalSessions', {
     swapPanes(tabId: string, paneIdA: string, paneIdB: string) {
       if (paneIdA === paneIdB) return;
       const tab = this.tabs.find(t => t.id === tabId);
-      if (!tab) return;
+      if (
+        !tab ||
+        ![paneIdA, paneIdB].every(id => this.sessions.some(s => s.id === id && s.tabId === tabId))
+      )
+        return;
       tab.tree = swapInTree(tab.tree, paneIdA, paneIdB);
     },
     movePaneToTab(paneId: string, targetTabId: string, direction: SplitDirection = 'side') {
@@ -747,7 +755,13 @@ export const useSessionStore = defineStore('terminalSessions', {
     },
     toggleMaximizePane(tabId: string, paneId: string) {
       const tab = this.tabs.find(t => t.id === tabId);
-      if (!tab || typeof tab.tree === 'string') return;
+      if (
+        !tab ||
+        typeof tab.tree === 'string' ||
+        !this.sessions.some(s => s.id === paneId && s.tabId === tabId)
+      )
+        return;
+      tab.broadcast = false;
       tab.maximizedId = tab.maximizedId === paneId ? undefined : paneId;
       tab.focusedId = paneId;
       this.activeId = paneId;
@@ -882,6 +896,13 @@ export const useSessionStore = defineStore('terminalSessions', {
         session.detachedWindowLabel = null;
         session.windowMode = 'embedded';
       }
+    },
+    setDesktopTunnel(id: string, parentId?: string) {
+      const session = this.sessions.find(s => s.id === id);
+      if (!isDesktopSession(session) || !session.quickConnect) return;
+      const parent = this.sshSessions.find(s => s.id === parentId);
+      session.parentSshSessionId = parentId;
+      session.routeSummary = parent ? 'SSH · ' + parent.connection.name : 'Direct';
     },
     setQuickDesktopTitle(id: string, name: string, address: string) {
       const session = this.sessions.find(entry => entry.id === id);

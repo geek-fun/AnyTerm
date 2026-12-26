@@ -55,16 +55,6 @@ const afterConfirmation = (event: Event) => {
   event.preventDefault();
   opener.focus();
 };
-const duplicateNames = computed(() => {
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const tab of tabViews.value) {
-    const key = tab.name + tab.icon;
-    if (seen.has(key)) duplicates.add(key);
-    seen.add(key);
-  }
-  return duplicates;
-});
 let action: (() => void) | undefined;
 const choose = (next: () => void) => {
   action = next;
@@ -132,7 +122,7 @@ const {
         :style="tabIndicatorStyle"
       />
       <div
-        v-for="(tab, index) in tabViews"
+        v-for="tab in tabViews"
         :key="tab.id"
         class="session-tab"
         :data-active="selectedId === tab.id"
@@ -153,9 +143,7 @@ const {
         >
           <SessionIcon :kind="tab.icon" />
           <span class="truncate">{{ tab.name }}</span>
-          <small v-if="duplicateNames.has(tab.name + tab.icon)" class="tab-number"
-            >#{{ index + 1 }}</small
-          >
+          <small v-if="tab.number" class="tab-number">{{ tab.number }}</small>
           <small
             v-else-if="!selectedId && tab.icon !== 'local' && tab.icon !== 'files'"
             class="tab-protocol"
@@ -199,6 +187,7 @@ const {
           :title="$t('sessions.tabs')"
         >
           <span v-if="phone && current" class="truncate">{{ current.name }}</span>
+          <small v-if="phone && current?.number" class="tab-number">{{ current.number }}</small>
           <Layers :size="15" aria-hidden="true" /><span class="text-xs tabular-nums">{{
             tabViews.length
           }}</span>
@@ -214,7 +203,7 @@ const {
           {{ $t('sessions.tabs') }}
         </h2>
         <div
-          v-for="(tab, index) in tabViews"
+          v-for="tab in tabViews"
           :key="tab.id"
           class="picker-row"
           :data-current="tab.id === selectedId"
@@ -227,9 +216,7 @@ const {
           >
             <SessionIcon :kind="tab.icon" />
             <span class="truncate">{{ tab.name }}</span>
-            <small v-if="duplicateNames.has(tab.name + tab.icon)" class="tab-number"
-              >#{{ index + 1 }}</small
-            >
+            <small v-if="tab.number" class="tab-number">{{ tab.number }}</small>
             <span class="text-xs text-muted-foreground">{{
               tab.icon === 'files'
                 ? 'SFTP'

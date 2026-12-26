@@ -341,7 +341,7 @@ const openSavedConnection = (host: HostRecord, conn: ConnectionRecord) => {
     allHosts: hostStore.hostRecords,
     secrets: secretStore.secrets,
   });
-  if (result.kind === 'opened' || result.kind === 'focused') {
+  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
     void router.push({ name: 'Terminal' });
   } else if (result.kind === 'limit_reached') {
     toast.error(t('sessions.limit'));
