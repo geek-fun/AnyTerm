@@ -1204,6 +1204,9 @@ onMounted(async () => {
 .terminal-keys {
   align-items: center;
 }
+.input-bar--live {
+  container: terminal-input / inline-size;
+}
 .terminal-keys {
   min-width: 0;
   overflow-x: auto;
@@ -1219,6 +1222,12 @@ onMounted(async () => {
   box-shadow: inset 0 0 0 1px hsl(var(--ring));
 }
 @media (max-width: 720px) {
+  .mode-switch span {
+    display: none;
+  }
+}
+/* The sidebar and split panes can leave less room than the viewport suggests. */
+@container terminal-input (max-width: 660px) {
   .mode-switch span {
     display: none;
   }

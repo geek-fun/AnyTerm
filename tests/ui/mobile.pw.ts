@@ -221,6 +221,94 @@ test.describe('tablet', () => {
       .toMatchObject([first, second, { sessionId: second.sessionId, data: 'c' }]);
   });
 
+  test('portrait iPad fits the CLI line break key beside the navigation keys', async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 840 });
+    await launch(page);
+    await connect(page);
+    const keys = page.locator('.terminal-keys');
+    const newline = button(page, 'Insert line break');
+    await expect(newline).toBeVisible();
+    await expect.poll(() => keys.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expect(newline).toBeInViewport({ ratio: 1 });
+    expect(
+      await keys
+        .locator('button')
+        .evaluateAll(buttons =>
+          buttons.every(key => key.offsetWidth >= 44 && key.offsetHeight >= 44),
+        ),
+    ).toBe(true);
+  });
+
+  test('iPad keeps a streaming CLI and its approval prompt isolated across tab switches', async ({
+    page,
+  }) => {
+    await launch(page, { echoTerminalInput: false });
+    await connect(page);
+    const writes = () =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([name]) => name === 'ssh_write')
+          .map(([, args]) => args as { sessionId: string; data: string }),
+      );
+    const output = (text: string) =>
+      page.evaluate(chunk => window.anytermFixture.terminalOutput(chunk, 0), text);
+    const screen = page.locator('.xterm-rows:visible');
+    const tabs = page.locator('.session-tab-select');
+    await output('\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b[HFirst answer');
+    await expect(screen).toContainText('First answer');
+    await page.keyboard.type('a');
+    await page.keyboard.press('Enter');
+    await expect.poll(writes).toHaveLength(2);
+    const [first] = await writes();
+    await output('\r\nStreaming 1');
+    await button(page, 'New session').tap();
+    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await expect(tabs).toHaveCount(2);
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await output('\r\x1b[KStreaming 2\r\nApprove file creation?');
+    await page.keyboard.type('b');
+    await page.keyboard.press('Enter');
+    await expect.poll(writes).toHaveLength(4);
+    const second = (await writes())[2];
+    expect(second.sessionId).not.toBe(first.sessionId);
+    await expect(screen).not.toContainText('Approve file creation?');
+    await tabs.first().tap();
+    await expect(screen).toContainText('Streaming 2');
+    await expect(screen).toContainText('Approve file creation?');
+    await expect(page.locator('.xterm-helper-textarea:visible')).toBeFocused();
+    await button(page, 'Down arrow').tap();
+    await button(page, 'Esc').tap();
+    await output('\r\nRejected\r\nWorking');
+    await button(page, 'Ctrl+C').tap();
+    await output('\r\nInterrupted\r\nApprove a second action?');
+    await tabs.last().tap();
+    await tabs.first().tap();
+    await expect(screen).toContainText('Interrupted');
+    await expect(screen).toContainText('Approve a second action?');
+    await expect.poll(writes).toHaveLength(7);
+    await page.keyboard.press('Enter');
+    await output('\r\nApproved');
+    await expect(screen).toContainText('Approved');
+    await page.keyboard.type('c');
+    const focused = (data: string) => ({ sessionId: first.sessionId, data });
+    await expect
+      .poll(writes)
+      .toMatchObject([
+        focused('a'),
+        focused('\r'),
+        { sessionId: second.sessionId, data: 'b' },
+        { sessionId: second.sessionId, data: '\r' },
+        focused('\x1bOB'),
+        focused('\x1b'),
+        focused('\x03'),
+        focused('\r'),
+        focused('c'),
+      ]);
+    const calls = await page.evaluate(() => window.anytermFixture.calls);
+    expect(calls.filter(name => name === 'ssh_connect')).toHaveLength(2);
+    expect(calls).not.toContain('ssh_disconnect');
+  });
+
   test('iOS offers a deliberate retry after local network access becomes available', async ({
     page,
   }) => {
