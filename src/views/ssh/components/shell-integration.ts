@@ -14,14 +14,14 @@ export type CommandBlock = {
 
 export { sameSshTarget } from '@/common/hosts';
 
+// Filter remote metadata before putting it in the workspace chrome.
+// eslint-disable-next-line no-control-regex
+const unsafeText = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+export const safeShellLabel = (text: string) =>
+  text.length <= 255 && !unsafeText.test(text) ? text.trim() : '';
+
 export const remotePath = (path: string) => {
-  if (
-    !path.startsWith('/') ||
-    path.startsWith('//') ||
-    path.length > 4096 ||
-    // eslint-disable-next-line no-control-regex
-    /[\x00-\x1f\x7f-\x9f]/u.test(path)
-  )
+  if (!path.startsWith('/') || path.startsWith('//') || path.length > 4096 || unsafeText.test(path))
     return '';
   const parts: string[] = [];
   for (const part of path.split('/')) {
@@ -54,18 +54,18 @@ export const shellDirectory = (code: number, data: string) => {
 export const shellHostHint = (code: number, data: string): { host?: string; user?: string } => {
   if (code === 7 && /^file:\/\/([^/]+)\//.test(data)) {
     const match = /^file:\/\/([^/]+)\//.exec(data);
-    const host = match?.[1]?.trim();
+    const host = safeShellLabel(match?.[1] ?? '');
     if (host && host.toLowerCase() !== 'localhost' && host !== '127.0.0.1') {
       return { host };
     }
   }
   if (code === 633) {
     if (data.startsWith('P;Host=')) {
-      const host = data.slice(7).trim();
+      const host = safeShellLabel(data.slice(7));
       if (host) return { host };
     }
     if (data.startsWith('P;User=')) {
-      const user = data.slice(7).trim();
+      const user = safeShellLabel(data.slice(7));
       if (user) return { user };
     }
   }
@@ -82,29 +82,41 @@ export const commandHopHint = (
 ): { host?: string; user?: string; unverified?: boolean } => {
   const trimmed = command.trim();
   if (!trimmed) return {};
-  const sshMatch =
-    /^(?:sudo\s+)?ssh\s+(?:-[^\s]+(?:\s+[^\s]+)?\s+)*([a-zA-Z0-9._-]+@)?([a-zA-Z0-9._:-]+)/.exec(
-      trimmed,
-    );
-  if (sshMatch) {
-    const user = sshMatch[1]?.slice(0, -1);
-    const host = sshMatch[2];
-    if (host && !host.startsWith('-')) return { host, user, unverified: true };
+  const words = trimmed.split(/\s+/);
+  let index = 0;
+  const skipOptions = (withValue: RegExp) => {
+    while (words[index]?.startsWith('-')) {
+      const option = words[index++];
+      if (option === '--') break;
+      if (withValue.test(option)) index++;
+    }
+  };
+  if (words[0] === 'sudo') {
+    index++;
+    skipOptions(/^(?:-[ughpCT]|--user|--group|--host|--prompt|--close-from|--command-timeout)$/);
+    if (words.slice(1, index).some(option => /^-[is]|^--(?:login|shell)$/.test(option)))
+      return { unverified: true };
   }
-  const containerMatch =
-    /^(?:sudo\s+)?(?:docker|podman)\s+exec\s+(?:-[a-zA-Z]+\s+)*([a-zA-Z0-9._-]+)/.exec(trimmed);
-  if (containerMatch?.[1]) {
-    return { host: `container:${containerMatch[1]}`, unverified: true };
+  const tool = words[index++];
+  if (tool === 'su' || (index > 1 && /^(?:ba|z|fi)?sh$/.test(tool))) return { unverified: true };
+  if (tool === 'ssh') {
+    skipOptions(/^-[bBcDEeFIiJLlmOoPpQRSWw]$/);
+    const target = /^([\w.-]+@)?([\w.:[\]-]+)$/.exec(words[index] ?? '');
+    return { host: target?.[2], user: target?.[1]?.slice(0, -1), unverified: true };
   }
-  const kubeMatch =
-    /^(?:sudo\s+)?kubectl\s+exec\s+(?:-[a-zA-Z]+\s+[^\s]+\s+|-[a-zA-Z]+\s+)*([a-zA-Z0-9._/-]+)/.exec(
-      trimmed,
-    );
-  if (kubeMatch?.[1]) {
-    return { host: `pod:${kubeMatch[1]}`, unverified: true };
-  }
-  if (/^(?:sudo\s+(?:-i|-s|su\b)|su\b)/.test(trimmed)) {
-    return { unverified: true };
+  if (tool === 'kubectl' || tool === 'docker' || tool === 'podman') {
+    const kube = tool === 'kubectl';
+    const options = kube
+      ? /^(?:-n|--namespace|-c|--container|--context|--kubeconfig)$/
+      : /^(?:-e|--env|-u|--user|-w|--workdir|--env-file|--context)$/;
+    skipOptions(options);
+    if (words[index++] !== 'exec') return {};
+    skipOptions(options);
+    const name = words[index] ?? '';
+    return {
+      host: /^[\w./-]+$/.test(name) ? (kube ? 'pod:' : 'container:') + name : undefined,
+      unverified: true,
+    };
   }
   return {};
 };
@@ -156,6 +168,22 @@ export const integrateShell = (
   const cwd = ref('');
   const hostHint = ref('');
   const userHint = ref('');
+  const elevated = ref(false);
+  const uncertain = ref(false);
+  const hopTarget = ref('');
+  const displayDirectory = ref('');
+  const observeCommand = (command: string) => {
+    if (!enabled()) return;
+    const hop = commandHopHint(command);
+    if (!hop.unverified) return;
+    uncertain.value = true;
+    hopTarget.value = safeShellLabel(hop.host ?? '');
+    hostHint.value = '';
+    userHint.value = '';
+    elevated.value = false;
+    cwd.value = '';
+    displayDirectory.value = '';
+  };
   const blocks = ref<CommandBlock[]>([]);
   const prompt = ref(false);
   let dirty = false;
@@ -238,16 +266,52 @@ export const integrateShell = (
     cwd.value = '';
     hostHint.value = '';
     userHint.value = '';
+    elevated.value = false;
+    uncertain.value = false;
+    hopTarget.value = '';
+    displayDirectory.value = '';
     running = undefined;
     blocks.value = [];
     directories.splice(0).forEach(d => d.marker.dispose());
   };
   const handle = (code: number, data: string) => {
     if (!enabled() || terminal.buffer.active.type !== 'normal' || data.length > 8192) return false;
+    if (code === 633 && data.startsWith('P;AnyTermIdentity=')) {
+      const [uid, name] = data.slice('P;AnyTermIdentity='.length).split(';');
+      userHint.value = safeShellLabel(name ?? '');
+      elevated.value = uid === '0' || userHint.value === 'root';
+      uncertain.value = !userHint.value;
+      hopTarget.value = '';
+      hostHint.value = '';
+      return true;
+    }
     const hint = shellHostHint(code, data);
-    if (hint.host) hostHint.value = hint.host;
-    if (hint.user) userHint.value = hint.user;
+    if (hint.host && hint.host !== hostHint.value) {
+      if (hostHint.value) {
+        userHint.value = '';
+        elevated.value = false;
+      }
+      hostHint.value = hint.host;
+      cwd.value = '';
+      displayDirectory.value = '';
+    }
+    if (code === 633 && data.startsWith('P;User=')) {
+      userHint.value = hint.user ?? '';
+      elevated.value = userHint.value === 'root';
+    }
     const path = shellDirectory(code, data);
+    if ((code === 633 && data.startsWith('P;Cwd=')) || (code === 7 && data.startsWith('file://'))) {
+      const windows = data.slice(6).replace(/\\\\/g, '\\');
+      displayDirectory.value =
+        path ||
+        (code === 633 &&
+        /^[A-Za-z]:\\/.test(windows) &&
+        windows.length <= 4096 &&
+        !unsafeText.test(windows)
+          ? windows
+          : '');
+      if (!path) cwd.value = '';
+    }
     if (path && path !== cwd.value) {
       cwd.value = path;
       const position = terminal.registerMarker();
@@ -273,9 +337,11 @@ export const integrateShell = (
       prompt.value = false;
       marker = terminal.registerMarker();
       column = terminal.buffer.active.cursorX;
+      const command = pending || visibleCommand();
+      observeCommand(command);
       blocks.value.unshift({
         id: ++sequence,
-        command: pending || visibleCommand(),
+        command,
         cwd: cwd.value,
         output: '',
         started: Date.now(),
@@ -331,9 +397,15 @@ export const integrateShell = (
     cwd,
     hostHint,
     userHint,
+    elevated,
+    uncertain,
+    hopTarget,
+    displayDirectory,
+    observeCommand,
     blocks,
     prompt,
     canRun,
+    commandRunning: () => !!running,
     markInput: () => (dirty = true),
     reset,
     finish,

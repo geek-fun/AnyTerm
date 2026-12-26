@@ -58,6 +58,7 @@
       <p v-if="schemeError" class="preference-error" role="alert">{{ $t(schemeError) }}</p>
     </section>
 
+    <TerminalDisplaySettings />
     <section class="preference-section" :aria-label="$t('terminalExperience.buffer')">
       <h3>{{ $t('terminalExperience.buffer') }}</h3>
       <form class="preference-row" @submit.prevent="saveScrollback">
@@ -157,6 +158,7 @@ import {
   type SchemeMode,
 } from '@/common/terminalPreferences';
 import { useAppStore } from '@/store';
+import TerminalDisplaySettings from './terminal-display-settings.vue';
 import ShortcutSettings from './shortcut-settings.vue';
 
 const app = useAppStore();

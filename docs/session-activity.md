@@ -6,12 +6,37 @@ Open **Session activity** beside Find in an SSH terminal. The Commands view foll
 
 **Settings → Shell on this host** starts in **Automatic**. AnyTerm keeps the host's login shell and reads existing OSC 7, 133 and 633 markers. Ordinary terminal input works without markers. A host that reports only its working directory enables directory following without command timing.
 
-If the Commands view stays empty, select **Bash 4.4+**, **Zsh** or **Fish** and open a new regular SSH tab or split. The server must allow SSH exec requests and have the selected shell installed. These modes start interactive, non-login shells with temporary hooks. Login-only settings such as PATH changes in `.bash_profile`, `.zprofile` or Fish `status is-login` blocks may be missing. Choose Automatic to keep the normal login environment. The hooks leave startup files unchanged. Zsh uses a private temporary startup directory with cleanup on exit or hangup. Choose **Off** to stop processing markers, suggestions and path links for this host. Open a new session to return to the normal login shell. tmux discovery has a separate switch.
+If the Commands view stays empty, select **Bash 4.4+**, **Zsh**, **Fish** or **PowerShell 7+** and open a new regular SSH tab or split. The server must allow SSH exec requests and have the selected shell installed. These modes start interactive, non-login shells with temporary hooks. Login-only settings such as PATH changes in `.bash_profile`, `.zprofile` or Fish `status is-login` blocks may be missing. Choose Automatic to keep the normal login environment. The hooks leave startup files unchanged. Zsh uses a private temporary startup directory with cleanup on exit or hangup. PowerShell uses `pwsh`, keeps the profile prompt and uses PSReadLine when available. Its exit marker records success or failure. Windows paths are display-only. Choose **Off** to stop processing markers, suggestions and path links for this host. Open a new session to return to the normal login shell. tmux discovery has a separate switch.
 
 - **Commands** keeps up to 100 blocks per open pane, with elapsed time, exit code when reported, and a bounded excerpt of recent visible output. Full-screen programs and multiplexers may suppress markers. Some edited, hidden or multiline commands have no title.
 - **Review with AI** prepares a redacted excerpt for a failed command. Inspect it, remove any remaining sensitive data and send it when ready. The Assistant keeps an existing draft. Nothing is sent automatically.
 - **History suggestions** use recent and frequent commands from this saved host. With command history enabled, type at least two visibly echoed characters at an integrated prompt. Use Alt + Right (Option + Right on macOS) or click the suggestion to insert its suffix. Escape dismisses it. Older history without a host ID stays available in the command library.
 - **Files** follows the reported directory on the same SSH session. A click on a recognized Unix path such as `/tmp/build.log` or `./src/main.rs:21` opens the remote editor. Relative paths require a known directory. An open editor keeps its current file. Click once to focus an inactive split, then click a path to open it. Leaving Files cancels a pending open request. Turn off directory following independently if you prefer to browse manually.
+
+## Read the target before acting
+
+The login endpoint identifies the SSH connection. Open **Connection details** in the terminal header to see its full address, environment and the focused pane’s reported user and working directory. The shell can report a different user after a switch. A reported root account or UID zero is highlighted. **Unknown** means the terminal has no current account report. **Unverified** indicates a possible jump such as `ssh`, `sudo -i` or `docker exec`. A command may fail, use an alias or enter a shell that sends no markers. Verify the current context before sensitive actions.
+
+Reports from a remote terminal are advisory. They cannot grant access, transfer an agent approval or change the underlying SSH or SFTP target. Check the actual file target in Files. A conflicting or uncertain target pauses directory following and requires confirmation before writes.
+
+## Configure the display
+
+Under **Settings → Terminal settings**, choose a font installed on this device. Use a patched monospace font for Nerd Font or Powerline symbols. The preview shows the font, spacing and size. Changes apply to open panes without reconnecting. Set minimum contrast to 1 for original colors. Imported palettes remain available for each app theme.
+
+New terminals use Unicode 15 grapheme clusters. If an older program uses different cell widths, choose Unicode 15 without clustering or Unicode 6 and open a new pane. Existing buffers keep their original cell mapping.
+
+Turn on **Highlight commands as I type** under **Session activity → Settings** to color plain echoed input on that host. It needs a recognized prompt. Existing shell colors take priority. Highlighting stops when echo, cursor placement or screen mode makes the input ambiguous.
+
+## Interactive programs and AI CLIs
+
+Type directly into Terminal Mode on desktop and iPad. If the application enables bracketed paste, use **Shift+Enter** or **⇧↵** on the touch row for a line break. This sends one bracketed newline to that pane only. Apps choose how to interpret it. With bracketed paste off, normal terminal bindings apply and the touch key disappears. For longer drafts use Command Mode, review the text and choose Insert. Never use a live approval prompt to experiment with key bindings.
+
+### Terminal release checks
+
+- Use disposable SSH accounts with Bash, Zsh, Fish and PowerShell. Check a colored and a plain prompt, a failing command, a directory change and an identity switch. Check two tabs and two splits. Returning to a pane must restore its own state. Confirm the login target stays fixed.
+- In Vim, Neovim and tmux, edit mixed Chinese and emoji, move by cell, exit and verify normal screen restoration. Page through less and man. Resize htop and btop. Submit an expression in Python and Node, interrupt, then exit.
+- Run Codex CLI, Claude Code and Gemini CLI with test data. Check multiline prompts, streamed prose and code, menu redraw, scrolling, Escape, interrupt and cancellation of a synthetic approval. Use a local test provider for deterministic replies. Record separately which authenticated flows were exercised.
+- On iPad, rotate with the keyboard open, insert a newline, switch tabs while output streams, reopen the menu and verify the received bytes on the server. Verify that search, selection, paste review, a vault lock and a reconnect never replay input. Check high-volume output and an idle session separately.
 
 ## Keep interactive work alive
 

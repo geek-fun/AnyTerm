@@ -300,10 +300,21 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
               <option value="bash">Bash 4.4+</option>
               <option value="zsh">Zsh</option>
               <option value="fish">Fish</option>
+              <option value="pwsh">PowerShell 7+</option>
               <option value="off">{{ $t('continuity.off') }}</option>
             </select>
           </label>
           <p class="subtle">{{ $t('continuity.shellHint', { shortcut: completionShortcut }) }}</p>
+          <label>
+            <input
+              type="checkbox"
+              :disabled="settings.mode === 'off'"
+              :checked="!!settings.highlight"
+              @change="patch({ highlight: !settings.highlight })"
+            />
+            {{ $t('terminalDisplay.highlight') }}
+          </label>
+          <p class="subtle">{{ $t('terminalDisplay.highlightHelp') }}</p>
           <label
             ><input
               type="checkbox"

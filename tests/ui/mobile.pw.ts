@@ -996,6 +996,11 @@ test('mobile quick connect is reachable without an open tab and never exposes a 
   await expect(button(page, 'Open tabs (1)')).toBeVisible();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_host_record');
+  await page.evaluate(() =>
+    window.anytermFixture.terminalOutput('\x1b]633;P;User=builder\x07\x1b]633;P;Cwd=/srv/app\x07'),
+  );
+  await expect(page.locator('.shell-context')).toContainText('builder');
+  await expect(page.locator('.shell-directory')).toContainText('/srv/app');
   await button(page, 'Close dev.example').tap();
   await expect(page.locator('.home-actions')).toBeVisible();
 });
