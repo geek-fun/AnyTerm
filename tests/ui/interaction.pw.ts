@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
+import { focusStep } from './keyboard';
 
 const openHome = async (page: Page, failInitialHostLoad = false) => {
   await page.addInitScript(installDesktopFixture, { failInitialHostLoad });
@@ -62,6 +63,7 @@ const sampleWidths = (toggle: Locator, selector: string, reverse = false) =>
 
 test('pointer-down feedback precedes activation, and input and keyboard focus stay visible', async ({
   page,
+  browserName,
 }) => {
   await openHome(page);
   const add = page.getByRole('button', { name: 'Add or transfer hosts' });
@@ -83,7 +85,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   await search.click();
   await expectSingleFocus(search);
   await expect(search).not.toHaveCSS('border-top-color', border);
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(focusStep(browserName));
   await expectSingleFocus(add);
   const closeKeychains = page.getByRole('button', { name: 'Close keychains', exact: true });
   await closeKeychains.focus();
@@ -114,6 +116,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
 
 test('add dialog titles reuse action icons and their fields have one focus stroke', async ({
   page,
+  browserName,
 }) => {
   await openHome(page);
   const add = page.getByRole('button', { name: 'Add or transfer hosts' });
@@ -128,7 +131,7 @@ test('add dialog titles reuse action icons and their fields have one focus strok
       .locator('svg.lucide-server[aria-hidden="true"]'),
   ).toBeVisible();
   await expectSingleFocus(host.getByRole('textbox', { name: 'Display name', exact: true }));
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(focusStep(browserName));
   await expectSingleFocus(host.getByRole('textbox', { name: 'Host address', exact: true }));
   await page.keyboard.press('Escape');
   await expect(host).toBeHidden();
@@ -150,7 +153,7 @@ test('add dialog titles reuse action icons and their fields have one focus strok
   await expectSingleFocus(keychain.getByRole('textbox', { name: 'Keychain name' }));
   const type = keychain.getByRole('combobox', { name: 'Credential type' });
   await expect(type).toHaveText('Username and password');
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(focusStep(browserName));
   await expectSingleFocus(type);
   await page.keyboard.press('Space');
   await page.getByRole('option', { name: 'SSH key' }).click();
@@ -185,6 +188,7 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
 ]) {
   test(`the inline keychain icon shows its tooltip and restores focus in ${language}`, async ({
     page,
+    browserName,
   }) => {
     if (compact) await page.setViewportSize({ width: 420, height: 650 });
     await page.emulateMedia({
@@ -225,9 +229,9 @@ for (const { language, compact, addMenu, addHost, authentication, savedKey, addK
     await page.keyboard.press('Escape');
     await expect(keychain).toBeHidden();
     await expect(action).toBeFocused();
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press(focusStep(browserName, true));
     await expect(action).not.toBeFocused();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(focusStep(browserName));
     await expectSingleFocus(action);
     await expect(tooltip).toHaveText(addKeychain);
     await page.keyboard.press('Enter');

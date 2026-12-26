@@ -25,6 +25,11 @@ const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
 const app = useAppStore();
 const sessions = useSessionStore();
 let selected: LocalShell | undefined;
+const openPalette = (event: MouseEvent) => {
+  if (event.currentTarget instanceof HTMLElement)
+    event.currentTarget.focus({ preventScroll: true });
+  emit('palette');
+};
 const launch = (event: Event) => {
   if (!selected) return;
   event.preventDefault();
@@ -115,7 +120,7 @@ const launch = (event: Event) => {
             size="icon-sm"
             class="h-7 w-7 text-muted-foreground hover:text-foreground"
             :aria-label="$t('terminalExperience.palette')"
-            @click="$emit('palette')"
+            @click="openPalette"
           >
             <Command :size="15" aria-hidden="true" />
           </Button>

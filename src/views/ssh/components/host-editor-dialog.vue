@@ -1581,7 +1581,8 @@ const testSshConn = async (conn: ConnectionRecord) => {
   testStatus.value = '';
   saveError.value = '';
   testingConnId.value = conn.id;
-  const auth = createSshAuthentication();
+  const returnFocus = document.getElementById('host-editor-cancel') ?? undefined;
+  const auth = createSshAuthentication(returnFocus);
   try {
     const target = systemTarget(conn);
     const name = await testSshConnection(asLegacySshConnection(conn), auth.onAuth);
@@ -1594,7 +1595,7 @@ const testSshConn = async (conn: ConnectionRecord) => {
     testingConnId.value = null;
     await nextTick();
     if (!document.activeElement || document.activeElement === document.body) {
-      document.getElementById('host-editor-cancel')?.focus();
+      returnFocus?.focus();
     }
   }
 };
