@@ -49,6 +49,18 @@ test('open tabs stay in the app bar across destinations without reconnecting or 
   expect(await calls(page, 'ssh_disconnect')).toBe(0);
 });
 
+test('short tab names fit the strip without a redundant overflow picker', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page);
+  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'zsh', exact: true }).click();
+  await expect(page.locator('.session-tab[data-active=true]')).toContainText('zsh');
+  const strip = page.locator('.session-tabs');
+  await expect.poll(() => strip.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await expect(page.locator('#workspace-switcher')).toHaveCount(0);
+});
+
 test('closing a background tab stays on the current page until the final tab closes', async ({
   page,
 }) => {

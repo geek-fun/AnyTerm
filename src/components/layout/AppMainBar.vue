@@ -158,6 +158,11 @@ const launch = (event: Event) => {
   pointer-events: none;
 }
 
+.app-main-bar:has(.session-tab[data-active='true']) {
+  grid-template-rows: minmax(0, 1fr);
+  background: hsl(var(--chrome));
+}
+
 .app-main-bar--native-controls {
   padding-inline-end: 0;
 }
