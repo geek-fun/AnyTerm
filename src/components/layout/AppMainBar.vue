@@ -13,11 +13,12 @@ import TransferPopover from '@/views/ssh/components/transfer-popover.vue';
 import LocalShellItems from '@/components/terminal/local-shell-items.vue';
 import { refreshLocalShells, type LocalShell } from '@/common/localShells';
 import { shortcutLabel } from '@/common/terminalShortcuts';
-import { MAX_TERMINAL_SESSIONS, useAppStore, useSessionStore } from '@/store';
+import { useAppStore, useSessionStore } from '@/store';
 
 defineProps<{
   pageTitle?: string;
   desktopActive?: boolean;
+  workspaceLocked?: boolean;
   showWindowControls: boolean;
 }>();
 
@@ -85,7 +86,7 @@ const launch = (event: Event) => {
     </div>
 
     <div
-      v-if="!desktopActive"
+      v-if="!desktopActive && !workspaceLocked"
       class="app-main-bar-shell-actions flex shrink-0 items-center gap-1"
       :class="{ 'pr-1.5': showWindowControls }"
     >
@@ -99,7 +100,7 @@ const launch = (event: Event) => {
             class="h-7 w-7 text-muted-foreground hover:text-foreground disabled:pointer-events-auto disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
             :aria-label="$t('localTerminal.title')"
             :title="$t('localTerminal.title')"
-            :disabled="sessions.sessions.length >= MAX_TERMINAL_SESSIONS"
+            :disabled="!sessions.canOpenTerminal"
           >
             <SquareTerminal :size="15" aria-hidden="true" />
           </Button>

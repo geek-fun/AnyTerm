@@ -193,9 +193,16 @@ pub(crate) async fn desktop_offer(
     else {
         return Ok(false);
     };
-    tx.send(vec![Input::Offer(Box::new(offer))])
-        .await
-        .map_err(|_| CLOSED)?;
+    let permit = tx.reserve().await.map_err(|_| CLOSED)?;
+    let map = sessions.0.lock().map_err(|_| CLOSED)?;
+    let session = map
+        .get(&id)
+        .filter(|s| s.tx.same_channel(&tx))
+        .ok_or(CLOSED)?;
+    if session.is_view_only() {
+        return Err("DESKTOP_VIEW_ONLY".into());
+    }
+    permit.send(vec![Input::Offer(Box::new(offer))]);
     Ok(true)
 }
 

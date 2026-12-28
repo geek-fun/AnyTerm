@@ -171,9 +171,14 @@ const guardWrite = (operation: () => void) => {
   }
   operation();
 };
-watch(targetContextKey, () => {
-  pendingConfirmedAction.value = null;
-});
+watch(
+  targetContextKey,
+  () => {
+    confirmedTargetKey.value = '';
+    pendingConfirmedAction.value = null;
+  },
+  { flush: 'sync' },
+);
 
 const upload = (dropped?: string[]) =>
   guardWrite(() => void transfer('transfer_upload', { directory: path.value, dropped }));
@@ -244,6 +249,12 @@ const applyChange = async () => {
     (operation.kind !== 'remove' && !valueValid.value)
   )
     return;
+  if (requiresWriteConfirm.value) {
+    guardWrite(() => {
+      if (operation === action.value) void applyChange();
+    });
+    return;
+  }
   saving.value = true;
   actionError.value = '';
   const entryPath = fullPath(operation.name ?? value.value);
@@ -301,6 +312,7 @@ watch(
     props.cwd,
     props.requestedFile,
     pending.value,
+    targetContextKey.value,
     editPath.value,
     saving.value,
     staging.value,
@@ -311,8 +323,8 @@ watch(
 let unmounted = false;
 let stopDrag: (() => void) | undefined;
 onMounted(async () => {
-  followed = props.cwd ?? '';
-  void browse(props.cwd || undefined);
+  followed = isMismatch.value || isUnknownContext.value ? '' : (props.cwd ?? '');
+  void browse(followed || undefined);
   void invoke<string[]>('sftp_bookmarks', { hostId: props.tab.hostId })
     .then(result => (bookmarks.value = result))
     .catch(cause => (error.value = describe(cause)));
@@ -654,15 +666,27 @@ onUnmounted(() => {
       @cancel="closeAction"
       @close-auto-focus="focusBack"
     />
+    <RemoteEditor
+      v-if="editorEnabled"
+      :path="editPath"
+      :tab="tab.id"
+      :effective-endpoint="actualTargetLabel"
+      :route-summary="routeSummary"
+      :guard-write="guardWrite"
+      @close="editPath = ''"
+      @close-auto-focus="focusBack"
+      @saved="browse(path)"
+    />
     <Dialog
-      :open="!!pendingConfirmedAction"
+      v-if="pendingConfirmedAction"
+      :open="true"
       @update:open="
         open => {
           if (!open) cancelDestinationConfirm();
         }
       "
     >
-      <DialogContent @close-auto-focus="focusBack">
+      <DialogContent>
         <DialogTitle>{{
           t(isMismatch ? 'files.mismatchTitle' : 'files.unknownTargetTitle')
         }}</DialogTitle>
@@ -686,16 +710,6 @@ onUnmounted(() => {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    <RemoteEditor
-      v-if="editorEnabled"
-      :path="editPath"
-      :tab="tab.id"
-      :effective-endpoint="actualTargetLabel"
-      :route-summary="routeSummary"
-      @close="editPath = ''"
-      @close-auto-focus="focusBack"
-      @saved="browse(path)"
-    />
   </section>
 </template>
 

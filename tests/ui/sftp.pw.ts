@@ -154,3 +154,71 @@ test('Files works in a compact dark window with Chinese labels and reduced motio
   await page.getByRole('menuitem', { name: '/home/example' }).click();
   await expect(files.getByRole('button', { name: 'example.js', exact: true })).toBeVisible();
 });
+
+test('an editor opened before a shell hop checks the current destination at save time', async ({
+  page,
+}) => {
+  await connected(page);
+  await page.evaluate(installFileFixture);
+  await page.getByRole('button', { name: 'Open SFTP' }).click();
+  await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Remote file editor' });
+  await editor.getByRole('textbox', { name: 'Remote file editor' }).fill('updated');
+  await page.evaluate(() =>
+    window.anytermFixture.terminalOutput('\x1b]7;file://other.example.test/tmp\x07'),
+  );
+  await expect(page.getByText('Terminal context differs from Files target').first()).toBeAttached();
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  const warning = page.getByRole('dialog', { name: 'Terminal context differs from Files target' });
+  await expect(warning).toBeVisible();
+  const saves = () =>
+    page.evaluate(() => window.anytermFixture.calls.filter(cmd => cmd === 'sftp_save_text').length);
+  expect(await saves()).toBe(0);
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  await save.click();
+  await warning.getByRole('button', { name: /Confirm destination/ }).click();
+  await expect.poll(saves).toBe(1);
+});
+
+test('a double click cannot approve an uncertain upload and closing clears confirmation', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    initialTransfers: [
+      {
+        id: 'upload',
+        hostId: 'host-1',
+        host: 'example.test',
+        direction: 'upload',
+        status: 'failed',
+        local: '/local/note',
+        remote: '/remote/note',
+        bytes: 10,
+        total: 10,
+        uncertain: true,
+        error: 'SFTP_RESULT_UNCERTAIN',
+      },
+    ],
+  });
+  await page.goto('/');
+  const transfers = page.getByRole('button', { name: 'Transfers', exact: true });
+  await transfers.click();
+  const retry = page.getByRole('button', { name: 'Retry', exact: true });
+  const confirm = page.getByRole('button', { name: /Confirm destination/ });
+  await retry.dblclick();
+  await expect(confirm).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('transfer_retry');
+  await page.keyboard.press('Escape');
+  await transfers.click();
+  await expect(confirm).toHaveCount(0);
+  await expect(retry).toBeEnabled();
+  await retry.press('Enter');
+  await expect(confirm).toBeFocused();
+  await confirm.press('Enter');
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.anytermFixture.calls.filter(c => c === 'transfer_retry').length),
+    )
+    .toBe(1);
+});

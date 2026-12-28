@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 pub(super) const SCHEMA: &str = "
-CREATE TABLE terminal_snippets (
+CREATE TABLE IF NOT EXISTS terminal_snippets (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL
 );
-CREATE TABLE terminal_history (
-    id INTEGER PRIMARY KEY, host_name TEXT NOT NULL, command TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS terminal_history (
+    id INTEGER PRIMARY KEY, host_name TEXT NOT NULL, host_id TEXT, command TEXT NOT NULL,
     entered_at INTEGER NOT NULL DEFAULT (unixepoch())
 );";
 const HISTORY_LIMIT: u32 = 1000;
@@ -150,23 +150,27 @@ pub(crate) async fn remember_terminal_command(
         return Ok(());
     }
     blocking(app, move |storage| {
-        let tx = storage.db.transaction().map_err(|_| DB_ERROR)?;
-        tx.execute(
+        remember(&mut storage.db, &connection_id, &command)
+    })
+    .await
+}
+
+fn remember(db: &mut Connection, connection_id: &str, command: &str) -> Result<()> {
+    let tx = db.transaction().map_err(|_| DB_ERROR)?;
+    tx.execute(
             "INSERT INTO terminal_history (host_name, command, host_id)
              SELECT h.name, ?2, c.id FROM connections c JOIN host_records h ON h.id = c.host_id WHERE c.id = ?1",
             params![connection_id, command],
         )
         .map_err(|_| DB_ERROR)?;
-        tx.execute(
-            "DELETE FROM terminal_history WHERE id <= (
+    tx.execute(
+        "DELETE FROM terminal_history WHERE id <= (
                  SELECT id FROM terminal_history ORDER BY id DESC LIMIT 1 OFFSET ?1
              )",
-            [HISTORY_LIMIT],
-        )
-        .map_err(|_| DB_ERROR)?;
-        tx.commit().map_err(|_| DB_ERROR)
-    })
-    .await
+        [HISTORY_LIMIT],
+    )
+    .map_err(|_| DB_ERROR)?;
+    tx.commit().map_err(|_| DB_ERROR)
 }
 
 #[tauri::command]
@@ -185,6 +189,28 @@ pub(crate) async fn clear_terminal_history(app: AppHandle) -> std::result::Resul
 mod tests {
     use super::*;
     use crate::storage::open_db;
+
+    #[test]
+    fn fresh_and_previously_broken_v14_databases_record_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.db");
+        let mut db = open_db(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO host_records(id,name,address) VALUES('h','Host','test');
+            INSERT INTO connections(id,host_id,protocol,port) VALUES('c','h','ssh',22);",
+        )
+        .unwrap();
+        remember(&mut db, "c", "pwd").unwrap();
+        assert_eq!(history(&db).unwrap()[0].host_id.as_deref(), Some("c"));
+        db.execute_batch("ALTER TABLE terminal_history DROP COLUMN host_id")
+            .unwrap();
+        drop(db);
+        let mut db = open_db(&path).unwrap();
+        remember(&mut db, "c", "whoami").unwrap();
+        let entries = history(&db).unwrap();
+        assert_eq!(entries[0].host_id.as_deref(), Some("c"));
+        assert_eq!(entries[1].command, "pwd");
+    }
 
     #[test]
     fn migrates_and_reopens_terminal_data_without_losing_host_metadata() {

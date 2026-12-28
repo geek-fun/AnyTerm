@@ -24,6 +24,7 @@ const props = withDefaults(
     loadingLabel?: string;
     confirmVariant?: 'destructive' | 'warning';
     loading?: boolean;
+    confirmDisabled?: boolean;
     class?: HTMLAttributes['class'];
   }>(),
   {
@@ -90,7 +91,7 @@ const handleOpenChange = (open: boolean) => {
         <Button
           type="button"
           :variant="props.confirmVariant === 'warning' ? 'default' : 'destructive'"
-          :disabled="props.loading"
+          :disabled="props.loading || props.confirmDisabled"
           :pending="props.loading"
           :pending-label="pendingText"
           @click="emit('confirm')"

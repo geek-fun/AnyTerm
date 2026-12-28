@@ -72,11 +72,8 @@ pub(crate) async fn desktop_pick_folder(
 
 const SHARED_DRIVE: u32 = 1;
 
-// The Unix backend only supports hot removal for download sinks. This channel
-// owns one folder, so closing every handle and dropping the backend revokes
-// the entire grant. The RDPDR processor still sends the device removal PDU.
-#[cfg(not(windows))]
-mod unix_drive {
+// Retire the local backend independently of the server's drive announcement acknowledgement.
+mod shared_drive {
     use ironrdp::{
         pdu::PduResult,
         rdpdr::{
@@ -127,18 +124,26 @@ mod unix_drive {
     }
 }
 
+fn retire_backend(channel: &mut Rdpdr) -> Result<()> {
+    use ironrdp::rdpdr::backend::RdpdrBackend;
+    channel
+        .downcast_backend_mut::<shared_drive::SharedFolder>()
+        .ok_or_else(|| Error::other(FOLDER))?
+        .remove_drive(SHARED_DRIVE)
+        .map_err(|_| Error::other(FOLDER))?;
+    Ok(())
+}
+
 fn drive(path: PathBuf) -> Result<Rdpdr> {
     if dunce::canonicalize(&path).ok().as_ref() != Some(&path) || !path.is_dir() {
         return Err(Error::other(FOLDER));
     }
     #[cfg(not(windows))]
-    let backend = Box::new(unix_drive::SharedFolder(Box::new(
-        ironrdp_rdpdr_native::backend::NixRdpdrBackend::new(
-            path.into_os_string()
-                .into_string()
-                .map_err(|_| Error::other(FOLDER))?,
-        ),
-    )));
+    let backend = Box::new(ironrdp_rdpdr_native::backend::NixRdpdrBackend::new(
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| Error::other(FOLDER))?,
+    ));
     #[cfg(windows)]
     let backend = {
         use ironrdp::rdpdr::backend::RdpdrBackendFactory;
@@ -151,8 +156,11 @@ fn drive(path: PathBuf) -> Result<Rdpdr> {
             .into_parts()
             .0
     };
-    Ok(Rdpdr::new(backend, "AnyTerm".into())
-        .with_drives(Some(vec![(SHARED_DRIVE, "Shared".into())])))
+    Ok(Rdpdr::new(
+        Box::new(shared_drive::SharedFolder(backend)),
+        "AnyTerm".into(),
+    )
+    .with_drives(Some(vec![(SHARED_DRIVE, "Shared".into())])))
 }
 
 pub(super) fn displays(monitors: &[Monitor], size: DesktopSize) -> Result<Vec<Display>> {
@@ -288,6 +296,7 @@ impl Devices {
         let channel = stage
             .get_svc_processor_mut::<Rdpdr>()
             .ok_or_else(|| Error::other(FOLDER))?;
+        retire_backend(channel)?;
         let messages = channel
             .remove_drive(SHARED_DRIVE)
             .map_err(|_| Error::other(FOLDER))?;
@@ -415,17 +424,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut channel = drive(dunce::canonicalize(dir.path()).unwrap()).unwrap();
         let backend = channel
-            .downcast_backend_mut::<unix_drive::SharedFolder>()
+            .downcast_backend_mut::<shared_drive::SharedFolder>()
             .unwrap();
         assert!(!backend.0.as_any().is::<NoopRdpdrBackend>());
         // RDPDR server announce activates the registered drive on the backend.
         use ironrdp::svc::SvcProcessor;
         let announce = [0x72, 0x44, 0x6e, 0x49, 1, 0, 12, 0, 1, 0, 0, 0];
         channel.process(&announce).unwrap();
+        retire_backend(&mut channel).unwrap();
+        assert!(channel
+            .downcast_backend_mut::<shared_drive::SharedFolder>()
+            .unwrap()
+            .0
+            .as_any()
+            .is::<NoopRdpdrBackend>());
         channel.remove_drive(SHARED_DRIVE).unwrap();
         channel.process(&announce).unwrap();
         let backend = channel
-            .downcast_backend_mut::<unix_drive::SharedFolder>()
+            .downcast_backend_mut::<shared_drive::SharedFolder>()
             .unwrap();
         assert!(backend.0.as_any().is::<NoopRdpdrBackend>());
     }

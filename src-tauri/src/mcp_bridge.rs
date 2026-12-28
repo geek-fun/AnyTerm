@@ -518,6 +518,16 @@ fn job_request(
     )))
 }
 
+fn policy_allows_command(policy: &terminal_context::AiPermissionPolicy, cmd: &str) -> bool {
+    Grant::from_policy(policy).run_command
+        && policy.allows_risk(terminal_context::classify_command_risk(cmd))
+}
+
+fn command_allowed(app: &AppHandle, id: &str, cmd: &str) -> bool {
+    ai_permissions::effective_policy_for_target(app, id)
+        .is_ok_and(|(_, _, policy)| policy_allows_command(&policy, cmd))
+}
+
 async fn dispatch(
     app: &AppHandle,
     state: &Runtime,
@@ -720,14 +730,7 @@ async fn dispatch(
             return Response::error(400, "The command is invalid or blocked by AnyTerm.");
         }
         // Enforce the host's AI permission risk tiers and capability overrides even if UI is bypassed.
-        let risk = terminal_context::classify_command_risk(cmd);
-        let permitted = ai_permissions::effective_policy_for_target(app, connection_id).is_ok_and(
-            |(_, _, policy)| {
-                policy.access_level != terminal_context::AiAccessLevel::NoAccess
-                    && policy.capability_override(RUN) != Some("deny")
-                    && policy.allows_risk(risk)
-            },
-        );
+        let permitted = command_allowed(app, connection_id, cmd);
         if !permitted {
             return Response::error(
                 403,
@@ -761,7 +764,10 @@ async fn dispatch(
         Ok(approved_id) => approved_id,
         Err(response) => return response,
     };
-    if !is_granted() || !still_same_host() {
+    if !is_granted()
+        || !still_same_host()
+        || (name == RUN && !command.is_some_and(|cmd| command_allowed(app, connection_id, cmd)))
+    {
         return Response::error(403, "Host access changed during review.");
     }
     if name == OPEN {
@@ -796,19 +802,8 @@ async fn dispatch(
     if let Some(write) = file_write {
         let path = write.path.clone();
         let sftp_runtime = app.state::<sftp::Runtime>();
-        if let Err(error) = sftp::check_session_remote_conflict(
-            &sftp_runtime,
-            &sessions,
-            connection_id,
-            &target,
-            &approved_id,
-            &path,
-        )
-        .await
-        {
-            return Response::error(409, error);
-        }
         return match sftp::write_text_for_session(
+            &sftp_runtime,
             &sessions,
             connection_id,
             &target,
@@ -825,12 +820,17 @@ async fn dispatch(
     let Some(command) = command else {
         return Response::error(400, "A command is required.");
     };
-    let is_allowed =
-        || is_granted() && still_same_host() && command_policy.validate(command).is_ok();
+    let is_allowed = || {
+        is_granted()
+            && still_same_host()
+            && command_policy.validate(command).is_ok()
+            && command_allowed(app, connection_id, command)
+    };
     if let Some(owner) = owner {
         let auth = headers.clone();
         let host = connection_id.to_owned();
         let id = approved_id.clone();
+        let reviewed_command = command.to_owned();
         return match crate::jobs::start(
             app,
             owner,
@@ -840,8 +840,9 @@ async fn dispatch(
             command,
             move |app| {
                 let state = app.state::<Runtime>();
-                let inner = state.inner.lock().unwrap();
-                grants_request(&inner, &auth, RUN, &host, Some(&id))
+                let granted =
+                    grants_request(&state.inner.lock().unwrap(), &auth, RUN, &host, Some(&id));
+                granted && command_allowed(app, &host, &reviewed_command)
             },
         )
         .await
@@ -1127,6 +1128,27 @@ pub(crate) async fn refresh_grants(app: &AppHandle) {
     let enabled = inner.access.enabled;
     inner.replace_access(Access { enabled, hosts });
     drop(inner);
+
+    // Risk tiers are separate from the public grant switches. Never read storage under the bridge lock.
+    let reviews = state
+        .inner
+        .lock()
+        .unwrap()
+        .pending
+        .iter()
+        .filter_map(|(id, p)| {
+            Some((
+                id.clone(),
+                p.view.connection_id.clone(),
+                p.view.command.clone()?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    for (id, host, cmd) in reviews {
+        if !command_allowed(app, &host, &cmd) {
+            state.inner.lock().unwrap().pending.remove(&id);
+        }
+    }
     changed(app);
 }
 
@@ -1389,6 +1411,19 @@ fn read_audit(db: &AgentDb) -> Result<Vec<AuditRow>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn revoking_the_risk_tier_invalidates_an_approved_command() {
+        let mut policy = terminal_context::AiPermissionPolicy::from_level(
+            terminal_context::AiAccessLevel::Custom,
+        );
+        policy.mcp_run_command = true;
+        policy.allow_safe = true;
+        assert!(policy_allows_command(&policy, "pwd"));
+        policy.allow_safe = false;
+        assert!(!policy_allows_command(&policy, "pwd"));
+        assert!(Grant::from_policy(&policy).run_command);
+    }
+
     use super::*;
     use data_studio_agent::net::russh::ChannelMsg;
 

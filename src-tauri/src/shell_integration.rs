@@ -141,7 +141,13 @@ fn quote(value: &str) -> String {
 
 // Only used when an operator explicitly selects a shell. No commands are typed into
 // an existing PTY or appended to startup files. Escape literal backslashes before OSC 633 decoding.
-pub(crate) fn launch(shell: Shell) -> String {
+pub(crate) fn launch(shell: Shell, nonce: uuid::Uuid) -> String {
+    let bind = |script: &str| {
+        script.replace(
+            "AnyTermIdentity=",
+            &format!("AnyTermIdentity={};", nonce.simple()),
+        )
+    };
     match shell {
         Shell::Bash => {
             let init = r#"
@@ -162,7 +168,7 @@ fi
 PS1+='\[\e]133;B\a\]'
 PS0=$'\e]133;C\a'"${PS0-}"
 "#;
-            let script = format!("exec bash --rcfile <(printf %s {}) -i", quote(init));
+            let script = format!("exec bash --rcfile <(printf %s {}) -i", quote(&bind(init)));
             format!("exec bash -c {}", quote(&script))
         }
         Shell::Zsh => {
@@ -194,7 +200,7 @@ export AT_ORIGINAL_ZDOTDIR="${ZDOTDIR:-$HOME}"
 export ZDOTDIR="$dir"
 zsh -i
 "#;
-            format!("exec sh -c {}", quote(script))
+            format!("exec sh -c {}", quote(&bind(script)))
         }
         Shell::Pwsh => {
             // Preserve the profile's prompt and PSReadLine bindings in this process.
@@ -218,7 +224,10 @@ function global:prompt {
   return ("`e]133;D;$rc`a`e]633;P;AnyTermIdentity=;$user`a`e]633;P;Cwd=$dir`a`e]133;A`a$text`e]133;B`a")
 }
 "#;
-            let bytes: Vec<_> = init.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let bytes: Vec<_> = bind(init)
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
             format!(
                 "pwsh -NoLogo -NoExit -EncodedCommand {}",
                 data_encoding::BASE64.encode(&bytes)
@@ -245,7 +254,7 @@ function fish_prompt
   printf '\033]133;B\007'
 end
 "#;
-            format!("exec fish -i -C {}", quote(script))
+            format!("exec fish -i -C {}", quote(&bind(script)))
         }
     }
 }
@@ -285,13 +294,13 @@ mod tests {
     #[test]
     fn shell_reports_are_opt_in_and_process_local() {
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-            let script = launch(shell);
-            assert!(script.contains("P;AnyTermIdentity="));
+            let script = launch(shell, uuid::Uuid::nil());
+            assert!(script.contains("P;AnyTermIdentity=00000000000000000000000000000000;"));
             assert!(script.contains("P;Cwd="));
             assert!(script.contains("id -un"));
             assert!(script.contains("[[:cntrl:]]"));
         }
-        let cmd = launch(Shell::Pwsh);
+        let cmd = launch(Shell::Pwsh, uuid::Uuid::nil());
         let encoded = cmd
             .strip_prefix("pwsh -NoLogo -NoExit -EncodedCommand ")
             .unwrap();
@@ -303,7 +312,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        assert!(script.contains("P;AnyTermIdentity="));
+        assert!(script.contains("P;AnyTermIdentity=00000000000000000000000000000000;"));
         assert!(script.contains("& $global:AnyTermPrompt"));
         assert!(!script.contains("$PROFILE"));
     }
@@ -364,7 +373,7 @@ mod tests {
             channel
         }
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-            let mut channel = open(&handle, launch(shell)).await;
+            let mut channel = open(&handle, launch(shell, uuid::Uuid::nil())).await;
             let prompt = wait_for(&mut channel, "\x1b]133;B").await;
             assert!(prompt.contains("\x1b]133;A"), "{prompt:?}");
             assert!(prompt.contains("\x1b]633;P;AnyTermIdentity="));

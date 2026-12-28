@@ -8,7 +8,7 @@ import { useSessionStore, type DesktopSession, type DesktopWindowMode } from '@/
 import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
 import DesktopSetup from './setup.vue';
-import { latin1, type InputEvent } from './protocol';
+import { enqueueDesktopInput, latin1, type InputEvent } from './protocol';
 import {
   terminationFromError,
   type DesktopDiagnostics,
@@ -112,17 +112,7 @@ onBeforeUnmount(() => {
 const input = async (events: InputEvent[]) => {
   if (!connected.value || !current) return;
   const id = current;
-  const last = queue[queue.length - 1];
-  const first = events[0];
-  if (
-    events.length === 1 &&
-    last?.kind === 'pointer' &&
-    first.kind === 'pointer' &&
-    last.mask === first.mask
-  )
-    queue.pop();
-  if (queue.length + events.length > 1024) return stop('VNC_CLOSED');
-  queue.push(...events);
+  if (!enqueueDesktopInput(queue, events)) return stop('VNC_CLOSED');
   if (sending) return;
   sending = true;
   try {
@@ -234,6 +224,11 @@ const recoverWindows = async () => {
 };
 
 const receive = async (id: string, data: ArrayBuffer) => {
+  // A close can arrive before the native open has registered its session.
+  if (new Uint8Array(data)[0] === 11) {
+    if (current !== id || disposed) void invoke('desktop_close', { id }).catch(() => {});
+    return;
+  }
   if (id !== current || !screen.value) return;
   try {
     const packet = new DataView(data);

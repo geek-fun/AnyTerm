@@ -612,7 +612,8 @@
                             :key="targetTab.id"
                             @select="queuePaneAction(pane.session, 'move', targetTab.id)"
                           >
-                            {{ $t('sessions.movePaneToTab') }} · {{ targetTab.name }}
+                            {{ $t('sessions.movePaneToTab') }} ·
+                            {{ targetTab.icon.toUpperCase() }} · {{ targetTab.name }}
                             {{ targetTab.number }}
                           </DropdownMenuItem>
                         </template>
@@ -810,17 +811,14 @@
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
           v-show="
-            isPageActive &&
-            !vault.workspaceLocked &&
-            !compactDock &&
-            activeSession &&
-            !desktopActive &&
-            dockOpen
+            isPageActive && !vault.workspaceLocked && activeSession && !desktopActive && dockOpen
           "
-          class="terminal-dock terminal-dock--shell"
+          class="terminal-dock"
+          :class="compactDock ? 'terminal-dock--compact' : 'terminal-dock--shell'"
           :aria-label="$t('sessions.tools')"
         >
           <div
+            v-if="!compactDock"
             class="dock-resize-handle"
             role="separator"
             tabindex="0"
@@ -834,8 +832,11 @@
             @keydown="handleDockResizeKeydown"
           />
           <header
-            class="terminal-dock-header"
-            :class="{ 'terminal-dock-header--controls': rightPane?.showWindowControlsInPane.value }"
+            :class="{
+              'terminal-dock-header': !compactDock,
+              'terminal-dock-compact-bar': compactDock,
+              'terminal-dock-header--controls': rightPane?.showWindowControlsInPane.value,
+            }"
             data-tauri-drag-region
           >
             <SegmentedControl
@@ -860,7 +861,7 @@
                 </TooltipTrigger>
                 <TooltipContent side="bottom">{{ $t('assistant.collapseDock') }}</TooltipContent>
               </Tooltip>
-              <WindowControls v-if="rightPane?.showWindowControlsInPane.value" />
+              <WindowControls v-if="!compactDock && rightPane?.showWindowControlsInPane.value" />
             </div>
           </header>
           <div v-if="activeTerminalSession" class="dock-scope-strip">
@@ -868,7 +869,7 @@
               <p class="font-medium truncate">
                 {{ $t('sessions.assistantScopeActive', { target: activeTargetEndpoint }) }}
               </p>
-              <p class="text-[11px] text-muted-foreground">
+              <p v-if="!compactDock" class="text-[11px] text-muted-foreground">
                 {{ $t('sessions.assistantScopeOutside') }}
               </p>
             </div>
@@ -902,7 +903,7 @@
                 :visible="
                   activeTool === 'assistant' &&
                   session.id === activeId &&
-                  route.name === 'Terminal' &&
+                  workspaceActive &&
                   dockOpen
                 "
                 :insert-command="insertSuggestion"
@@ -924,91 +925,9 @@
           </div>
         </aside>
       </Teleport>
-
-      <aside
-        v-if="compactDock"
-        v-show="activeSession && !desktopActive && dockOpen"
-        class="terminal-dock terminal-dock--compact"
-        :aria-label="$t('sessions.tools')"
-      >
-        <div class="terminal-dock-compact-bar">
-          <SegmentedControl
-            :model-value="activeTool"
-            :options="toolOptions"
-            :aria-label="$t('sessions.tools')"
-            @update:model-value="tool = $event as 'assistant' | 'activity'"
-          />
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            class="h-7 w-7 text-muted-foreground hover:text-foreground"
-            :aria-label="$t('assistant.collapseDock')"
-            @click="closeDock"
-          >
-            <X :size="14" aria-hidden="true" />
-          </Button>
-        </div>
-        <div v-if="activeTerminalSession" class="dock-scope-strip">
-          <div class="min-w-0 flex-1">
-            <p class="font-medium truncate">
-              {{ $t('sessions.assistantScopeActive', { target: activeTargetEndpoint }) }}
-            </p>
-          </div>
-          <Button
-            v-if="activeSessionMcpShared"
-            type="button"
-            size="sm"
-            variant="outline"
-            :disabled="revokingShare"
-            :pending="revokingShare"
-            @click="revokeActiveSessionShare"
-          >
-            {{ $t('sessions.revokeGrant') }}
-          </Button>
-        </div>
-        <div class="terminal-dock-body">
-          <div
-            v-if="activeTool === 'assistant' && !activeTerminalSession"
-            class="terminal-dock-content"
-            role="status"
-          >
-            <p class="font-medium">{{ $t('sessions.assistantUnavailable') }}</p>
-            <p class="text-xs">{{ $t('sessions.assistantScopeOutside') }}</p>
-          </div>
-          <template v-if="assistantProvider">
-            <TerminalAssistant
-              v-for="session in sessionStore.terminalSessions"
-              v-show="activeTool === 'assistant' && session.id === activeId"
-              :key="session.id"
-              :session="session"
-              :visible="
-                activeTool === 'assistant' &&
-                session.id === activeId &&
-                route.name === 'Terminal' &&
-                dockOpen
-              "
-              :insert-command="insertSuggestion"
-            />
-          </template>
-          <div v-if="activeTool === 'activity'" class="terminal-dock-content">
-            <p>{{ $t('agents.sessionActivityEmpty') }}</p>
-            <Button as-child variant="outline" size="sm">
-              <RouterLink :to="{ name: 'Agents', query: { view: 'activity' } }">
-                {{ $t('agents.open') }}
-              </RouterLink>
-            </Button>
-            <Button v-if="!assistantProvider" as-child variant="ghost" size="sm">
-              <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
-                {{ $t('assistant.configure') }}
-              </RouterLink>
-            </Button>
-          </div>
-        </div>
-      </aside>
     </div>
 
-    <ForwardingDialog ref="forwarding" />
+    <ForwardingDialog v-if="!vault.workspaceLocked" ref="forwarding" />
     <HostEditorDialog ref="hostEditor" @saved="hostStore.fetchConnections()" />
 
     <Dialog :open="!!sshPicker" @update:open="open => !open && (sshPicker = null)">
@@ -1273,9 +1192,15 @@ const closeDock = async () => {
 
 const resetDockWidth = () => setDockWidth(DOCK_DEFAULT_WIDTH);
 
+let endDockResize: (() => void) | undefined;
+onScopeDispose(() => endDockResize?.());
+watch([compactDock, dockOpen, () => vault.workspaceLocked, isPageActive, desktopActive], () =>
+  endDockResize?.(),
+);
 const startDockResize = (event: PointerEvent) => {
   if (event.button !== 0) return;
   event.preventDefault();
+  endDockResize?.();
   const startX = event.clientX;
   const startWidth = dockWidth.value;
   resizingDock.value = true;
@@ -1284,10 +1209,14 @@ const startDockResize = (event: PointerEvent) => {
   };
   const onUp = () => {
     resizingDock.value = false;
+    endDockResize = undefined;
+    window.removeEventListener('blur', onUp);
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onUp);
   };
+  endDockResize = onUp;
+  window.addEventListener('blur', onUp);
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onUp);
@@ -1473,6 +1402,7 @@ const openFilesForSsh = async (
   sshSession: WorkspaceSession & { kind: 'ssh' },
   options?: { path?: string; splitAnchorId?: string },
 ) => {
+  if (!workspaceActive.value) return;
   const owner = options?.splitAnchorId ?? sshSession.id;
   if (sshSession.status !== 'connected' || !sshSession.connection.id || pendingFiles.has(owner))
     return;
@@ -1490,7 +1420,11 @@ const openFilesForSsh = async (
   try {
     await invoke('sftp_attach', { tab: id, sessionId: sshSession.id });
     // A global tab close can finish while the native attachment is pending.
-    if (byId.value.get(sshSession.id)?.status !== 'connected' || !byId.value.has(owner)) {
+    if (
+      vault.workspaceLocked ||
+      byId.value.get(sshSession.id)?.status !== 'connected' ||
+      !byId.value.has(owner)
+    ) {
       await invoke('sftp_detach', { tab: id });
       return;
     }
@@ -1621,6 +1555,7 @@ const recordingLabel = computed(() =>
 );
 const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
 const focusPane = (id: string) => {
+  if (!workspaceActive.value) return;
   const s = byId.value.get(id);
   if (isTerminalSession(s)) terminalFor(id)?.focus();
   else if (isDesktopSession(s)) desktops.get(id)?.focus();
@@ -1630,6 +1565,13 @@ const focusPane = (id: string) => {
     else document.getElementById('files-pane-' + id)?.focus();
   }
 };
+watch(
+  () => vault.workspaceLocked,
+  locked => {
+    if (!locked && workspaceActive.value) void nextTick(() => focusPane(activeId.value));
+  },
+  { flush: 'post' },
+);
 onActivated(() => {
   focusWorkspace.value = focusPane;
 });
@@ -1923,14 +1865,16 @@ const filesShellContext = (files: FilesSession): TargetContextMatch => {
   if (!parent) return { state: 'unknown' };
   const hintHost = parent.shellHintHost;
   const hintUser = parent.shellHintUser;
-  if (!hintHost && !hintUser) return { state: 'matched' };
-  if (hintHost === 'unverified') return { state: 'unknown' };
-  return evaluateShellTargetContext(
+  if (!hintHost && !hintUser && !parent.shellUncertain) return { state: 'matched' };
+  const match = evaluateShellTargetContext(
     parent.connection.host,
     parent.username || parent.connection.username,
     hintHost,
     hintUser,
   );
+  return parent.shellUncertain && match.state !== 'mismatch'
+    ? { ...match, state: 'unknown' }
+    : match;
 };
 
 const otherSavedForSplit = computed(() => {
@@ -2009,7 +1953,7 @@ const focusAfterMenu = (event: Event) => {
   if (!openedWithMenu) return;
   openedWithMenu = false;
   event.preventDefault();
-  void nextTick(() => activeTerminal.value?.focus());
+  void nextTick(() => focusPane(activeId.value));
 };
 
 // Same-host shortcuts from desktop toolbar (SSH, Add SSH, Files, Monitoring) without disturbing desktop
@@ -2045,6 +1989,11 @@ const runDesktopHostSshAction = async (
     matches.find(s => s.tabId === desktop.tabId) ??
     matches[0];
   if (action === 'monitoring') {
+    if (!liveSsh) {
+      splitWithSaved(desktop.id, 'side', host, conn);
+      if (activeSshSession.value?.connection.id === conn.id) monitorOpen.value = true;
+      return;
+    }
     const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
     monitorOverride.value = {
       connectionId: conn.id,
@@ -2170,7 +2119,7 @@ type PasteRequest = { id: string; target: string; text?: string; commandMode: bo
 const pasteRequest = shallowRef<PasteRequest>();
 const clipboardError = ref<{ id: string; message: string }>();
 const pasteTargetId = computed(() =>
-  route.name === 'Terminal' &&
+  workspaceActive.value &&
   isTerminalSession(activeSession.value) &&
   activeSession.value.status === 'connected'
     ? activeId.value
@@ -2205,6 +2154,7 @@ const confirmPaste = () => {
     terminalFor(request.id)?.pasteClipboard(request.text);
 };
 const copyTerminal = async () => {
+  if (!workspaceActive.value) return;
   const id = activeId.value;
   const text = terminalFor(id)?.selection();
   clipboardError.value = undefined;
@@ -2277,14 +2227,16 @@ const closeActiveTab = () => {
 
 watchEffect(() => {
   if (!paletteActions) return;
-  if (route.name !== 'Terminal') {
+  if (!workspaceActive.value) {
     paletteActions.value = [];
     return;
   }
   const action = (id: string, key: string, run: PaletteAction['run']) => ({
     id,
     label: t(key),
-    run,
+    run: () => {
+      if (workspaceActive.value) return run();
+    },
   });
   const shortcut = (id: TerminalShortcut, run: PaletteAction['run']) =>
     action(id, shortcutActionKey(id), run);

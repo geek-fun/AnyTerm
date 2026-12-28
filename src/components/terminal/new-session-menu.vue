@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatEndpoint } from '@/common/hosts';
 import { Monitor, Plus, PlugZap, Terminal } from 'lucide-vue-next';
 import { ulid } from 'ulidx';
 import { toast } from 'vue-sonner';
@@ -144,7 +145,7 @@ const submitQuickSsh = async () => {
         kind: 'ssh',
         connection,
         hostName: host,
-        effectiveEndpoint: username + '@' + host + ':' + connection.port,
+        effectiveEndpoint: username + '@' + formatEndpoint(host, connection.port),
         routeSummary: 'Direct',
       }),
     );
@@ -206,7 +207,7 @@ const submitQuickSsh = async () => {
       </DropdownMenuItem>
       <DropdownMenuSeparator v-if="!touchTerminal" />
       <LocalShellItems
-        v-if="!touchTerminal && sessionStore.terminalSessions.length < MAX_TERMINAL_SESSIONS"
+        v-if="!touchTerminal && sessionStore.canOpenTerminal"
         @launch="openLocalFromMenu"
       />
       <DropdownMenuSeparator />

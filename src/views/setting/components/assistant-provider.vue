@@ -676,11 +676,11 @@
 
     <ProviderFormDialog ref="providerDialog" @saved="onProviderSaved" />
 
-    <Dialog :open="promptDialogOpen" @update:open="promptDialogOpen = $event">
+    <Dialog :open="promptDialogOpen" @update:open="!savingConfig && (promptDialogOpen = $event)">
       <DialogContent
         mobile="page"
         track-edits
-        :show-close="!phone || !savingConfig"
+        :show-close="!savingConfig"
         class="sm:max-w-lg"
         :aria-describedby="undefined"
       >
@@ -690,6 +690,7 @@
         <div class="grid gap-2">
           <textarea
             v-model="promptDraft"
+            :disabled="savingConfig"
             class="ui-field rules-textarea"
             rows="6"
             maxlength="4000"
@@ -698,12 +699,14 @@
           <span class="justify-self-end text-xs text-muted-foreground">
             {{ promptDraft.length }} / 4000
           </span>
+          <p v-if="globalError" role="alert" class="text-destructive-text">{{ $t(globalError) }}</p>
         </div>
         <DialogFooter>
           <Button
             type="button"
             variant="outline"
             data-page-cancel
+            :disabled="savingConfig"
             @click="promptDialogOpen = false"
           >
             {{ $t('dialogOps.cancel') }}
@@ -740,7 +743,6 @@
 </template>
 
 <script setup lang="ts">
-import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, Plus, RefreshCw, RotateCcw, Star, Trash2, X } from 'lucide-vue-next';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
@@ -793,7 +795,6 @@ import { retryVaultKeychainCleanup } from '@/common/vault';
 import { useLang } from '@/lang';
 import { useVaultStore } from '@/store/vaultStore';
 
-const phone = usePhoneLayout();
 const { t } = useLang();
 const vault = useVaultStore();
 
@@ -1158,6 +1159,7 @@ const saveCurrentConfig = async () => {
     });
     configDraft.value = saved;
     configStatus.value = 'assistant.configSaved';
+    return true;
   } catch (failure) {
     globalError.value = assistantErrorKey(failure);
   } finally {
@@ -1176,14 +1178,17 @@ const updateDefaultPermissions = (policy: AiPermissionPolicy | null) => {
 };
 
 const openPromptEditor = () => {
+  globalError.value = '';
   promptDraft.value = configDraft.value.systemPrompt;
   promptDialogOpen.value = true;
 };
 
 const saveGlobalPrompt = async () => {
-  configDraft.value = { ...configDraft.value, systemPrompt: promptDraft.value.trim() };
-  await saveCurrentConfig();
-  promptDialogOpen.value = false;
+  if (savingConfig.value) return;
+  const previous = configDraft.value;
+  configDraft.value = { ...previous, systemPrompt: promptDraft.value.trim() };
+  if (await saveCurrentConfig()) promptDialogOpen.value = false;
+  else configDraft.value = previous;
 };
 
 const clearGlobalPrompt = () => {

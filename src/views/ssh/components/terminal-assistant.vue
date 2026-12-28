@@ -1338,7 +1338,7 @@ const toggleApprovalMode = async () => {
   const next: ApprovalMode = approvalMode.value === 'Ask' ? 'Auto' : 'Ask';
   approvalMode.value = next;
   if (isTauri() && hostSessions.value.some(s => s.id === activeThreadId.value)) {
-    await setAssistantSessionMode(activeThreadId.value, next).catch(() => {});
+    await setAssistantSessionMode(activeThreadId.value, next, connectionId.value).catch(() => {});
   }
 };
 

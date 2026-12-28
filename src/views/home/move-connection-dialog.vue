@@ -1,6 +1,12 @@
 <template>
   <Dialog :open="show" @update:open="val => !moving && (show = val)">
-    <DialogContent mobile="page" class="sm:max-w-md" :aria-describedby="undefined">
+    <DialogContent
+      :show-close="!moving"
+      mobile="page"
+      class="sm:max-w-md"
+      :aria-describedby="undefined"
+      @close-auto-focus="emit('closeAutoFocus', $event)"
+    >
       <DialogHeader>
         <DialogTitle>{{ $t('home.moveConnection') }}</DialogTitle>
       </DialogHeader>
@@ -63,8 +69,14 @@
           >
             {{ $t('home.moveTrustNotice') }}
           </p>
+          <p v-for="jump in preview.dependentJumps" :key="jump.connectionId">
+            {{ $t('home.dependentJump', { name: jump.hostName }) }}
+          </p>
+          <p v-for="desktop in preview.dependentDesktops" :key="desktop.connectionId">
+            {{ $t('home.dependentDesktop', { name: desktop.hostName }) }}
+          </p>
           <p v-if="preview.forwardingRuleCount > 0" class="text-muted-foreground">
-            {{ $t('home.dependentForwards', { count: preview.forwardingRuleCount }) }}
+            {{ $t('home.moveForwards', { count: preview.forwardingRuleCount }) }}
           </p>
         </div>
 
@@ -78,12 +90,12 @@
           :disabled="moving"
           @click="show = false"
         >
-          {{ $t('ssh.operations.cancel') }}
+          {{ $t('dialogOps.cancel') }}
         </Button>
         <DialogPageAction
           ><Button
             type="button"
-            :disabled="moving || !selectedConnectionId || !selectedTargetHostId"
+            :disabled="moving || !preview || !selectedConnectionId || !selectedTargetHostId"
             :pending="moving"
             :pending-label="$t('common.saving')"
             @click="confirmMove"
@@ -117,6 +129,15 @@ import {
 } from '@/components/ui/select';
 import { useConnectionStore } from '@/store';
 
+import { useLang } from '@/lang';
+const { t } = useLang();
+const emit = defineEmits<{ closeAutoFocus: [event: Event] }>();
+const moveError = (error: unknown) =>
+  t(
+    ['SSH_HOST_INVALID', 'DESKTOP_INVALID'].includes(String(error))
+      ? 'home.addressRequired'
+      : 'home.saveFailed',
+  );
 const connectionStore = useConnectionStore();
 const show = ref(false);
 const moving = ref(false);
@@ -132,19 +153,29 @@ const targetHosts = computed(() =>
   connectionStore.hostRecords.filter(h => h.id !== sourceHost.value?.id),
 );
 
-watch([selectedConnectionId, selectedTargetHostId], async ([connId, targetId]) => {
-  preview.value = null;
-  error.value = '';
-  if (!connId || !targetId) return;
-  try {
-    preview.value = await connectionStore.previewMoveConnection(connId, targetId);
-  } catch (err) {
-    error.value = String(err);
-  }
-});
+watch(
+  [show, selectedConnectionId, selectedTargetHostId],
+  async ([visible, connId, targetId], _, onCleanup) => {
+    preview.value = null;
+    keepEffectiveAddress.value = true;
+    error.value = '';
+    if (!visible || !connId || !targetId) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    try {
+      const result = await connectionStore.previewMoveConnection(connId, targetId);
+      if (current) preview.value = result;
+    } catch (err) {
+      if (current) error.value = moveError(err);
+    }
+  },
+);
 
 const confirmMove = async () => {
-  if (!selectedConnectionId.value || !selectedTargetHostId.value || moving.value) return;
+  if (!preview.value || !selectedConnectionId.value || !selectedTargetHostId.value || moving.value)
+    return;
   moving.value = true;
   error.value = '';
   try {
@@ -155,7 +186,7 @@ const confirmMove = async () => {
     );
     show.value = false;
   } catch (err) {
-    error.value = String(err);
+    error.value = moveError(err);
   } finally {
     moving.value = false;
   }

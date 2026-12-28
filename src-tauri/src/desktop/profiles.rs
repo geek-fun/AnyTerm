@@ -113,6 +113,18 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
     {
         return Err("DESKTOP_INVALID");
     }
+    let tx = db.unchecked_transaction().map_err(|_| storage::DB_ERROR)?;
+    let db = &tx;
+    if let Some(id) = &profile.ssh_host_id {
+        let available: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM connections WHERE id = ?1 AND protocol = 'ssh' AND repair_issue IS NULL)",
+            [id],
+            |row| row.get(0),
+        ).map_err(|_| storage::DB_ERROR)?;
+        if !available {
+            return Err("VNC_SSH");
+        }
+    }
     if let Some(id) = &profile.keychain_id {
         let is_password: bool = db
             .query_row(
@@ -125,29 +137,30 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
             return Err("SSH_CREDENTIAL_MISSING");
         }
     }
-    let existing_host_id: Option<String> = db
+    let owner: Option<(String, String)> = db
         .query_row(
-            "SELECT host_id FROM connections WHERE id = ?1 AND protocol IN ('rdp', 'vnc')",
+            "SELECT host_id,protocol FROM connections WHERE id=?1",
             [&profile.id],
-            |row| row.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|_| storage::DB_ERROR)?;
-    let host_id = existing_host_id
-        .unwrap_or_else(|| storage::unified::deterministic_id("host-from-desktop", &profile.id));
+    let host_id = match owner {
+        Some((id, protocol)) if profile.protocol.name() == protocol => id,
+        Some(_) => return Err("DESKTOP_INVALID"),
+        None => storage::unified::deterministic_id("host-from-desktop", &profile.id),
+    };
     let prefs = serde_json::to_string(&profile.preferences).map_err(|_| storage::DB_ERROR)?;
     db.execute(
         "INSERT INTO host_records (id, name, address) VALUES (?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
-            operating_system = CASE WHEN address <> excluded.address AND
-                (SELECT count(*) FROM connections WHERE host_id = host_records.id) <= 1
-                THEN NULL ELSE host_records.operating_system END,
-            address = CASE WHEN (SELECT count(*) FROM connections WHERE host_id = host_records.id) <= 1
-                           THEN excluded.address ELSE host_records.address END,
+            operating_system = CASE WHEN address <> excluded.address THEN NULL ELSE host_records.operating_system END,
+            address = excluded.address,
             revision = host_records.revision + 1,
-            updated_at = unixepoch()",
-        params![host_id, profile.name.trim(), profile.host],
+            updated_at = unixepoch()
+            WHERE NOT EXISTS(SELECT 1 FROM connections WHERE host_id=host_records.id AND id<>?4)",
+        params![host_id, profile.name.trim(), profile.host,profile.id],
     )
     .map_err(|_| storage::DB_ERROR)?;
     let host_address: String = db
@@ -190,7 +203,7 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
         ],
     )
     .map_err(|_| storage::DB_ERROR)?;
-    Ok(())
+    tx.commit().map_err(|_| storage::DB_ERROR)
 }
 
 #[tauri::command]
@@ -327,7 +340,14 @@ mod tests {
             save_profile(&db, profile("key")),
             Err("SSH_CREDENTIAL_MISSING")
         );
+        let mut collision = profile("pw");
+        collision.id = "ssh".into();
+        assert_eq!(save_profile(&db, collision), Err("DESKTOP_INVALID"));
         save_profile(&db, profile("pw")).unwrap();
+        let mut invalid_tunnel = profile("pw");
+        invalid_tunnel.ssh_host_id = Some("id".into());
+        assert_eq!(save_profile(&db, invalid_tunnel), Err("VNC_SSH"));
+        db.execute("UPDATE connections SET host_id='h-ssh', host_override='127.0.0.1', label='Work' WHERE id='id'",[]).unwrap();
         let mut saved = list_profiles(&db).unwrap().pop().unwrap();
         assert_eq!(saved.ssh_host_id.as_deref(), Some("ssh"));
         assert_eq!(saved.keychain_id.as_deref(), Some("pw"));
@@ -337,6 +357,14 @@ mod tests {
         assert!(saved.preferences.sound);
         saved.port = 3390;
         save_profile(&db, saved).unwrap();
+        let parent: (String, String) = db
+            .query_row(
+                "SELECT name,address FROM host_records WHERE id='h-ssh'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(parent, ("Bastion".into(), "bastion.test".into()));
         let profiles = list_profiles(&db).unwrap();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].port, 3390);

@@ -127,3 +127,18 @@ row(0xe04d, 'ArrowRight');
 row(0xe04f, 'End ArrowDown PageDown Insert Delete');
 row(0xe05b, 'MetaLeft MetaRight ContextMenu');
 export const scanCode = (code: string) => scans.get(code);
+
+export const enqueueDesktopInput = (queue: InputEvent[], events: InputEvent[]) => {
+  const last = queue[queue.length - 1];
+  const first = events[0];
+  if (
+    events.length === 1 &&
+    last?.kind === 'pointer' &&
+    first.kind === 'pointer' &&
+    last.mask === first.mask
+  )
+    queue.pop();
+  if (queue.length + events.length > 1024) return false;
+  queue.push(...events);
+  return true;
+};

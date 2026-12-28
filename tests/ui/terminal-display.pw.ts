@@ -44,14 +44,30 @@ test('cursor reports use cells for CJK, combining marks and streamed emoji clust
 test('shell reports stay separate from SSH login and unverified hops discard stale identity', async ({
   page,
 }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem('app', JSON.stringify({ shellSettings: { 'host-1': { mode: 'bash' } } })),
+  );
   await connect(page);
+  const nonce = await page.evaluate(
+    () =>
+      (
+        window.anytermFixture.arguments.find(([key]) => key === 'ssh_connect')![1] as {
+          args: { identityNonce: string };
+        }
+      ).args.identityNonce,
+  );
+  expect(nonce).toBeTruthy();
   const endpoint = page.locator('.session-target-endpoint');
   const login = await endpoint.textContent();
   const shell = page.locator('.shell-context');
   await expect(shell).toContainText('Unknown');
-  await output(page, osc('P;AnyTermIdentity=0;root') + osc('P;Cwd=/srv/项目') + prompt);
+  await output(
+    page,
+    osc('P;AnyTermIdentity=' + nonce + ';0;root') + osc('P;Cwd=/srv/项目') + prompt,
+  );
   await expect(shell).toContainText('root');
   await expect(shell).toContainText('/srv/项目');
+  await output(page, osc('P;AnyTermIdentity=1000;spoofed'));
   await expect(shell).toHaveClass(/elevated/);
   await shell.press('Enter');
   const details = page.getByRole('dialog', { name: 'Connection details' });
@@ -68,10 +84,11 @@ test('shell reports stay separate from SSH login and unverified hops discard sta
   await expect(shell).not.toContainText('root');
   await expect(shell).not.toContainText('/srv');
   await output(page, osc('P;Cwd=/tmp'));
+  await output(page, osc('P;AnyTermIdentity=other;501;dev'));
   await expect(shell).toContainText('Unverified');
   await output(
     page,
-    osc('D;0') + osc('P;AnyTermIdentity=501;dev') + osc('P;Cwd=/home/dev') + prompt,
+    osc('D;0') + osc('P;AnyTermIdentity=' + nonce + ';501;dev') + osc('P;Cwd=/home/dev') + prompt,
   );
   await expect(shell).toContainText('dev');
   await expect(shell).not.toContainText('Unverified');

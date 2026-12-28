@@ -1,3 +1,4 @@
+import { enqueueDesktopInput, type InputEvent } from '@/views/ssh/components/desktop/protocol';
 import {
   buildTargetSummary,
   defaultDesktopPreferences,
@@ -91,6 +92,10 @@ describe('unified hosts and mixed workspace pure transforms', () => {
     expect(rdpSummary.routeSummary).toContain('ops@Design workstation');
     expect(rdpSummary.environment).toBe('production');
 
+    expect(evaluateShellTargetContext('10.1.1.2', 'ops', '10.1.1.3', 'ops').state).toBe('mismatch');
+    expect(evaluateShellTargetContext('db.prod', 'ops', 'db.staging', 'ops').state).toBe(
+      'mismatch',
+    );
     expect(evaluateShellTargetContext('ws-03.example', 'ops', null, null).state).toBe('unknown');
     expect(evaluateShellTargetContext('ws-03.example', 'ops', 'ws-03', 'ops').state).toBe(
       'matched',
@@ -253,4 +258,52 @@ describe('unified hosts and mixed workspace pure transforms', () => {
     expect(v1.panes[0].kind).toBe('ssh');
     expect(v1.panes[0].connectionId).toBe('conn-ssh-ops');
   });
+});
+
+test('invalid or deeply nested v2 layouts fall back without traversing arbitrary trees', () => {
+  const valid = {
+    tabs: [{ tree: 's', focusedId: 's' }],
+    panes: [{ id: 's', host: 'host' }],
+    activeId: 's',
+  };
+  const legacy = JSON.stringify(valid);
+  const current = {
+    ...valid,
+    version: 2,
+    panes: [{ id: 's', kind: 'ssh', connectionId: 'connection' }],
+  };
+  const deep = Array.from({ length: 50 }).reduce<unknown>(
+    first => ({ first, second: 's', direction: 'below' }),
+    's',
+  );
+  for (const invalid of [
+    null,
+    { ...current, panes: [null] },
+    { ...current, tabs: [null] },
+    { ...current, tabs: [{ tree: deep, focusedId: 's' }] },
+    { ...current, panes: [...current.panes, ...current.panes] },
+  ]) {
+    expect(parseStoredLayout(JSON.stringify(invalid), legacy)?.panes[0].connectionId).toBe('host');
+  }
+  expect(parseStoredLayout('{', legacy)?.panes[0].kind).toBe('ssh');
+  expect(replacePane('present', 'absent', 'replacement')).toBeUndefined();
+});
+
+test('desktop input coalesces motion without losing button transitions and bounds backlog', () => {
+  const queue: InputEvent[] = [];
+  const move = (x: number, mask: number) =>
+    enqueueDesktopInput(queue, [{ kind: 'pointer', mask, x, y: 0 }]);
+  move(1, 0);
+  move(2, 0);
+  move(3, 1);
+  move(4, 0);
+  expect(queue).toMatchObject([
+    { x: 2, mask: 0 },
+    { x: 3, mask: 1 },
+    { x: 4, mask: 0 },
+  ]);
+  const key: InputEvent = { kind: 'key', keysym: 65, down: true };
+  expect(enqueueDesktopInput(queue, Array(1021).fill(key))).toBe(true);
+  expect(enqueueDesktopInput(queue, [key])).toBe(false);
+  expect(queue).toHaveLength(1024);
 });

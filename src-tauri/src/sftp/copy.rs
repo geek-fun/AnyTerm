@@ -249,18 +249,43 @@ impl RemoteWriter {
     }
 }
 
+// Persist the original overwrite precondition across pause, reconnect and restart.
+// Older jobs without a snapshot are create-only.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) struct Destination {
+    size: Option<u64>,
+    mtime: Option<u32>,
+    permissions: u32,
+}
+pub(super) async fn upload_destination(
+    sftp: &SftpSession,
+    remote: &str,
+) -> Result<Option<Destination>, String> {
+    match sftp.symlink_metadata(remote).await {
+        Ok(attrs) if attrs.is_regular() => Ok(Some(Destination {
+            size: attrs.size,
+            mtime: attrs.mtime,
+            permissions: attrs.permissions.ok_or(METADATA_UNSUPPORTED)?,
+        })),
+        Ok(_) => Err("SFTP_REGULAR_FILE_REQUIRED".into()),
+        Err(error) if missing(&error) => Ok(None),
+        Err(error) => Err(detail(error)),
+    }
+}
+
 #[cfg(desktop)]
 pub(super) async fn upload(
     host: &Host,
     local: &Path,
     remote: &str,
     id: Uuid,
+    expected: Option<Destination>,
     cancelled: impl Fn() -> bool + Copy,
     progress: impl Fn(u64, u64),
 ) -> Result<(), String> {
     local_regular(local).await?;
     let source = fs::File::open(local).await.map_err(detail)?;
-    upload_file(host, source, remote, id, cancelled, progress).await
+    upload_file(host, source, remote, id, expected, cancelled, progress).await
 }
 
 pub(super) async fn upload_file(
@@ -268,6 +293,7 @@ pub(super) async fn upload_file(
     mut source: fs::File,
     remote: &str,
     id: Uuid,
+    expected: Option<Destination>,
     cancelled: impl Fn() -> bool + Copy,
     progress: impl Fn(u64, u64),
 ) -> Result<(), String> {
@@ -278,12 +304,15 @@ pub(super) async fn upload_file(
     let total = original.len();
     let stage = remote_stage(remote, id)?;
     let sftp = connect(host).await?;
-    let existing_dest = match sftp.symlink_metadata(remote).await {
-        Ok(attrs) if attrs.is_regular() => Some(attrs),
-        Ok(_) => return Err("SFTP_REGULAR_FILE_REQUIRED".into()),
-        Err(error) if missing(&error) => None,
-        Err(error) => return Err(detail(error)),
-    };
+    if upload_destination(&sftp, remote).await? != expected {
+        return Err(DESTINATION_CHANGED.into());
+    }
+    let existing_dest = expected.map(|snapshot| FileAttributes {
+        size: snapshot.size,
+        mtime: snapshot.mtime,
+        permissions: Some(snapshot.permissions),
+        ..Default::default()
+    });
     let writer = RemoteWriter::connect(host).await?;
     let (mut bytes, resume) = match sftp.symlink_metadata(stage.as_str()).await {
         Ok(attrs) if attrs.is_regular() => (attrs.size.ok_or("SFTP_FILE_SIZE_UNAVAILABLE")?, true),
@@ -355,7 +384,14 @@ pub(super) async fn upload_file(
                     },
                 )
                 .await
-                .map_err(|_| METADATA_UNSUPPORTED.to_owned())?;
+                .map_err(|error| match error {
+                    super::SftpError::Status(status)
+                        if status.status_code == super::StatusCode::OpUnsupported =>
+                    {
+                        METADATA_UNSUPPORTED.to_owned()
+                    }
+                    other => detail(other),
+                })?;
         } else {
             #[cfg(unix)]
             {

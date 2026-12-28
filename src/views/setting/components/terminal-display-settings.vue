@@ -66,7 +66,12 @@ const reset = () => {
         }
       "
     />
-    <p id="font-help" class="subtle" :class="{ 'text-destructive': invalid }">
+    <p
+      id="font-help"
+      class="subtle"
+      :role="invalid ? 'alert' : undefined"
+      :class="{ 'text-destructive-text': invalid }"
+    >
       {{ $t(invalid ? 'terminalDisplay.invalid' : 'terminalDisplay.help') }}
     </p>
     <div class="metrics">

@@ -520,9 +520,9 @@ const openForHost = (connection: Connection, buttonId: string) => {
   open(connection, buttonId, tab?.id);
 };
 watch(
-  () => inlineConnection,
-  connection => {
-    if (connection) openForHost(connection, '');
+  () => inlineConnection?.id,
+  () => {
+    if (inlineConnection) openForHost(inlineConnection, '');
   },
   { immediate: true },
 );

@@ -143,12 +143,12 @@ const createWorkspaceTabs = () => {
 
   const tabViews = computed(() => {
     const counts = new Map<string, number>();
-    for (const { icon, name } of tabDetails.value) {
-      const key = icon + ':' + name;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const tab of tabDetails.value) {
+      const label = tab.ariaLabel ?? tab.name;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
     }
     return tabDetails.value.map((tab, index) => {
-      const number = counts.get(tab.icon + ':' + tab.name) === 1 ? '' : '#' + (index + 1);
+      const number = counts.get(tab.ariaLabel ?? tab.name) === 1 ? '' : '#' + (index + 1);
       const suffix = number ? ' ' + number : '';
       return {
         ...tab,

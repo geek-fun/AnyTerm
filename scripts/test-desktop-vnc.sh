@@ -7,7 +7,11 @@ export ANYTERM_TEST_VNC_PORT=5993
 unset ANYTERM_TEST_VNC_PASSWORD ANYTERM_TEST_VNC_CERT
 server=''
 monitor=''
+config_pid=''
+input_pid=''
 cleanup() {
+  if [[ -n "$input_pid" ]]; then kill "$input_pid" 2>/dev/null || true; fi
+  if [[ -n "$config_pid" ]]; then kill "$config_pid" 2>/dev/null || true; fi
   if [[ -n "$monitor" ]]; then kill "$monitor" 2>/dev/null || true; fi
   if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi
   wait || true
@@ -28,10 +32,13 @@ for _ in {1..100}; do
   sleep 0.1
 done
 kill -0 "$server"
+xrandr --current >/dev/null
 xsetroot -solid '#324767'
 tigervncconfig -nowin &
+config_pid=$!
 xterm -geometry 80x20+10+10 -T AnyTermTestInput -e sh -c \
   'read -r value && printf "%s" "$value" >"$1"' sh "$root/input" &
+input_pid=$!
 timeout 10 xdotool search --sync --name '^AnyTermTestInput$' windowfocus
 
 # Build before timing the interaction. The input collector accepts one line and exits.

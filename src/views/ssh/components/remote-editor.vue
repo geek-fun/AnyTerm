@@ -24,6 +24,7 @@ const props = defineProps<{
   tab: string;
   effectiveEndpoint?: string;
   routeSummary?: string;
+  guardWrite: (operation: () => void) => void;
 }>();
 const emit = defineEmits<{ close: []; saved: []; 'close-auto-focus': [event: Event] }>();
 const { t, te, locale } = useLang();
@@ -143,7 +144,13 @@ const close = () => {
   if (dirty.value) discard.value = true;
   else emit('close');
 };
-const save = async () => {
+const save = () => {
+  const request = generation;
+  props.guardWrite(() => {
+    if (request === generation && props.path) void saveConfirmed();
+  });
+};
+const saveConfirmed = async () => {
   if (!editor || !doc.value || saving.value || !dirty.value) return;
   const request = generation;
   const text = editor.state.sliceDoc();

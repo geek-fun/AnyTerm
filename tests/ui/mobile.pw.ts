@@ -394,11 +394,16 @@ test.describe('tablet', () => {
     await expect(field).toBeFocused();
     await page.keyboard.type('a');
     await expect.poll(writes).toEqual(['a']);
+    await button(page, 'Command palette').tap();
+    await expect(page.locator('#command-palette-query')).toBeVisible();
     await page.evaluate(() => window.anytermFixture.lockVault());
     const password = page.locator('#vault-passphrase');
     await expect(password).toBeFocused();
     await expect(field).toBeHidden();
     await expect(page.locator('.app-main-body')).toHaveJSProperty('inert', true);
+    await expect(button(page, 'Command palette')).toHaveCount(0);
+    await page.keyboard.press('Control+Shift+P');
+    await expect(page.locator('#command-palette-query')).toHaveCount(0);
     await field.evaluate(node => {
       (node as HTMLTextAreaElement).value = 'x';
       node.dispatchEvent(new InputEvent('input', { data: 'x', bubbles: true }));
@@ -771,6 +776,7 @@ test('phone adds SSH directly when it is the only supported protocol', async ({ 
   await add.tap();
   const details = page.getByRole('region', { name: 'SSH connection' });
   await expect(details.getByLabel('Username', { exact: true })).toBeFocused();
+  await details.getByLabel('Username', { exact: true }).fill('alice');
   await details.getByRole('button', { name: 'Done' }).tap();
   await expect(editor.locator('.connection-entry')).toHaveCount(1);
   await add.tap();
@@ -783,6 +789,10 @@ test('phone adds SSH directly when it is the only supported protocol', async ({ 
   await editor.getByRole('button', { name: 'Save', exact: true }).tap();
   await expect(details.getByRole('alert')).toContainText('65535');
   await expect(details.getByLabel('Port', { exact: true })).toBeFocused();
+  await details.getByLabel('Port', { exact: true }).fill('22');
+  await details.getByRole('button', { name: 'Done' }).tap();
+  await editor.getByRole('button', { name: 'Save', exact: true }).tap();
+  await expect(details.getByRole('alert')).toContainText('username');
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_host_record');
 });
 

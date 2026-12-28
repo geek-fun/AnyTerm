@@ -1,0 +1,16 @@
+{
+  "identifier": "desktop-window",
+  "description": "Display and fullscreen controls for detached desktops",
+  "platforms": ["linux", "windows", "macOS"],
+  "windows": ["desktop-*"],
+  "permissions": [
+    "core:default",
+    "core:window:default",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-set-decorations",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize"
+  ]
+}
