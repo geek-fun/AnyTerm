@@ -96,7 +96,7 @@
           :title="$t('terminalDisplay.newline')"
           :disabled="!connected"
           @pointerdown.prevent
-          @click="insertNewline"
+          @click="press('newline')"
           >⇧↵</Button
         >
       </div>
@@ -617,8 +617,15 @@ const sendText = (text: string) => {
   clearModifier();
   terminal.input(data, true);
 };
-const press = (key: TerminalKey | 'Ctrl' | 'Alt') => {
-  if (!props.focused || !props.active || commandMode.value) return;
+const press = async (key: TerminalKey | 'Ctrl' | 'Alt' | 'newline') => {
+  // A tap on a split's key strip never reaches the terminal's pointer handler.
+  if (!props.focused && props.active && !vault.workspaceLocked) {
+    emit('focus');
+    await nextTick();
+  }
+  if (disposed || vault.workspaceLocked || !props.focused || !props.active || commandMode.value)
+    return;
+  if (key === 'newline') return insertNewline();
   terminal.focus();
   if (key === 'Ctrl' || key === 'Alt') {
     const next = key === 'Ctrl' ? 'ctrl' : 'alt';
