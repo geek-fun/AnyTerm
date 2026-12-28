@@ -91,11 +91,7 @@ watch(
   },
   { flush: 'post', immediate: true },
 );
-const {
-  visible: tabIndicatorVisible,
-  isMoving: tabIndicatorMoving,
-  indicatorStyle: tabIndicatorStyle,
-} = useLiquidIndicator({
+const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useLiquidIndicator({
   containerRef: sessionTabsRef,
   scrollRef: sessionTabsRef,
   getActiveElement: () =>
@@ -117,9 +113,8 @@ const {
       <span
         v-show="tabIndicatorVisible"
         aria-hidden="true"
-        class="session-tab-liquid-pill pointer-events-none absolute left-0 top-0 z-0 rounded-[5px]"
-        :class="{ 'session-tab-liquid-pill--moving': tabIndicatorMoving }"
-        :style="tabIndicatorStyle"
+        class="session-tab-liquid-pill pointer-events-none absolute left-0 top-0 z-0"
+        :style="{ ...tabIndicatorStyle, transformOrigin: 'center bottom' }"
       />
       <div
         v-for="tab in tabViews"
@@ -308,6 +303,7 @@ const {
 .session-tabs {
   display: flex;
   min-width: 0;
+  align-self: stretch;
   align-items: center;
   gap: 3px;
   overflow-x: auto;
@@ -317,24 +313,18 @@ const {
 
 .session-tab {
   flex: 0 1 auto;
-  min-width: min(116px, 100%);
+  /* A percentage minimum is ignored when sizing the strip around short labels. */
+  min-width: 116px;
   max-width: 100%;
   position: relative;
   z-index: 1;
   display: flex;
   align-items: center;
+  border: var(--workspace-divider-width) solid transparent;
+  border-bottom: 0;
   border-radius: 5px;
   color: hsl(var(--muted-foreground));
   font-weight: 500;
-}
-
-.session-tab-liquid-pill {
-  background: var(--tabs-pill-bg);
-  box-shadow: var(--tabs-pill-shadow);
-}
-
-.session-tab-liquid-pill--moving {
-  box-shadow: var(--tabs-pill-shadow), var(--liquid-sheen);
 }
 
 .tab-number,
@@ -353,15 +343,25 @@ const {
   color: hsl(var(--foreground));
 }
 
+/* The selected tab covers the bar divider and opens onto the workspace below. */
+.session-tab-liquid-pill,
 .session-tab[data-active='true'] {
-  background: var(--tabs-pill-bg);
+  border: var(--workspace-divider-width) solid var(--workspace-divider);
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: hsl(var(--background));
+}
+
+.session-tab[data-active='true'] {
+  align-self: stretch;
+  margin-top: 4px;
+  padding-bottom: 4px;
   color: hsl(var(--foreground));
-  box-shadow: var(--tabs-pill-shadow);
 }
 
 .session-tabs--liquid-ready .session-tab[data-active='true'] {
   background: transparent;
-  box-shadow: none;
+  border-color: transparent;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -447,6 +447,9 @@ const {
 }
 
 @container main-bar (max-width: 495px) {
+  .session-tab {
+    min-width: min(116px, 100%);
+  }
   .browsing .session-tabs {
     display: none;
   }

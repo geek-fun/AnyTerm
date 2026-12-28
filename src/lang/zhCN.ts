@@ -1598,7 +1598,6 @@ export const zhCN = {
       remove: '删除',
     },
     unAuthorized: '认证失败，请输入正确的用户名和密码！',
-    connecting: '正在连接…',
     connectionClosed: '连接已关闭',
     iosUnreachable:
       '无法访问主机。请检查网络。连接局域网主机时，请允许 AnyTerm 访问本地网络，然后重试。',

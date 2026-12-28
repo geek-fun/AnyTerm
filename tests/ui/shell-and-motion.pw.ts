@@ -71,6 +71,14 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   expect((await dockHeader.boundingBox())?.height).toBe(40);
   const sessionHeader = page.locator('.session-header');
   expect((await sessionHeader.boundingBox())?.height).toBeLessThanOrEqual(40);
+  // The dock can crowd the session identity without a viewport resize.
+  const status = sessionHeader.getByRole('status');
+  await expect(status).toHaveText('Connected');
+  await expect(status).toHaveCSS('width', '6px');
+  await page.getByRole('button', { name: 'Hide Assistant panel' }).click();
+  await expect(status).not.toHaveCSS('width', '6px');
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await expect(status).toHaveCSS('width', '6px');
   await page.setViewportSize({ width: 900, height: 600 });
   await expect(page.locator('.session-tabs')).toBeVisible();
   await expect

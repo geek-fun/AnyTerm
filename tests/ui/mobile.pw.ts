@@ -175,6 +175,49 @@ test.describe('tablet', () => {
     viewport: { width: 834, height: 1050 },
     userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
   });
+  test('iPad joins the selected tab to the session and keeps compact connection feedback', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await launch(page);
+    await connect(page);
+    await expect(page.locator('.xterm-rows')).toContainText('fixture$');
+    await expect(page.locator('.xterm-rows')).not.toContainText('Connecting');
+    await button(page, 'New session').tap();
+    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    const tabs = page.locator('.session-tab-select');
+    const indicator = page.locator('.session-tab-liquid-pill');
+    const header = page.locator('.session-header');
+    const status = header.getByRole('status');
+    await expect(tabs).toHaveCount(2);
+    for (const index of [1, 0]) {
+      await tabs.nth(index).tap();
+      await expect(tabs.nth(index)).toHaveAttribute('aria-pressed', 'true');
+      const tab = (await page.locator('.session-tab[data-active=true]').boundingBox())!;
+      const surface = await header.evaluate(el => getComputedStyle(el).backgroundColor);
+      await expect(indicator).toHaveCSS('background-color', surface);
+      await expect(page.locator('.app-main-bar')).not.toHaveCSS('background-color', surface);
+      await expect(indicator).toHaveCSS('border-bottom-width', '0px');
+      await expect(indicator).toHaveCSS('border-bottom-left-radius', '0px');
+      await expect(indicator).toHaveCSS('border-top-style', 'solid');
+      await expect.poll(() => indicator.boundingBox()).toEqual(tab);
+      expect(tab.y + tab.height).toBe((await header.boundingBox())!.y);
+    }
+    await expect(status).toHaveText('Connected');
+    await expect(status).toHaveAttribute('title', 'Connected');
+    await expect(status).toHaveCSS('width', '6px');
+    await expect(header.locator('.session-target-route')).toBeHidden();
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await expect(status).not.toHaveCSS('width', '6px');
+    await expect(header.locator('.session-target-route')).toBeVisible();
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await expect(status).toHaveCSS('width', '6px');
+    await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
+    await expect(status).toHaveText('Disconnected');
+    await expect(status).not.toHaveCSS('width', '6px');
+    await expect(button(page, 'Reconnect')).toBeVisible();
+  });
+
   test('iPad sends live input to the focused SSH tab and keeps drafting opt-in per pane', async ({
     page,
   }) => {
@@ -318,6 +361,9 @@ test.describe('tablet', () => {
     await expect
       .poll(() => page.evaluate(() => window.anytermFixture.calls.includes('ssh_connect')))
       .toBe(true);
+    const status = page.locator('.session-header').getByRole('status');
+    await expect(status).toHaveText('Connecting');
+    await expect(status).not.toHaveCSS('width', '6px');
     await page.evaluate(() =>
       window.anytermFixture.settle(
         'ssh_connect',
@@ -325,6 +371,8 @@ test.describe('tablet', () => {
       ),
     );
     await expect(page.getByRole('alert')).toContainText('Local Network');
+    await expect(status).toHaveText('Failed');
+    await expect(status).not.toHaveCSS('width', '6px');
     await button(page, 'Reconnect').tap();
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     await expect(page.locator('.session-tab-select')).toHaveCount(1);

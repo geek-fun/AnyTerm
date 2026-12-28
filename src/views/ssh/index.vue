@@ -246,6 +246,12 @@
                 <span
                   v-if="activeTargetRoute"
                   class="session-target-route text-xs text-muted-foreground"
+                  :class="{
+                    direct:
+                      activeSession.kind === 'ssh' &&
+                      !activeSession.connection.useSystemProxy &&
+                      !activeSession.connection.routeHops?.length,
+                  }"
                 >
                   · {{ activeTargetRoute }}
                 </span>
@@ -268,15 +274,10 @@
                 <span
                   class="status"
                   :data-tone="sessionStatusTone(activeSession.status)"
+                  :title="sessionStatusLabel"
                   role="status"
                 >
-                  {{
-                    $t(
-                      activeSession.kind === 'local'
-                        ? `localTerminal.status.${activeSession.status}`
-                        : `sessions.status.${activeSession.status}`,
-                    )
-                  }}
+                  <span>{{ sessionStatusLabel }}</span>
                 </span>
                 <Button
                   v-if="canReconnect"
@@ -1352,6 +1353,15 @@ onBeforeUnmount(() => rightPane?.resetConfig('terminal'));
 const route = useRoute();
 const workspaceActive = computed(() => route.name === 'Terminal' && !vault.workspaceLocked);
 const { t, te } = useLang();
+const sessionStatusLabel = computed(() => {
+  const session = activeSession.value;
+  if (!session) return '';
+  return t(
+    session.kind === 'local'
+      ? `localTerminal.status.${session.status}`
+      : `sessions.status.${session.status}`,
+  );
+});
 const app = useAppStore();
 const monitoring = useMonitoringStore();
 const monitorOpen = ref(false);
@@ -2475,6 +2485,7 @@ function reconnect() {
 }
 
 .session-identity {
+  container: session-identity / inline-size;
   display: flex;
   flex: 1 1 250px;
   align-items: center;
@@ -2548,12 +2559,22 @@ function reconnect() {
   color: hsl(var(--destructive));
   font-weight: 600;
 }
-@media (max-width: 940px) {
+/* Size against the space left after the tools, sidebar and dock. */
+@container session-identity (max-width: 520px) {
+  .status[data-tone='success'] > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .shell-context {
     flex-shrink: 0;
     max-width: 52%;
   }
-  .shell-directory {
+  .shell-directory,
+  .session-target-route.direct {
     display: none;
   }
 }

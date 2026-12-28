@@ -1049,7 +1049,6 @@ onMounted(async () => {
   observer.observe(container.value);
   themeObserver = new MutationObserver(updateTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-  if (!local) terminal.writeln(`\x1b[90m${t('ssh.connecting')}\x1b[0m`);
 
   try {
     if (!isTauri()) throw new Error('DESKTOP_REQUIRED');
