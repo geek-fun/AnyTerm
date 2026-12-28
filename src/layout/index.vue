@@ -547,11 +547,11 @@ watch(
 );
 const onVisibility = () => {
   document.documentElement.toggleAttribute('data-private', document.hidden);
-  if (!document.hidden && isTauri()) {
-    void vault.refresh();
-    if (route.name === 'Settings' && route.query.section === 'account')
-      void refreshAccount(true).catch(() => {});
-  }
+  if (!isTauri()) return;
+  if (document.hidden) return vault.suspend();
+  void vault.refresh();
+  if (route.name === 'Settings' && route.query.section === 'account')
+    void refreshAccount(true).catch(() => {});
 };
 if (touchTerminal) {
   onMounted(() => document.addEventListener('visibilitychange', onVisibility));

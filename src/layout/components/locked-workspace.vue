@@ -13,9 +13,23 @@ const recovering = ref(false);
     <div class="workspace-unlock mx-auto grid w-full max-w-sm self-start gap-4">
       <h2 id="workspace-locked" class="flex items-center gap-2 text-base font-semibold">
         <LockKeyhole :size="18" aria-hidden="true" />
-        {{ $t('vault.locked') }}
+        {{ $t(vault.status?.locked && !vault.suspended ? 'vault.locked' : 'vault.title') }}
       </h2>
-      <template v-if="recovering">
+      <template v-if="vault.error">
+        <p role="alert" class="text-sm text-destructive-text">{{ $t('vault.unavailable') }}</p>
+        <Button
+          variant="outline"
+          :disabled="vault.loading"
+          :pending="vault.loading"
+          :pending-label="$t('common.loading')"
+          @click="vault.refresh()"
+          >{{ $t('common.retry') }}</Button
+        >
+      </template>
+      <p v-else-if="vault.suspended || !vault.status" role="status" class="text-sm">
+        {{ $t('common.loading') }}
+      </p>
+      <template v-else-if="recovering">
         <p class="text-sm text-muted-foreground">{{ $t('vault.recoverHelp') }}</p>
         <VaultForm action="recover" @cancel="recovering = false" @done="recovering = false" />
       </template>
