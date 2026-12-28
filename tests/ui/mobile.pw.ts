@@ -264,6 +264,102 @@ test.describe('tablet', () => {
       .toMatchObject([first, second, { sessionId: second.sessionId, data: 'c' }]);
   });
 
+  test('iPad split keys target their own pane across rotation, tab changes and unlock', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await launch(page, { hasVaultPassword: true });
+    await connect(page);
+    const panes = page.locator('.terminal-pane:visible');
+    const left = panes.first();
+    const right = panes.last();
+    const input = '.xterm-helper-textarea';
+    const writes = () =>
+      page.evaluate(() =>
+        window.anytermFixture.arguments
+          .filter(([cmd]) => cmd === 'ssh_write')
+          .map(([, args]) => args as { sessionId: string; data: string }),
+      );
+    await page.keyboard.type('a');
+    await button(page, 'Split terminal').tap();
+    await page.getByRole('menuitem', { name: 'Split right' }).tap();
+    await expect(panes).toHaveCount(2);
+    await expect(right.locator(input)).toBeFocused();
+    await expect(right.getByRole('button', { name: 'Esc' })).toBeEnabled();
+    await page.keyboard.type('b');
+    await expect.poll(writes).toHaveLength(2);
+    const [first, second] = await writes();
+    expect(first.sessionId).not.toBe(second.sessionId);
+
+    const escape = left.getByRole('button', { name: 'Esc' });
+    const bounds = (await escape.boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await expect
+      .poll(() => escape.evaluate(el => getComputedStyle(el, '::after').opacity))
+      .toBe('1');
+    await page.mouse.move(1, 1);
+    await page.mouse.up();
+    await expect(right.locator(input)).toBeFocused();
+    expect(await writes()).toHaveLength(2);
+    await escape.tap();
+    await expect(left.locator(input)).toBeFocused();
+    await right.getByRole('button', { name: 'Insert line break' }).tap();
+    await expect(right.locator(input)).toBeFocused();
+    await page.setViewportSize({ width: 820, height: 1180 });
+    const header = page.locator('.session-header');
+    await expect(header.getByRole('status')).toHaveCSS('width', '6px');
+    await expect.poll(() => header.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(48);
+    await expect(header.locator('.broadcast-toggle')).toBeVisible();
+    const tools = header.locator('.terminal-actions');
+    await expect.poll(() => tools.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await left.getByRole('button', { name: 'Ctrl', exact: true }).tap();
+    await expect(left.getByRole('button', { name: 'Ctrl', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.keyboard.type('c');
+    await button(page, 'New session').tap();
+    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await expect(panes).toHaveCount(1);
+    await page.locator('.session-tab-select').first().tap();
+    await expect(left.locator(input)).toBeFocused();
+    await page.evaluate(() => window.anytermFixture.lockVault());
+    await expect(panes).toHaveCount(0);
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.locator('#vault-passphrase').fill('test fixture passphrase');
+    await button(page, 'Unlock vault').tap();
+    await expect(left.locator(input)).toBeFocused();
+    await page.keyboard.type('d');
+    await button(page, 'Close pane 2').tap();
+    await expect(panes).toHaveCount(1);
+    await expect(left.locator(input)).toBeFocused();
+    await page.keyboard.type('e');
+    await expect
+      .poll(writes)
+      .toMatchObject([
+        first,
+        second,
+        { sessionId: first.sessionId, data: '\x1b' },
+        { sessionId: second.sessionId, data: '\x1b[200~\n\x1b[201~' },
+        { sessionId: first.sessionId, data: '\x03' },
+        { sessionId: first.sessionId, data: 'd' },
+        { sessionId: first.sessionId, data: 'e' },
+      ]);
+    expect(
+      await page.evaluate(() =>
+        window.anytermFixture.calls.filter(name =>
+          ['ssh_connect', 'ssh_disconnect'].includes(name),
+        ),
+      ),
+    ).toEqual(['ssh_connect', 'ssh_connect', 'ssh_connect', 'ssh_disconnect']);
+    expect(
+      await page.evaluate(
+        () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'ssh_disconnect')?.[1],
+      ),
+    ).toMatchObject({ sessionId: second.sessionId });
+  });
+
   test('portrait iPad fits the CLI line break key beside the navigation keys', async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 840 });
     await launch(page);

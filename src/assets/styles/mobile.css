@@ -174,6 +174,10 @@ html[data-mobile] .command-editor .command-actions button {
 }
 
 @media (min-width: 791px) {
+  /* Leave room for Broadcast before the tools wrap on a portrait tablet. */
+  html[data-mobile] .session-identity:has(.status[data-tone='success']) {
+    flex-basis: 180px;
+  }
   html[data-mobile] .app-shell {
     --sidebar-toggle-start: 6px;
     --sidebar-toggle-size: 40px;
