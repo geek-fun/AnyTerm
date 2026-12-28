@@ -360,6 +360,54 @@ test.describe('tablet', () => {
     ).toMatchObject({ sessionId: second.sessionId });
   });
 
+  test('stacked iPad terminals keep their rows and live keys when the keyboard opens', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await launch(page);
+    await connect(page);
+    await button(page, 'Split terminal').tap();
+    await page.getByRole('menuitem', { name: 'Split down' }).tap();
+    const panes = page.locator('.terminal-pane:visible');
+    await expect(panes).toHaveCount(2);
+    const allKeys = panes.locator('.terminal-keys');
+    await expect(allKeys).toHaveCount(2);
+    await page.setViewportSize({ width: 1180, height: 350 });
+    for (const pane of [panes.first(), panes.last()]) {
+      await expect(pane.locator('.pane-header .terminal-keys')).toBeVisible();
+      await expect(pane.locator('.pane-header-actions')).toBeInViewport();
+      await expect.poll(() => pane.locator('.xterm-rows > div').count()).toBeGreaterThanOrEqual(4);
+    }
+    await panes.first().getByRole('button', { name: 'Esc' }).tap();
+    await expect(panes.first().locator('.xterm-helper-textarea')).toBeFocused();
+    await panes.first().getByRole('button', { name: 'Command Mode' }).tap();
+    const draft = page.getByRole('textbox', { name: 'Command draft' });
+    await draft.fill('not submitted');
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await expect(draft).toHaveValue('not submitted');
+    await button(page, 'Terminal Mode').tap();
+    await expect(panes.locator('.pane-viewport .terminal-keys')).toHaveCount(2);
+    await page.setViewportSize({ width: 1180, height: 350 });
+    await expect(panes.locator('.pane-header .terminal-keys')).toHaveCount(2);
+    await panes.first().getByRole('button', { name: 'Command Mode' }).tap();
+    await expect(draft).toHaveValue('not submitted');
+    await button(page, 'Terminal Mode').tap();
+    await button(page, 'Close pane 2').tap();
+    await expect(panes).toHaveCount(1);
+    await expect(button(page, 'Esc')).toBeVisible();
+    await button(page, 'Esc').tap();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.anytermFixture.arguments
+            .filter(([name]) => name === 'ssh_write')
+            .map(([, args]) => args),
+        ),
+      )
+      .toMatchObject([{ data: '\x1b' }, { data: '\x1b' }]);
+  });
+
   test('portrait iPad fits the CLI line break key beside the navigation keys', async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 840 });
     await launch(page);
@@ -495,6 +543,12 @@ test.describe('tablet', () => {
     await page.evaluate(() => window.anytermFixture.lockVault());
     const password = page.locator('#vault-passphrase');
     await expect(password).toBeFocused();
+    const unlock = button(page, 'Unlock vault');
+    const original = await unlock.boundingBox();
+    // WKWebView resizes the visual viewport while the layout viewport stays put.
+    await page.locator('.app-shell').evaluate(el => (el.style.height = '670px'));
+    await expect(unlock).toBeInViewport();
+    expect(await unlock.boundingBox()).toEqual(original);
     await expect(field).toBeHidden();
     await expect(page.locator('.app-main-body')).toHaveJSProperty('inert', true);
     await expect(button(page, 'Command palette')).toHaveCount(0);

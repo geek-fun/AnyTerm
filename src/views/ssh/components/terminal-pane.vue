@@ -28,79 +28,81 @@
       @paste.capture.stop.prevent="pasteFromMenu"
       @copy.capture.stop.prevent="copyFromMenu"
     ></div>
-    <div
-      v-show="commandMode || touchTerminal"
-      class="input-bar"
-      :class="{ 'input-bar--live': !commandMode }"
-    >
-      <Button
-        v-if="touchTerminal"
-        class="mode-switch"
-        type="button"
-        size="sm"
-        variant="outline"
-        :disabled="!canSwitchMode"
-        :aria-label="$t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command')"
-        :title="$t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command')"
-        @pointerdown.prevent
-        @click="toggleMode"
-      >
-        <component
-          :is="commandMode ? TerminalIcon : TextCursorInput"
-          :size="18"
-          aria-hidden="true"
-        />
-        <span>{{ $t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command') }}</span>
-      </Button>
-      <CommandInput
-        v-show="commandMode"
-        ref="editor"
-        :target="draftTarget"
-        :touch="touchTerminal"
-        :connected="connected"
-        :active="active && focused && commandMode"
-        :can-run="canRun"
-        :bracketed="bracketed"
-        :history="app.terminalHistoryEnabled && !store.activeTab?.broadcast ? history : []"
-        :write="writeDraft"
-        @focus="emit('focus')"
-        @inserted="setMode(false)"
-      />
+    <Teleport :to="keySlot ?? 'body'" :disabled="!keySlot" defer>
       <div
-        v-if="touchTerminal && !commandMode"
-        role="group"
-        class="terminal-keys"
-        :aria-label="$t('terminalInput.keys')"
+        v-show="commandMode || touchTerminal"
+        class="input-bar"
+        :class="{ 'input-bar--live': !commandMode }"
       >
         <Button
-          v-for="key in keys"
-          :key="key"
+          v-if="touchTerminal"
+          class="mode-switch"
           type="button"
           size="sm"
-          variant="secondary"
-          :aria-pressed="
-            key === 'Ctrl' || key === 'Alt' ? modifier === key.toLowerCase() : undefined
-          "
-          :aria-label="keyLabels[key] || key"
-          :disabled="!connected && !(transferProtocol && key === 'Ctrl+C')"
+          variant="outline"
+          :disabled="!canSwitchMode"
+          :aria-label="$t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command')"
+          :title="$t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command')"
           @pointerdown.prevent
-          @click="press(key)"
-          >{{ key }}</Button
+          @click="toggleMode"
         >
-        <Button
-          v-if="bracketed"
-          type="button"
-          variant="secondary"
-          size="sm"
-          :aria-label="$t('terminalDisplay.newline')"
-          :title="$t('terminalDisplay.newline')"
-          :disabled="!connected"
-          @pointerdown.prevent
-          @click="press('newline')"
-          >⇧↵</Button
+          <component
+            :is="commandMode ? TerminalIcon : TextCursorInput"
+            :size="18"
+            aria-hidden="true"
+          />
+          <span>{{ $t(commandMode ? 'terminalInput.terminal' : 'terminalInput.command') }}</span>
+        </Button>
+        <CommandInput
+          v-show="commandMode"
+          ref="editor"
+          :target="draftTarget"
+          :touch="touchTerminal"
+          :connected="connected"
+          :active="active && focused && commandMode"
+          :can-run="canRun"
+          :bracketed="bracketed"
+          :history="app.terminalHistoryEnabled && !store.activeTab?.broadcast ? history : []"
+          :write="writeDraft"
+          @focus="emit('focus')"
+          @inserted="setMode(false)"
+        />
+        <div
+          v-if="touchTerminal && !commandMode"
+          role="group"
+          class="terminal-keys"
+          :aria-label="$t('terminalInput.keys')"
         >
+          <Button
+            v-for="key in keys"
+            :key="key"
+            type="button"
+            size="sm"
+            variant="secondary"
+            :aria-pressed="
+              key === 'Ctrl' || key === 'Alt' ? modifier === key.toLowerCase() : undefined
+            "
+            :aria-label="keyLabels[key] || key"
+            :disabled="!connected && !(transferProtocol && key === 'Ctrl+C')"
+            @pointerdown.prevent
+            @click="press(key)"
+            >{{ key }}</Button
+          >
+          <Button
+            v-if="bracketed"
+            type="button"
+            variant="secondary"
+            size="sm"
+            :aria-label="$t('terminalDisplay.newline')"
+            :title="$t('terminalDisplay.newline')"
+            :disabled="!connected"
+            @pointerdown.prevent
+            @click="press('newline')"
+            >⇧↵</Button
+          >
+        </div>
       </div>
-    </div>
+    </Teleport>
     <Button
       v-if="!commandMode && completion && focused && active"
       type="button"
@@ -195,6 +197,7 @@ import { createSshAuthentication, sshErrorText } from '@/common';
 
 const props = defineProps<{
   session: TerminalSession;
+  keyTarget?: string;
   target: string;
   active: boolean;
   focused: boolean;
@@ -213,6 +216,7 @@ const vault = useVaultStore();
 const container = ref<HTMLElement>();
 const editor = ref<InstanceType<typeof CommandInput>>();
 const commandMode = ref(touchTerminal && !isIPad);
+const keySlot = computed(() => (commandMode.value ? undefined : props.keyTarget));
 const draftTarget = computed(() => {
   const session = props.session;
   if (session.kind === 'local') return props.target;

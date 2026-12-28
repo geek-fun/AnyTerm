@@ -155,8 +155,22 @@ html[data-mobile] .terminal-session .terminal-actions {
   scrollbar-width: none;
   gap: 1px;
 }
-html[data-mobile] .terminal-pane-root .input-bar button {
+html[data-mobile] .terminal-pane .input-bar button {
   padding-inline: 9px;
+}
+html[data-mobile] .pane-header .input-bar--live {
+  flex: 0 1 580px;
+  min-width: 0;
+  margin-inline-start: auto;
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+html[data-mobile] .pane-header .input-bar--live .terminal-keys {
+  padding-block: 0;
+}
+html[data-mobile] .terminal-pane:has(.pane-header .input-bar--live) .terminal-container {
+  padding-block: 1px;
 }
 html[data-mobile] .command-editor .command-row {
   flex-wrap: nowrap;
