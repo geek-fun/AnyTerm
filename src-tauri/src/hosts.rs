@@ -35,14 +35,37 @@ pub(crate) struct HostSummary {
 
 pub(crate) type HostCredentials = (HostIdentity, SshCredentials);
 
+// A saved login is resolved exclusively in Rust. Reject edits between the
+// UI snapshot and authentication without sending credential metadata over IPC.
+pub(crate) fn verify_revisions(
+    storage: &storage::Storage,
+    id: &str,
+    hops: &[String],
+    revisions: &[i64],
+) -> Result<(), &'static str> {
+    if revisions.len() != hops.len() + 1 {
+        return Err("SSH_TARGET_CHANGED");
+    }
+    for (connection_id, revision) in hops.iter().map(String::as_str).chain([id]).zip(revisions) {
+        if storage.connection_record(connection_id)?.revision != *revision {
+            return Err("SSH_TARGET_CHANGED");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn saved_session(
     app: &AppHandle,
     id: String,
+    expected_revisions: Option<Vec<i64>>,
 ) -> Result<Vec<HostCredentials>, String> {
     storage::blocking(app.clone(), move |storage| {
         let host = storage.host(&id)?;
         if host.details.repair_issue.is_some() {
             return Err("CONNECTION_NEEDS_REPAIR");
+        }
+        if let Some(revisions) = expected_revisions {
+            verify_revisions(storage, &id, &host.target.route_hops, &revisions)?;
         }
         resolve_chain(storage, Some(&id), host.target)
     })
@@ -190,6 +213,9 @@ mod tests {
             jump_chain: vec![],
         };
         let initial = identity(saved.clone(), "operator");
+        let mut rerouted = initial.clone();
+        rerouted.jump_chain.push((saved.clone(), "jump".into()));
+        assert!(initial != rerouted);
         assert_eq!(initial.label(), "operator@host.example:22");
         assert!(initial != identity(saved.clone(), "other operator"));
         assert!(

@@ -94,17 +94,20 @@ watch(
     expanded.value = Boolean(draft.value.preferences.sound || draft.value.preferences.span);
     if (profile.sshHostId) {
       route.value =
-        available.value.find(item => item.connection.id === profile.sshHostId)?.id ??
-        props.initialSession ??
-        'offline';
+        props.initialSession ||
+        (props.lockedTarget
+          ? 'offline'
+          : (available.value.find(item => item.connection.id === profile.sshHostId)?.id ??
+            'offline'));
     }
   },
 );
 
 watch(
   () => props.initialSession,
-  next => {
-    if (next && (!route.value || route.value === 'offline')) route.value = next;
+  (next, previous) => {
+    if (next && (!route.value || route.value === 'offline' || route.value === previous))
+      route.value = next;
   },
 );
 

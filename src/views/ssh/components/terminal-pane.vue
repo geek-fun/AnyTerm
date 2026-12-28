@@ -183,7 +183,7 @@ import {
 } from '@/store';
 import { Button } from '@/components/ui/button';
 import { completionShortcut } from '@/common/terminalShortcuts';
-import { integrateShell, historyCompletion, sameSshTarget } from './shell-integration';
+import { integrateShell, historyCompletion } from './shell-integration';
 import { evaluateShellTargetContext } from '@/common/hosts';
 import { notifyCompletion } from '@/common/terminalJobs';
 import { importedSchemes, terminalSchemeOptions } from '@/common/terminalPreferences';
@@ -717,8 +717,7 @@ watch(canRetry, (ready, _, onCleanup) => {
     if (!canRetry.value || disposed || exited || props.session.status !== 'disconnected') return;
     retryPending.value = false;
     const host = hosts.connections.find(h => h.id === hostId);
-    if (host && props.session.kind === 'ssh' && sameSshTarget(host, props.session.connection))
-      store.reconnect(sessionId, host, 'retry');
+    if (host && props.session.kind === 'ssh') store.reconnect(sessionId, host, 'retry');
   }, 2000);
   onCleanup(() => clearTimeout(timer));
 });
@@ -1187,7 +1186,7 @@ const openSession = async () => {
         args: {
           ...dimensions,
           connectionId,
-          ...(quickTarget ? { quickTarget } : {}),
+          ...(quickTarget ? { quickTarget } : { expectedRevisions: props.session.revisions }),
           ...(props.session.tmux
             ? { tmux: props.session.tmux }
             : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)

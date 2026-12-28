@@ -45,6 +45,14 @@
           class="grid gap-2 rounded-md border border-border bg-surface p-3 text-xs"
         >
           <p class="font-medium">{{ $t('home.movePreservesId') }}</p>
+          <p v-if="sourceConnections.length === 1 && !sourceHost?.address.trim()">
+            {{
+              $t('home.moveRetainsAddress', {
+                host: sourceHost?.name,
+                address: preview.effectiveHostBefore,
+              })
+            }}
+          </p>
           <p class="font-mono text-muted-foreground">
             {{ preview.effectiveHostBefore }} →
             {{

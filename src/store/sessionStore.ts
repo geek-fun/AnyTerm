@@ -7,10 +7,10 @@ import { useSecretStore } from './secretStore';
 import type { LocalShell } from '@/common/localShells';
 import {
   buildTargetSummary,
-  sameSshTarget,
+  savedSshTarget,
+  matchesSshTarget,
   formatEndpoint,
   connectionToDesktopProfile,
-  connectionToSshConnection,
   type HostRecord,
 } from '@/common/hosts';
 import type {
@@ -100,6 +100,9 @@ type SessionBase = {
 export type SshTarget = {
   kind: 'ssh';
   connection: Connection;
+  account?: string;
+  revisions?: number[];
+  jumps?: ReturnType<typeof savedSshTarget>['jumps'];
   hostId?: string;
   hostName?: string;
   environment?: string | null;
@@ -152,6 +155,7 @@ export type FilesTarget = {
   routeSummary: string;
   parentSshSessionId: string;
   requestedFile?: { path: string };
+  attached?: boolean;
 };
 
 export type SshSession = SessionBase & SshTarget;
@@ -217,6 +221,28 @@ const readLayout = (): WorkspaceLayout | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const resolveTarget = (target: SshTarget): SshTarget | null => {
+  const hosts = useConnectionStore();
+  const saved = hosts.findConnectionById(target.connection.id);
+  if (
+    target.connection.repairIssue ||
+    saved?.connection.repairIssue ||
+    (saved && saved.connection.protocol !== 'ssh')
+  )
+    return null;
+  return saved
+    ? {
+        ...target,
+        ...savedSshTarget(
+          saved.host,
+          saved.connection,
+          hosts.hostRecords,
+          useSecretStore().secrets,
+        ),
+      }
+    : target;
 };
 
 export const useSessionStore = defineStore('terminalSessions', {
@@ -362,18 +388,10 @@ export const useSessionStore = defineStore('terminalSessions', {
             }
             const id = ulid();
             ids.set(pane.id, id);
-            const summary = buildTargetSummary(found.host, found.conn, hostRecords, secrets);
             paneEntries.set(pane.id, {
               id,
               tabId: '',
-              kind: 'ssh',
-              connection: connectionToSshConnection(found.host, found.conn),
-              hostId: found.host.id,
-              hostName: found.host.name,
-              environment: found.host.environment ?? null,
-              connectionLabel: found.conn.label,
-              effectiveEndpoint: summary.effectiveEndpoint,
-              routeSummary: summary.routeSummary,
+              ...savedSshTarget(found.host, found.conn, hostRecords, secrets),
               lastVerifiedCwd: pane.lastVerifiedCwd,
               status: 'connecting',
               restoreKind: tmux ? 'tmux' : 'fresh',
@@ -604,7 +622,9 @@ export const useSessionStore = defineStore('terminalSessions', {
       )
         return false;
       if (!newSession && connection.id) {
-        const matches = this.sshSessions.filter(session => session.connection.id === connection.id);
+        const current = resolveTarget({ kind: 'ssh', connection });
+        if (!current) return false;
+        const matches = this.sshSessions.filter(session => matchesSshTarget(session, current));
         const reusable = matches.find(session => session.status === 'connected') ?? matches[0];
         if (reusable) {
           this.activate(reusable.id);
@@ -622,32 +642,9 @@ export const useSessionStore = defineStore('terminalSessions', {
     },
     openTabWithMeta(target: WorkspaceTarget, id = ulid(), foreground = true): string | null {
       if (target.kind === 'ssh') {
-        const hosts = useConnectionStore();
-        const saved = hosts.findConnectionById(target.connection.id);
-        if (
-          target.connection.repairIssue ||
-          saved?.connection.repairIssue ||
-          (saved && saved.connection.protocol !== 'ssh')
-        )
-          return null;
-        if (saved) {
-          const summary = buildTargetSummary(
-            saved.host,
-            saved.connection,
-            hosts.hostRecords,
-            useSecretStore().secrets,
-          );
-          target = {
-            ...target,
-            connection: connectionToSshConnection(saved.host, saved.connection),
-            hostId: saved.host.id,
-            hostName: saved.host.name,
-            environment: saved.host.environment,
-            connectionLabel: saved.connection.label,
-            effectiveEndpoint: summary.effectiveEndpoint,
-            routeSummary: summary.routeSummary,
-          };
-        }
+        const current = resolveTarget(target);
+        if (!current) return null;
+        target = current;
       }
       const terminalCount = this.terminalSessions.length;
       if (
@@ -693,6 +690,11 @@ export const useSessionStore = defineStore('terminalSessions', {
       id = ulid(),
       foreground = true,
     ): string | null {
+      if (target.kind === 'ssh') {
+        const current = resolveTarget(target);
+        if (!current) return null;
+        target = current;
+      }
       const anchor = this.sessions.find(s => s.id === anchorPaneId);
       const tab = this.tabs.find(t => t.id === anchor?.tabId);
       if (!anchor || !tab) return null;
@@ -847,43 +849,43 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (!tree) return;
       let target: SshTarget | LocalTarget;
       if (session.kind === 'ssh') {
-        const hosts = useConnectionStore();
-        const saved = hosts.findConnectionById(session.connection.id);
-        if (saved && (saved.connection.repairIssue || saved.connection.protocol !== 'ssh')) return;
-        const next = saved
-          ? connectionToSshConnection(saved.host, saved.connection)
-          : (connection ?? session.connection);
-        const summary = saved
-          ? buildTargetSummary(
-              saved.host,
-              saved.connection,
-              hosts.hostRecords,
-              useSecretStore().secrets,
-            )
-          : undefined;
-        const unchanged =
-          sameSshTarget(session.connection, next) &&
-          (!session.username || !summary?.account || session.username === summary.account) &&
-          (!session.routeSummary || !summary || session.routeSummary === summary.routeSummary) &&
-          (session.environment ?? null) === (next.environment ?? null);
-        if (!unchanged && mode === 'retry') return;
-        if (unchanged) {
-          for (const files of this.filesSessions.filter(s => s.parentSshSessionId === id)) {
-            files.parentSshSessionId = replacement;
-            files.status = 'disconnected';
-          }
-        }
-        target = {
+        const current = resolveTarget({
           kind: 'ssh',
-          connection: { ...next },
+          connection: connection ?? session.connection,
+        });
+        if (!current) return;
+        const unchanged = matchesSshTarget(session, current);
+        if (!unchanged && mode === 'retry') return;
+        // A replacement only inherits dependencies owned by this exact login.
+        for (const child of this.sessions) {
+          if (child.kind !== 'files' && !isDesktopSession(child)) continue;
+          if (child.parentSshSessionId !== id) continue;
+          if (child.kind === 'files') {
+            child.attached ??= child.status === 'connected';
+            if (!unchanged) {
+              child.status = 'disconnected';
+              child.error = undefined;
+              continue;
+            }
+            child.status = 'connecting';
+            child.error = undefined;
+          } else {
+            if (!unchanged) continue;
+            child.autoConnect = false;
+          }
+          child.parentSshSessionId = replacement;
+        }
+        const next = current.connection;
+        target = {
+          ...current,
           hostId: next.hostId,
           hostName: next.hostName ?? next.name,
           environment: next.environment ?? null,
           connectionLabel: next.label,
           effectiveEndpoint:
-            summary?.effectiveEndpoint ??
+            current.effectiveEndpoint ??
             (next.username ? next.username + '@' : '') + formatEndpoint(next.host, next.port),
-          routeSummary: summary?.routeSummary ?? (unchanged ? session.routeSummary : undefined),
+          routeSummary: current.routeSummary ?? (unchanged ? session.routeSummary : undefined),
           tmux: unchanged && mode !== 'plain' ? session.tmux : undefined,
           retried: mode === 'retry',
           lastVerifiedCwd: unchanged ? session.lastVerifiedCwd : undefined,

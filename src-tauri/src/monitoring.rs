@@ -319,7 +319,7 @@ async fn resolve_handle(
             .ok_or_else(|| "MONITOR_DISCONNECTED".to_string());
     }
 
-    let hops = hosts::saved_session(app, target.connection_id.clone()).await?;
+    let hops = hosts::saved_session(app, target.connection_id.clone(), None).await?;
     let identity = &hops.last().ok_or("SSH_HOST_NOT_FOUND")?.0;
     let live = sessions
         .0

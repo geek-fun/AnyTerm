@@ -22,11 +22,14 @@ import { useLang } from '@/lang';
 const props = defineProps<{
   path: string;
   tab: string;
+  blocked?: boolean;
+  attachmentError?: string;
+  retryable?: boolean;
   effectiveEndpoint?: string;
   routeSummary?: string;
   guardWrite: (operation: () => void) => void;
 }>();
-const emit = defineEmits<{ close: []; saved: []; 'close-auto-focus': [event: Event] }>();
+const emit = defineEmits<{ retry: []; close: []; saved: []; 'close-auto-focus': [event: Event] }>();
 const { t, te, locale } = useLang();
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
 const target = ref<HTMLElement>();
@@ -151,7 +154,7 @@ const save = () => {
   });
 };
 const saveConfirmed = async () => {
-  if (!editor || !doc.value || saving.value || !dirty.value) return;
+  if (props.blocked || !editor || !doc.value || saving.value || !dirty.value) return;
   const request = generation;
   const text = editor.state.sliceDoc();
   saving.value = true;
@@ -204,6 +207,12 @@ const saveConfirmed = async () => {
         </span>
       </DialogDescription>
       <div v-show="doc" ref="target" class="remote-editor-content"></div>
+      <div v-if="blocked" role="status" class="flex items-center gap-2">
+        {{ attachmentError || t('sessions.status.connecting') }}
+        <Button v-if="retryable" variant="outline" size="sm" @click="emit('retry')">{{
+          t('common.retry')
+        }}</Button>
+      </div>
       <p v-if="loading" role="status">{{ t('common.loading') }}</p>
       <p v-if="error" role="alert" class="text-destructive-text">{{ error }}</p>
       <p v-if="discard" role="alert">{{ t('files.unsaved') }}</p>
@@ -215,7 +224,7 @@ const saveConfirmed = async () => {
           }}</Button>
         </template>
         <template v-else>
-          <Button v-if="error && !doc" variant="outline" @click="openDocument(path)">{{
+          <Button v-if="error && !doc && !blocked" variant="outline" @click="openDocument(path)">{{
             t('common.retry')
           }}</Button>
           <Button v-if="doc" variant="outline" :disabled="loading || saving" @click="search">{{
@@ -223,7 +232,7 @@ const saveConfirmed = async () => {
           }}</Button>
           <DialogPageAction
             ><Button
-              :disabled="!dirty || saving"
+              :disabled="blocked || !dirty || saving"
               :pending="saving"
               :pending-label="t('common.saving')"
               @click="save"

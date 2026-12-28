@@ -34,7 +34,14 @@ test('assistant binds IPC to a host ID and inserts a reviewed command without En
   const agent = calls.find(([command]) => command === 'run_agent_loop')?.[1] as {
     request: Record<string, unknown>;
   };
-  expect(Object.keys(connect.args).sort()).toEqual(['cols', 'connectionId', 'rows', 'sessionId']);
+  expect(Object.keys(connect.args).sort()).toEqual([
+    'cols',
+    'connectionId',
+    'expectedRevisions',
+    'rows',
+    'sessionId',
+  ]);
+  expect(connect.args.expectedRevisions).toEqual([expect.any(Number)]);
   expect(agent.request).toEqual({
     connectionId: 'host-1',
     sessionId: connect.args.sessionId,

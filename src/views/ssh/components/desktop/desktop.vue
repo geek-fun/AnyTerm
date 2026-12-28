@@ -408,6 +408,13 @@ const tunnelStatus = computed(() => {
     )?.status ?? 'disconnected'
   );
 });
+// A replacement tunnel makes manual reconnect possible, never grants fresh consent.
+watch(
+  () => props.sessionRecord?.parentSshSessionId,
+  (_next, old) => {
+    if (old) autoConnect.value = false;
+  },
+);
 watch([ready, tunnelStatus], ([mounted, status]) => {
   const rec = props.sessionRecord;
   if (

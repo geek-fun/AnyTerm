@@ -726,7 +726,11 @@
                     </Transition>
                   </template>
                   <div
-                    v-else-if="isFilesSession(pane.session) && pane.session.status !== 'connected'"
+                    v-else-if="
+                      isFilesSession(pane.session) &&
+                      !pane.session.attached &&
+                      pane.session.status !== 'connected'
+                    "
                     class="grid flex-1 place-content-center gap-2 p-4 text-sm"
                     :role="pane.session.error ? 'alert' : 'status'"
                   >
@@ -743,6 +747,14 @@
                   <FileBrowser
                     v-else-if="isFilesSession(pane.session)"
                     :id="'files-pane-' + pane.session.id"
+                    :offline="pane.session.status !== 'connected'"
+                    :attachment-error="
+                      pane.session.error ||
+                      (pane.session.status === 'disconnected'
+                        ? t('files.errors.SFTP_RECONNECT_REQUIRED')
+                        : undefined)
+                    "
+                    :retryable="pane.session.status === 'error'"
                     :tab="{
                       id: pane.session.id,
                       hostId: pane.session.connectionId,
@@ -760,6 +772,7 @@
                     "
                     :requested-file="pane.session.requestedFile"
                     :active="workspaceActive && pane.visible"
+                    @retry="sessionStore.update(pane.session.id, 'connecting')"
                     @configure-host="hint => openEditorForHintHost(hint)"
                   />
                   <RemoteDesktop
@@ -1008,6 +1021,7 @@
 </template>
 
 <script setup lang="ts">
+import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Activity,
@@ -1837,13 +1851,16 @@ const applyPaneAction = (event: Event) => {
 
 const otherTabsFor = (tabId: string) => tabViews.value.filter(tab => tab.id !== tabId);
 
-// Restoring the layout creates new pane IDs. Bind each restored browser to
-// its authenticated parent before mounting FileBrowser (which lists on mount).
+// Serialize native binds per Files pane. A late reply may belong to an older
+// SSH generation or to a tab that the user already closed.
 const attachingFiles = new Set<string>();
-const attachRestoredFiles = async (files: FilesSession) => {
-  if (attachingFiles.has(files.id)) return;
-  const parent = byId.value.get(files.parentSshSessionId);
+const attachFiles = async (files: FilesSession) => {
+  if (attachingFiles.has(files.id) || vault.workspaceLocked || files.status !== 'connecting')
+    return;
+  const owner = files.parentSshSessionId;
+  const parent = byId.value.get(owner);
   if (parent?.status === 'connecting') return;
+  const current = () => byId.value.get(files.id) === files && files.parentSshSessionId === owner;
   attachingFiles.add(files.id);
   try {
     if (
@@ -1851,26 +1868,31 @@ const attachRestoredFiles = async (files: FilesSession) => {
       parent.status !== 'connected' ||
       parent.connection.id !== files.connectionId
     )
-      throw new Error('SFTP_SESSION_CLOSED');
-    await invoke('sftp_attach', { tab: files.id, sessionId: parent.id });
+      throw 'SFTP_SESSION_CLOSED';
+    await invoke('sftp_attach', { tab: files.id, sessionId: owner });
     if (!byId.value.has(files.id)) {
       await invoke('sftp_detach', { tab: files.id });
       return;
     }
+    if (!current()) return;
+    if (byId.value.get(owner)?.status !== 'connected') throw 'SFTP_SESSION_CLOSED';
     files.effectiveEndpoint = parent.effectiveEndpoint || files.effectiveEndpoint;
     files.routeSummary = parent.routeSummary || files.routeSummary;
+    files.attached = true;
     sessionStore.update(files.id, 'connected');
   } catch (error) {
-    sessionStore.update(files.id, 'error', {
-      error: sftpError(error, key => (te(key) ? t(key) : key)),
-    });
+    if (current())
+      sessionStore.update(files.id, 'error', {
+        error: sftpError(error, key => (te(key) ? t(key) : key)),
+      });
   } finally {
     attachingFiles.delete(files.id);
+    if (!current() && byId.value.has(files.id)) void attachFiles(files);
   }
 };
 watchEffect(() => {
   for (const files of sessionStore.filesSessions) {
-    if (files.restoreKind && files.status === 'connecting') void attachRestoredFiles(files);
+    if (files.restoreKind || files.attached) void attachFiles(files);
   }
 });
 
@@ -1995,8 +2017,9 @@ const runDesktopHostSshAction = async (
     splitWithSaved(desktop.id, 'side', host, conn);
     return;
   }
+  const via = savedSshTarget(host, conn, hostStore.hostRecords, secretStore.secrets);
   const matches = sessionStore.sshSessions.filter(
-    s => s.connection.id === conn.id && s.status === 'connected',
+    s => matchesSshTarget(s, via) && s.status === 'connected',
   );
   const liveSsh =
     matches.find(s => s.id === desktop.parentSshSessionId) ??

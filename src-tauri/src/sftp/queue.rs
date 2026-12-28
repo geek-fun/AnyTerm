@@ -59,8 +59,16 @@ pub(crate) struct Job {
     destination: Option<copy::Destination>,
 }
 
-#[cfg(any(mobile, test))]
 impl Job {
+    // A changed destination requires a fresh preview and a newly sampled job.
+    fn check_destination(&self) -> Result<(), String> {
+        if self.error.as_deref() == Some(copy::DESTINATION_CHANGED) {
+            return Err(copy::DESTINATION_CHANGED.into());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(mobile, test))]
     fn retry_after_pick(&self, original: &Self) -> Option<Self> {
         #[cfg(mobile)]
         if self.document.is_some() {
@@ -408,6 +416,8 @@ async fn start(
     direction: Direction,
     paths: Vec<(LocalDocument, String)>,
 ) -> Result<(), String> {
+    // The native document picker may outlive the unlocked workspace.
+    super::require_file_access(app)?;
     let runtime = app.state::<Runtime>();
     let sftp = if direction == Direction::Upload {
         Some(connect(&host).await?)
@@ -477,7 +487,7 @@ pub(crate) async fn transfer_upload(
     dropped: Option<Vec<PathBuf>>,
 ) -> Result<(), String> {
     checked_path(&directory)?;
-    let host = browser(&runtime, &tab).await?;
+    let host = browser(&app, &runtime, &tab).await?;
     #[cfg(desktop)]
     let paths = match dropped {
         Some(paths) => paths,
@@ -539,7 +549,7 @@ pub(crate) async fn transfer_download(
     tab: String,
     path: String,
 ) -> Result<(), String> {
-    let host = browser(&runtime, &tab).await?;
+    let host = browser(&app, &runtime, &tab).await?;
     let name = checked_path(&path)?
         .rsplit('/')
         .next()
@@ -589,6 +599,7 @@ pub(crate) async fn transfer_retry(
     id: Uuid,
     session_id: Option<String>,
 ) -> Result<(), String> {
+    super::require_file_access(&app)?;
     let mut queue = runtime.queue.lock().await;
     queue.load(&app).await?;
     let index = queue.index(id)?;
@@ -596,6 +607,7 @@ pub(crate) async fn transfer_retry(
     if !matches!(job.status, Status::Paused | Status::Failed) {
         return Ok(());
     }
+    job.check_destination()?;
     #[cfg(mobile)]
     let (mut queue, index) = {
         if job.document.is_none() {
@@ -628,6 +640,7 @@ pub(crate) async fn transfer_retry(
             let Some(latest) = queue.jobs[index].retry_after_pick(&job) else {
                 return Ok(());
             };
+            latest.check_destination()?;
             job = latest;
             job.document = Some(picked);
             (queue, index)
@@ -635,6 +648,8 @@ pub(crate) async fn transfer_retry(
             (queue, index)
         }
     };
+    #[cfg(mobile)]
+    super::require_file_access(&app)?;
     let host = queue
         .resume_host(&job, &sessions, session_id.as_deref())
         .await?;
@@ -656,6 +671,7 @@ pub(crate) async fn transfer_forget(
     id: Uuid,
     session_id: Option<String>,
 ) -> Result<(), String> {
+    super::require_file_access(&app)?;
     let mut queue = runtime.queue.lock().await;
     queue.load(&app).await?;
     let index = queue.index(id)?;
@@ -737,6 +753,13 @@ mod tests {
             status: Status::Failed,
             ..original.clone()
         };
+        latest.error = Some(copy::DESTINATION_CHANGED.into());
+        assert_eq!(
+            latest.check_destination(),
+            Err(copy::DESTINATION_CHANGED.into())
+        );
+        latest.error = Some("SFTP_RESULT_UNCERTAIN".into());
+        assert!(latest.check_destination().is_ok());
         let retry = latest.retry_after_pick(&original).unwrap();
         assert_eq!(retry.bytes, 80);
         assert_eq!(retry.total, Some(100));

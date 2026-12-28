@@ -59,9 +59,8 @@ const name = (job: Transfer) => job.remote.slice(job.remote.lastIndexOf('/') + 1
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
 const isUncertain = (job: Transfer) =>
   Boolean(
-    job.uncertain ||
-    job.error === 'SFTP_RESULT_UNCERTAIN' ||
-    job.error === 'SFTP_DESTINATION_CHANGED',
+    (job.uncertain && job.error !== 'SFTP_DESTINATION_CHANGED') ||
+    job.error === 'SFTP_RESULT_UNCERTAIN',
   );
 const routeLabel = (job: Transfer) => {
   const remote = `${job.host}:${job.remote}`;
@@ -70,7 +69,11 @@ const routeLabel = (job: Transfer) => {
     : t('files.sourceToDestination', { source: remote, destination: job.local });
 };
 const action = async (job: Transfer, command: string, confirmed = false) => {
-  if (pending.has(job.id)) return;
+  if (
+    pending.has(job.id) ||
+    (command === 'transfer_retry' && job.error === 'SFTP_DESTINATION_CHANGED')
+  )
+    return;
   if (command === 'transfer_retry' && isUncertain(job) && !confirmed) {
     confirmedUncertain.add(job.id);
     await nextTick();
@@ -184,7 +187,7 @@ const action = async (job: Transfer, command: string, confirmed = false) => {
               >
               <template v-else>
                 <Button
-                  v-if="job.status !== 'complete'"
+                  v-if="job.status !== 'complete' && job.error !== 'SFTP_DESTINATION_CHANGED'"
                   variant="outline"
                   size="sm"
                   :disabled="pending.has(job.id) || confirmedUncertain.has(job.id)"

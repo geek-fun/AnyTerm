@@ -772,6 +772,7 @@
 </template>
 
 <script setup lang="ts">
+import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import {
   Check,
   ChevronDown,
@@ -1131,10 +1132,9 @@ const connectRequiredSshTunnel = async () => {
   const req = tunnelPrompt.value;
   if (!req?.sshHost || !req.sshConnection) return;
   tunnelPrompt.value = null;
+  const via = savedSshTarget(req.sshHost, req.sshConnection, hostRecords.value, secrets.value);
   const active = sessionStore.sshSessions.find(
-    s =>
-      s.connection.id === req.sshConnection?.id &&
-      (s.status === 'connected' || s.status === 'connecting'),
+    s => matchesSshTarget(s, via) && (s.status === 'connected' || s.status === 'connecting'),
   );
   const sshLaunch = active
     ? { kind: 'focused' as const, sessionId: active.id }
