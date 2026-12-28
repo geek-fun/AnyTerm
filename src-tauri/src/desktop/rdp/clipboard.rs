@@ -217,15 +217,37 @@ impl Clipboard {
         }
     }
 
+    fn revoke(&mut self) {
+        self.sharing(false);
+        self.announce |= self.offer.is_some();
+        self.file_reply = None;
+        if self.activity.is_some()
+            || self.download.is_some()
+            || self.offer.is_some()
+            || self.receive
+        {
+            self.stop("idle");
+        }
+    }
+
     fn sharing(&mut self, enabled: bool) {
         self.enabled = self.ready && enabled;
         if !self.enabled {
             self.invalidate_pending();
-            self.announce = self.ready && self.local.is_some();
+            self.announce |= self.ready && self.local.is_some();
             self.local = None;
             self.remote = None;
             self.fetch = false;
         }
+    }
+}
+
+pub(super) fn revoke(stage: &mut ActiveStage) {
+    if let Some(text) = stage
+        .get_svc_processor_mut::<CliprdrClient>()
+        .and_then(|c| c.downcast_backend_mut::<Clipboard>())
+    {
+        text.revoke();
     }
 }
 
@@ -262,7 +284,7 @@ pub(super) fn update(stage: &mut ActiveStage, event: Input) {
             text.report("receiving", 0);
         }
         Input::CancelTransfer => {
-            text.announce = text.offer.is_some();
+            text.announce |= text.offer.is_some();
             text.stop("idle");
         }
         Input::Clipboard { text: value } if text.enabled && text.activity.is_none() => {
@@ -295,7 +317,7 @@ pub(super) fn drain(stage: &mut ActiveStage, app: Option<&AppHandle>) -> Result<
     if text.activity.is_some_and(|t| {
         t.elapsed() > Duration::from_secs(if text.offer.is_some() { 300 } else { 60 })
     }) {
-        text.announce = text.offer.is_some();
+        text.announce |= text.offer.is_some();
         text.stop("expired");
     }
     let remote = text.remote.take();
@@ -415,6 +437,20 @@ pub(super) fn drain(stage: &mut ActiveStage, app: Option<&AppHandle>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoking_in_flight_offers_preserves_empty_format_list() {
+        let mut c = Clipboard::default();
+        c.on_ready();
+        c.sharing(true);
+        c.local = Some(Zeroizing::new("private".into()));
+        c.activity = Some(Instant::now());
+        c.pending.push_back(Pending::Files);
+        c.revoke();
+        c.revoke();
+        assert!(c.announce && !c.enabled && c.local.is_none() && c.activity.is_none());
+        assert!(c.pending.front() == Some(&Pending::Stale));
+    }
 
     #[test]
     fn only_current_unicode_text_crosses_an_enabled_channel() {

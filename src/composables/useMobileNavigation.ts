@@ -32,12 +32,14 @@ export const useMobileNavigation = () => {
     const open = document.querySelector(layers);
     if (!open && route.name !== 'Terminal') detach();
     else if (!listener) {
-      listener = onBackButtonPress(() => {
+      const registration = onBackButtonPress(() => {
+        if (listener !== registration) return;
         if (document.querySelector(layers)) back();
         else if (route.name === 'Terminal') void router.replace({ name: 'Home' });
       });
-      void listener.catch(() => {
-        listener = undefined;
+      listener = registration;
+      void registration.catch(() => {
+        if (listener === registration) listener = undefined;
       });
     }
   };
@@ -50,9 +52,13 @@ export const useMobileNavigation = () => {
     start =
       event.touches.length === 1 &&
       finger.clientX <= 24 &&
-      (event.target as Element).closest('[data-mobile-surface="page"]')
+      event.target instanceof Element &&
+      event.target.closest('[data-mobile-surface="page"]')
         ? finger
         : undefined;
+  };
+  const cancel = () => {
+    start = undefined;
   };
   const finish = (event: TouchEvent) => {
     const origin = start;
@@ -69,11 +75,13 @@ export const useMobileNavigation = () => {
     }
     document.addEventListener('touchstart', begin, { passive: true });
     document.addEventListener('touchend', finish, { passive: true });
+    document.addEventListener('touchcancel', cancel);
   });
   onBeforeUnmount(() => {
     observer.disconnect();
     detach();
     document.removeEventListener('touchstart', begin);
     document.removeEventListener('touchend', finish);
+    document.removeEventListener('touchcancel', cancel);
   });
 };

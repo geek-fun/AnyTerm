@@ -159,6 +159,7 @@ struct AuthArgs {
 struct ConnectArgs {
     tmux: Option<shell_integration::Multiplexer>,
     integration: Option<shell_integration::Shell>,
+    identity_nonce: Option<String>,
     session_id: String,
     #[serde(default)]
     connection_id: String,
@@ -388,6 +389,21 @@ async fn ssh_test_connection(
     Ok(system)
 }
 
+fn saved_ssh_target(quick: bool, id: &str) -> Result<bool, String> {
+    if quick != id.is_empty() {
+        return Err("SSH_HOST_INVALID".into());
+    }
+    Ok(!quick)
+}
+
+#[test]
+fn quick_connections_cannot_claim_saved_resources() {
+    assert!(saved_ssh_target(true, "saved").is_err());
+    assert!(saved_ssh_target(false, "").is_err());
+    assert_eq!(saved_ssh_target(true, ""), Ok(false));
+    assert_eq!(saved_ssh_target(false, "saved"), Ok(true));
+}
+
 #[tauri::command]
 async fn ssh_connect(
     app: AppHandle,
@@ -399,13 +415,14 @@ async fn ssh_connect(
     let ConnectArgs {
         tmux,
         integration,
+        identity_nonce,
         session_id,
         connection_id,
         quick_target,
         cols,
         rows,
     } = args;
-    let saved = quick_target.is_none() && !connection_id.is_empty();
+    let saved = saved_ssh_target(quick_target.is_some(), &connection_id)?;
     let hops = if let Some(target) = quick_target {
         hosts::authentication(&app, None, target.normalized()).await?
     } else {
@@ -439,7 +456,15 @@ async fn ssh_connect(
         let command = if let Some(target) = tmux {
             Some(shell_integration::attach(&handle, &target).await?)
         } else {
-            integration.map(shell_integration::launch)
+            integration.map(|shell| {
+                shell_integration::launch(
+                    shell,
+                    identity_nonce
+                        .as_deref()
+                        .and_then(|n| uuid::Uuid::parse_str(n).ok())
+                        .unwrap_or_else(uuid::Uuid::new_v4),
+                )
+            })
         };
         if let Some(command) = command {
             write.exec(true, command).await
@@ -466,7 +491,6 @@ async fn ssh_connect(
         saved.then(|| host_system::Target::ssh(connection_id.clone(), host_identity.target()));
     let recorder = Arc::new(terminal_recording::Recorder::default());
     let transferring = Arc::new(AtomicBool::new(false));
-    storage::record_connection(app.clone(), connection_id.clone());
     {
         let state = app.state::<port_forwarding::RuleChanges>();
         let mut forwards = state.0.lock().await;
@@ -489,7 +513,9 @@ async fn ssh_connect(
                 transferring: transferring.clone(),
             },
         );
-        port_forwarding::register(&mut forwards, &connection_id, session_id.clone(), chain);
+        if saved {
+            port_forwarding::register(&mut forwards, &connection_id, session_id.clone(), chain);
+        }
     }
     close.signal.set_live();
     if let Some(target) = system_target {
@@ -501,7 +527,10 @@ async fn ssh_connect(
             }
         });
     }
-    port_forwarding::restore(app.clone(), connection_id, session_id.clone());
+    if saved {
+        storage::record_connection(app.clone(), connection_id.clone());
+        port_forwarding::restore(app.clone(), connection_id, session_id.clone());
+    }
     // Read the PTY channel only. Exec-channel output belongs to its own consumer.
     tauri::async_runtime::spawn(async move {
         while let Some(message) = read.wait().await {
@@ -522,15 +551,15 @@ async fn ssh_connect(
                 _ => {}
             }
         }
+        #[cfg(desktop)]
+        app.state::<desktop::Sessions>()
+            .disconnect_by_ssh_session(&session_id);
         recorder.close(&app, &session_id).await;
         app.state::<agent::Runtime>().cancel(&session_id);
         mcp_bridge::remove_session(&app, &session_id);
         app.state::<terminal_files::Runtime>()
             .clear(&session_id)
             .await;
-        #[cfg(desktop)]
-        app.state::<desktop::Sessions>()
-            .disconnect_by_ssh_session(&session_id);
         port_forwarding::detach(&app, &session_id, Some(&handle)).await;
         close.notify();
     });

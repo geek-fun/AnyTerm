@@ -447,7 +447,10 @@
                             </Button>
                           </div>
                         </div>
-                        <div v-if="agentKeysByConn[conn.id]?.length" class="grid gap-1">
+                        <div
+                          v-if="conn.agentIdentity || agentKeysByConn[conn.id]?.length"
+                          class="grid gap-1"
+                        >
                           <Label :for="`conn-agent-id-${conn.id}`">{{
                             $t('sshAuth.agentIdentity')
                           }}</Label>
@@ -465,6 +468,16 @@
                               <SelectItem value="__auto__">{{
                                 $t('sshAuth.automatic')
                               }}</SelectItem>
+                              <SelectItem
+                                v-if="
+                                  conn.agentIdentity &&
+                                  !agentKeysByConn[conn.id]?.some(
+                                    k => k.fingerprint === conn.agentIdentity,
+                                  )
+                                "
+                                :value="conn.agentIdentity"
+                                >{{ conn.agentIdentity }}</SelectItem
+                              >
                               <SelectItem
                                 v-for="key in agentKeysByConn[conn.id]"
                                 :key="key.fingerprint"
@@ -514,7 +527,14 @@
                         <li
                           v-for="(hopId, idx) in conn.routeHops"
                           :key="hopId"
+                          :draggable="!busy && !touchTerminal"
                           class="flex items-center justify-between gap-2 px-2 py-1 text-xs"
+                          @dragstart="draggedHop = hopId"
+                          @dragend="draggedHop = null"
+                          @dragover.prevent
+                          @drop.prevent="
+                            moveJumpHop(conn, conn.routeHops.indexOf(draggedHop ?? ''), idx)
+                          "
                         >
                           <span class="truncate">{{ sshConnectionName(hopId) }}</span>
                           <div class="flex items-center gap-0.5">
@@ -689,7 +709,9 @@
                     </template>
                     <template v-else>
                       <div class="grid gap-1">
-                        <Label :for="`conn-vnc-sec-${conn.id}`">{{ $t('desktop.security') }}</Label>
+                        <Label :for="`conn-vnc-sec-${conn.id}`">{{
+                          $t('desktop.authMethod')
+                        }}</Label>
                         <Select
                           :model-value="vncSecurityMode(conn)"
                           :disabled="busy"
@@ -981,6 +1003,7 @@
   />
   <DestructiveConfirmDialog
     :open="Boolean(unpinTargetConn)"
+    :loading="unpinning"
     :title="$t('sshRoute.clearKey')"
     :message="
       unpinTargetConn
@@ -1132,8 +1155,8 @@ const showDesktopOptions = ref(false);
 const showOrg = ref(false);
 const groupInput = ref('');
 const tagsInput = ref('');
-const iconInput = ref('');
-const colorInput = ref('');
+const iconInput = ref('server');
+const colorInput = ref('default');
 const saving = ref(false);
 const testingConnId = ref<string | null>(null);
 const testStatus = ref('');
@@ -1313,7 +1336,7 @@ const matchingKeychainsFor = (conn: ConnectionRecord) => {
     return secretStore.secrets.filter(s => s.type === SecretType.KEY_PASSPHRASE);
   if (conn.authMethod === 'keyboardInteractive')
     return secretStore.secrets.filter(
-      s => s.type === SecretType.PASSWORD || s.type === SecretType.OTP_SEED,
+      s => (s.type === SecretType.PASSWORD && !!s.otpKind) || s.type === SecretType.OTP_SEED,
     );
   return [];
 };
@@ -1483,13 +1506,21 @@ const loadHostFingerprint = async (conn: ConnectionRecord) => {
   }
 };
 
+const unpinning = ref(false);
 const confirmUnpinHostKey = async () => {
   const conn = unpinTargetConn.value;
-  if (!conn) return;
+  if (!conn || unpinning.value) return;
+  unpinning.value = true;
   const host = effectiveHostAddress(draft.value.address, conn);
-  await invoke('unpin_ssh_host', { host, port: conn.port }).catch(() => {});
-  fingerprintByConn[conn.id] = null;
-  unpinTargetConn.value = null;
+  try {
+    await invoke('unpin_ssh_host', { host, port: conn.port });
+    fingerprintByConn[conn.id] = null;
+  } catch (failure) {
+    saveError.value = sshErrorText(failure, t);
+  } finally {
+    unpinning.value = false;
+    unpinTargetConn.value = null;
+  }
 };
 
 const addJumpHop = (conn: ConnectionRecord) => {
@@ -1499,8 +1530,9 @@ const addJumpHop = (conn: ConnectionRecord) => {
   jumpSelection[conn.id] = '';
 };
 
+const draggedHop = ref<string | null>(null);
 const moveJumpHop = (conn: ConnectionRecord, from: number, to: number) => {
-  if (to < 0 || to >= conn.routeHops.length) return;
+  if (busy.value || from < 0 || from === to || to < 0 || to >= conn.routeHops.length) return;
   const [item] = conn.routeHops.splice(from, 1);
   conn.routeHops.splice(to, 0, item);
 };
@@ -1577,25 +1609,42 @@ const systemForSave = () => {
   return (connectionStore.findHostById(original.id) ?? original).operatingSystem ?? null;
 };
 
+let currentTest: ReturnType<typeof createSshAuthentication> | undefined;
+const cancelTest = () => {
+  currentTest?.cancel();
+  currentTest = undefined;
+  testingConnId.value = null;
+};
+onBeforeUnmount(cancelTest);
+
 const testSshConn = async (conn: ConnectionRecord) => {
+  if (busy.value) return;
   testStatus.value = '';
   saveError.value = '';
   testingConnId.value = conn.id;
   const returnFocus = document.getElementById('host-editor-cancel') ?? undefined;
   const auth = createSshAuthentication(returnFocus);
+  currentTest = auth;
   try {
     const target = systemTarget(conn);
     const name = await testSshConnection(asLegacySshConnection(conn), auth.onAuth);
+    if (currentTest !== auth) return;
     if (name && target === systemTarget(conn)) testedSystem.value = { target, name };
     testStatus.value = [t('ssh.testSuccess'), name].filter(Boolean).join(' · ');
   } catch (error) {
-    saveError.value = sshErrorText(error, t);
+    if (currentTest === auth) saveError.value = sshErrorText(error, t);
   } finally {
     auth.finish();
-    testingConnId.value = null;
-    await nextTick();
-    if (!document.activeElement || document.activeElement === document.body) {
-      returnFocus?.focus();
+    if (currentTest === auth) {
+      currentTest = undefined;
+      testingConnId.value = null;
+      await nextTick();
+      if (
+        show.value &&
+        !currentTest &&
+        (!document.activeElement || document.activeElement === document.body)
+      )
+        returnFocus?.focus();
     }
   }
 };
@@ -1638,8 +1687,10 @@ const validateDraft = (): boolean => {
     if (conn.protocol === 'rdp' && !conn.username.trim())
       return invalidConnection(conn, t('home.windowsUserRequired'), 'conn-user-' + conn.id);
     if (conn.protocol !== 'ssh') continue;
-    if (!connectionAccount(conn, secretStore.secrets) && conn.authMethod !== 'password')
+    if (!connectionAccount(conn, secretStore.secrets))
       return invalidConnection(conn, t('home.usernameRequired'), 'conn-user-' + conn.id);
+    if (conn.authMethod === 'keyFile' && !conn.identityFile?.trim())
+      return invalidConnection(conn, t('sshAuth.keyFileInvalid'), 'conn-key-file');
     if (conn.authMethod === 'savedKey' && !conn.secretId)
       return invalidConnection(conn, t('sessions.credentialMissing'), 'conn-keychain');
     if (conn.keepaliveSeconds != null && conn.keepaliveSeconds < 5)
@@ -1672,8 +1723,8 @@ const buildPayload = (): HostRecord => {
       operatingSystem: systemForSave(),
       group: groupInput.value.trim() || null,
       tags,
-      icon: iconInput.value || null,
-      color: colorInput.value || null,
+      icon: iconInput.value === 'server' ? null : iconInput.value || null,
+      color: colorInput.value === 'default' ? null : colorInput.value || null,
       connections: draft.value.connections.map(c => ({
         ...c,
         hostId: id,
@@ -1695,11 +1746,40 @@ const save = async () => {
   saving.value = true;
   try {
     const payload = buildPayload();
+    if (
+      originalHost.value?.connections.some(old => !payload.connections.some(c => c.id === old.id))
+    ) {
+      const impact = await connectionStore.previewHostImpact(payload);
+      const blocked = impact.removedConnections.filter(c => c.blocked);
+      if (blocked.length) {
+        saveError.value = [
+          t('home.dependenciesBlocked'),
+          ...blocked.flatMap(c => [
+            ...c.dependentJumps.map(j => t('home.dependentJump', { name: j.hostName })),
+            ...c.dependentDesktops.map(d => t('home.dependentDesktop', { name: d.hostName })),
+          ]),
+        ].join(' ');
+        return;
+      }
+    }
     const saved = await connectionStore.saveHostRecord(payload, confirmedRepairs.value);
     emit('saved', saved);
     show.value = false;
-  } catch {
-    saveError.value = t('home.saveFailed');
+  } catch (error) {
+    const code = error instanceof Error ? error.message : String(error);
+    const messages: Record<string, string> = {
+      SSH_HOST_INVALID: 'home.addressRequired',
+      DESKTOP_INVALID: 'desktop.errors.DESKTOP_INVALID',
+      SSH_JUMP_CYCLE: 'forwarding.jumpCycle',
+      SSH_JUMP_IN_USE: 'forwarding.jumpInUse',
+      CONNECTION_NEEDS_REPAIR: 'home.needsRepair',
+      DESKTOP_HOST_IN_USE: 'desktop.errors.DESKTOP_HOST_IN_USE',
+      SSH_KEY_FILE_INVALID: 'sshAuth.keyFileInvalid',
+      SSH_CREDENTIAL_MISSING: 'sessions.credentialMissing',
+      SSH_USERNAME_REQUIRED: 'home.usernameRequired',
+      FORWARD_RULE_RUNNING: 'forwarding.hostRulesRunning',
+    };
+    saveError.value = t(messages[code] ?? 'home.saveFailed');
   } finally {
     saving.value = false;
   }
@@ -1711,8 +1791,8 @@ const hostDirty = computed(() => {
     JSON.stringify(draft.value) !== JSON.stringify(original) ||
     groupInput.value !== (original.group ?? '') ||
     tagsInput.value !== (original.tags ?? []).join(', ') ||
-    iconInput.value !== (original.icon ?? '') ||
-    colorInput.value !== (original.color ?? '') ||
+    iconInput.value !== (original.icon || 'server') ||
+    colorInput.value !== (original.color || 'default') ||
     confirmedRepairs.value.length > 0
   );
 });
@@ -1727,6 +1807,7 @@ const setOpen = (next: boolean) => {
   show.value = next;
   if (!next) {
     lastRemoved.value = null;
+    cancelTest();
     saveError.value = '';
     testStatus.value = '';
   }
@@ -1741,6 +1822,8 @@ const open = (
     prefillAddress?: string;
   },
 ) => {
+  if (saving.value) return;
+  cancelTest();
   saveError.value = '';
   testStatus.value = '';
   confirmedRepairs.value = [];
@@ -1761,8 +1844,8 @@ const open = (
     draft.value = structuredClone(toRaw(host));
     groupInput.value = host.group ?? '';
     tagsInput.value = (host.tags ?? []).join(', ');
-    iconInput.value = host.icon ?? '';
-    colorInput.value = host.color ?? '';
+    iconInput.value = host.icon || 'server';
+    colorInput.value = host.color || 'default';
 
     expandedId.value =
       options?.expandConnectionId ??
@@ -1783,8 +1866,8 @@ const open = (
     }
     groupInput.value = '';
     tagsInput.value = '';
-    iconInput.value = '';
-    colorInput.value = '';
+    iconInput.value = 'server';
+    colorInput.value = 'default';
     expandedId.value = null;
   }
 

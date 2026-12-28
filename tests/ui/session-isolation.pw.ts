@@ -513,3 +513,42 @@ test.describe('phone workspace', () => {
     expect(await calls(page, 'ssh_write')).toHaveLength(0);
   });
 });
+
+test('restoring a mixed workspace enforces the terminal limit and ignores unreferenced panes', async ({
+  page,
+}) => {
+  await launchHosts(page);
+  await page.evaluate(() => {
+    const panes = Array.from({ length: 12 }, (_, i) => ({
+      id: 'ssh-' + i,
+      kind: 'ssh',
+      connectionId: 'Studio-ssh',
+    }));
+    localStorage.setItem(
+      'anyterm.workspaceLayout.v2',
+      JSON.stringify({
+        version: 2,
+        activeId: 'ssh-1',
+        panes,
+        tabs: panes.slice(1).map(p => ({ tree: p.id, focusedId: p.id })),
+      }),
+    );
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Restore and connect' }).click();
+  await expect.poll(() => sshIds(page)).toHaveLength(10);
+  await expect(page.locator('.terminal-pane')).toHaveCount(10);
+});
+
+test('closing a pending desktop before native registration releases the late session', async ({
+  page,
+}) => {
+  await launchHosts(page);
+  await defer(page, 'desktop_open');
+  await page.locator('#host-launch-Studio-rdp').click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await close(page).click();
+  await expect.poll(() => calls(page, 'desktop_close')).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.desktopPacket([11, 0, 0, 0, 0]));
+  await expect.poll(() => calls(page, 'desktop_close')).toHaveLength(2);
+});

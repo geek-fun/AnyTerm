@@ -307,7 +307,9 @@ pub(super) fn classify_termination(
             TerminationReason::ServerEnded
         }
         // MS-RDPBCGR server denied / insufficient privileges / fresh credentials required
-        Some(0x0000_0007 | 0x0000_0009 | 0x0000_000A) => TerminationReason::PermissionRevoked,
+        Some(0x0000_0007 | 0x0000_0009 | 0x0000_000A | 0x0000_001C) => {
+            TerminationReason::PermissionRevoked
+        }
         _ => match reason {
             GracefulDisconnectReason::UserInitiated => TerminationReason::UserDisconnect,
             GracefulDisconnectReason::ServerInitiated => TerminationReason::ServerEnded,
@@ -318,7 +320,9 @@ pub(super) fn classify_termination(
                     || lower.contains("replaced")
                 {
                     TerminationReason::LocalTakeover
-                } else if lower.contains("privilege")
+                } else if lower.contains("sessionlocked")
+                    || lower.contains("session locked")
+                    || lower.contains("privilege")
                     || lower.contains("denied")
                     || lower.contains("revoked")
                 {
@@ -376,6 +380,15 @@ pub(super) async fn run(
         framed, session, pin, devices, views, view_only, ack, input, observer,
     )
     .await
+}
+
+fn revoke_view_only_channels(
+    devices: &mut Devices,
+    stage: &mut ironrdp::session::ActiveStage,
+) -> Result<Option<Vec<u8>>> {
+    devices.set_mic(false);
+    clipboard::revoke(stage);
+    devices.withdraw_folder(stage)
 }
 
 async fn drive(
@@ -444,7 +457,7 @@ async fn drive(
                 // The native switch may arrive while the decoder is waiting on the socket.
                 // Revoke before processing even an already-queued drive request.
                 if view_only.load(Ordering::Acquire) {
-                    if let Some(frame) = devices.withdraw_folder(&mut stage)? {
+                    if let Some(frame) = revoke_view_only_channels(&mut devices,&mut stage)? {
                         framed.write_all(&frame).await?;
                     }
                 }
@@ -472,12 +485,9 @@ async fn drive(
                         Input::ViewOnly { enabled } => {
                             view_only.store(enabled, Ordering::Release);
                             if enabled {
-                                if let Some(frame) = devices.withdraw_folder(&mut stage)? {
+                                if let Some(frame) = revoke_view_only_channels(&mut devices,&mut stage)? {
                                     framed.write_all(&frame).await?;
                                 }
-                                devices.set_mic(false);
-                                clipboard::update(&mut stage, Input::Sharing { enabled: false });
-                                clipboard::update(&mut stage, Input::CancelTransfer);
                                 // A native lock can precede the webview's key-up and pointer-up events.
                                 release = true;
                                 buttons = 0;
@@ -548,7 +558,7 @@ async fn drive(
                             &mut buffer,
                         )
                         .await
-                        .map_err(|_| protocol_error())?;
+                        .map_err(connection_error)?;
                         if let ConnectionActivationState::Finalized {
                             desktop_size,
                             share_id,
@@ -605,6 +615,9 @@ async fn drive(
             mic_status = devices.forwarding.status();
             send(vec![7, mic_status])?;
             super::await_consumer(&ack).await?;
+        }
+        if view_only.load(Ordering::Acquire) {
+            clipboard::revoke(&mut stage);
         }
         let updates = clipboard::drain(&mut stage, devices.app.as_ref())?;
         if let Some(status) = updates.status {

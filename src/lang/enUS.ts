@@ -675,6 +675,7 @@ export const enUS = {
     dependenciesBlocked: 'Remove or update dependent routes before deleting:',
     dependentJump: 'Used as jump host by {name}',
     dependentDesktop: 'Used as SSH tunnel by {name}',
+    moveForwards: '{count} saved forwarding rule(s) will move with this connection.',
     dependentForwards: '{count} saved forwarding rule(s) will also be removed.',
     configured: 'Configured',
     promptAtConnect: 'Prompt at connection time',

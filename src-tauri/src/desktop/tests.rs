@@ -2,6 +2,37 @@ use super::*;
 use tokio::io::duplex;
 
 #[test]
+fn session_labels_cannot_alias_displays_and_recovery_respects_scale() {
+    assert!(!windows::belongs_to_session("desktop-foo-d0", "foo-d0"));
+    assert!(windows::belongs_to_session("desktop-foo-d0", "foo"));
+    let (recovered, moved) = windows::clamp_bounds_to_monitors(
+        windows::WindowBounds {
+            x: 1840,
+            y: 0,
+            width: 320,
+            height: 220,
+        },
+        &[(0, 0, 1920, 1080, 2.0)],
+        320,
+        220,
+    );
+    assert!(moved);
+    assert_eq!((recovered.width, recovered.height), (640, 440));
+}
+#[test]
+fn detached_view_does_not_mask_loss_of_primary_channel() {
+    let hub = ViewHub::new(
+        Channel::new(|_| Err(std::io::Error::other("closed").into())),
+        false,
+    );
+    hub.lock()
+        .unwrap()
+        .views
+        .insert("detached".into(), Channel::new(|_| Ok(())));
+    assert!(broadcast(&hub, vec![2]).is_err());
+}
+
+#[test]
 fn pins_require_explicit_trust_and_survive_reopen() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let db = Connection::open(file.path()).unwrap();
@@ -393,6 +424,10 @@ fn view_only_blocks_remote_input_clipboard_files_and_mic_while_allowing_control_
 fn rdp_termination_distinguishes_local_takeover_server_ended_and_revoked_permission() {
     use ironrdp::session::GracefulDisconnectReason;
 
+    assert_eq!(
+        rdp::classify_termination(&GracefulDisconnectReason::ServerInitiated, Some(0x1c)).reason,
+        TerminationReason::PermissionRevoked
+    );
     let takeover = rdp::classify_termination(
         &GracefulDisconnectReason::Other("replaced".into()),
         Some(0x0000_0005),
@@ -433,7 +468,7 @@ fn detached_views_receive_the_protocol_and_security_of_the_live_session() {
 
 #[test]
 fn window_bounds_recover_onto_primary_monitor_when_external_display_disappears() {
-    let primary_only = vec![(0, 0, 1920, 1080)];
+    let primary_only = vec![(0, 0, 1920, 1080, 1.0)];
     let visible = WindowBounds {
         x: 100,
         y: 100,

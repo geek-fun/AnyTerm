@@ -3,7 +3,7 @@
   "identifier": "default",
   "description": "Capability for the main window",
   "platforms": ["linux", "windows", "macOS"],
-  "windows": ["main", "desktop-*"],
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:default",

@@ -110,6 +110,7 @@ export type SshTarget = {
   retried?: boolean;
   lastVerifiedCwd?: string;
   shellHintHost?: string;
+  shellUncertain?: boolean;
   shellHintUser?: string;
 };
 
@@ -229,6 +230,9 @@ export const useSessionStore = defineStore('terminalSessions', {
     lastRestoreReport: null as RestoreReport | null,
   }),
   getters: {
+    canOpenTerminal: state =>
+      state.sessions.length < MAX_WORKSPACE_SESSIONS &&
+      state.sessions.filter(isTerminalSession).length < MAX_TERMINAL_SESSIONS,
     terminalSessions: state => state.sessions.filter(isTerminalSession),
     sshSessions: state => state.sessions.filter((s): s is SshSession => s.kind === 'ssh'),
     desktopSessions: state => state.sessions.filter(isDesktopSession),
@@ -303,11 +307,17 @@ export const useSessionStore = defineStore('terminalSessions', {
       const secrets = useSecretStore().secrets;
       const ids = new Map<string, string>();
       const skippedItems: SkippedRestoreItem[] = [];
-      let remaining = MAX_WORKSPACE_SESSIONS * 2;
+      const referenced = new Set(
+        snapshot.tabs.flatMap(tab => terminalPanes(tab.tree).map(p => p.id)),
+      );
+      const panes = snapshot.panes
+        .filter(p => referenced.has(p.id))
+        .slice(0, MAX_WORKSPACE_SESSIONS);
 
       // First pass: restore SSH & local panes so parentSshSessionId links resolve cleanly.
       const paneEntries = new Map<string, WorkspaceSession>();
-      for (const pane of snapshot.panes) {
+      for (const pane of panes) {
+        if (paneEntries.size >= MAX_TERMINAL_SESSIONS) break;
         const connId = pane.connectionId ?? pane.host;
         if (pane.kind === 'local') {
           const shell = !touchTerminal && shells.find(s => s.id === pane.shell);
@@ -413,7 +423,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       }
 
       // Second pass: restore RDP/VNC & Files panes after SSH panes have IDs.
-      for (const pane of snapshot.panes) {
+      for (const pane of panes) {
         const connId = pane.connectionId ?? pane.host;
         if (pane.kind === 'rdp' || pane.kind === 'vnc') {
           if (touchTerminal) {
@@ -542,7 +552,6 @@ export const useSessionStore = defineStore('terminalSessions', {
       for (const tab of snapshot.tabs) {
         const tabId = ulid();
         const restore = (node: PaneTree): PaneTree | undefined => {
-          if (--remaining < 0 || !node) return;
           if (typeof node === 'string') {
             if (usedOldIds.has(node)) return;
             const entry = paneEntries.get(node);
@@ -589,7 +598,12 @@ export const useSessionStore = defineStore('terminalSessions', {
       this.activeId = id;
     },
     open(connection: Connection, newSession = false, requestedSessionId?: string) {
-      if (!newSession) {
+      if (
+        connection.repairIssue ||
+        useConnectionStore().findConnectionById(connection.id)?.connection.repairIssue
+      )
+        return false;
+      if (!newSession && connection.id) {
         const matches = this.sshSessions.filter(session => session.connection.id === connection.id);
         const reusable = matches.find(session => session.status === 'connected') ?? matches[0];
         if (reusable) {
@@ -607,6 +621,34 @@ export const useSessionStore = defineStore('terminalSessions', {
       return Boolean(this.openTabWithMeta(target, id));
     },
     openTabWithMeta(target: WorkspaceTarget, id = ulid(), foreground = true): string | null {
+      if (target.kind === 'ssh') {
+        const hosts = useConnectionStore();
+        const saved = hosts.findConnectionById(target.connection.id);
+        if (
+          target.connection.repairIssue ||
+          saved?.connection.repairIssue ||
+          (saved && saved.connection.protocol !== 'ssh')
+        )
+          return null;
+        if (saved) {
+          const summary = buildTargetSummary(
+            saved.host,
+            saved.connection,
+            hosts.hostRecords,
+            useSecretStore().secrets,
+          );
+          target = {
+            ...target,
+            connection: connectionToSshConnection(saved.host, saved.connection),
+            hostId: saved.host.id,
+            hostName: saved.host.name,
+            environment: saved.host.environment,
+            connectionLabel: saved.connection.label,
+            effectiveEndpoint: summary.effectiveEndpoint,
+            routeSummary: summary.routeSummary,
+          };
+        }
+      }
       const terminalCount = this.terminalSessions.length;
       if (
         (target.kind === 'ssh' || target.kind === 'local') &&
@@ -669,6 +711,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       });
       if (!tree) return null;
       tab.tree = tree;
+      tab.maximizedId = undefined;
       tab.broadcast = false;
       const initialStatus: SessionStatus =
         target.kind === 'rdp' || target.kind === 'vnc'
@@ -722,7 +765,8 @@ export const useSessionStore = defineStore('terminalSessions', {
       } else {
         sourceTab.tree = nextSourceTree;
         sourceTab.broadcast = false;
-        if (sourceTab.maximizedId === paneId) sourceTab.maximizedId = undefined;
+        if (typeof nextSourceTree === 'string' || sourceTab.maximizedId === paneId)
+          sourceTab.maximizedId = undefined;
         if (sourceTab.focusedId === paneId) {
           sourceTab.focusedId = terminalPanes(nextSourceTree)[0].id;
         }
@@ -743,7 +787,8 @@ export const useSessionStore = defineStore('terminalSessions', {
       if (!nextSourceTree) return false;
       sourceTab.tree = nextSourceTree;
       sourceTab.broadcast = false;
-      if (sourceTab.maximizedId === paneId) sourceTab.maximizedId = undefined;
+      if (typeof nextSourceTree === 'string' || sourceTab.maximizedId === paneId)
+        sourceTab.maximizedId = undefined;
       if (sourceTab.focusedId === paneId) {
         sourceTab.focusedId = terminalPanes(nextSourceTree)[0].id;
       }
@@ -786,7 +831,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       }
       tab.tree = tree;
       tab.broadcast = false;
-      if (tab.maximizedId === id) tab.maximizedId = undefined;
+      if (typeof tree === 'string' || tab.maximizedId === id) tab.maximizedId = undefined;
       this.sessions = this.sessions.filter(entry => entry.id !== id);
       if (tab.focusedId === id) tab.focusedId = terminalPanes(tree)[0].id;
       if (this.activeId === id) this.activate(tab.focusedId);
@@ -822,6 +867,12 @@ export const useSessionStore = defineStore('terminalSessions', {
           (!session.routeSummary || !summary || session.routeSummary === summary.routeSummary) &&
           (session.environment ?? null) === (next.environment ?? null);
         if (!unchanged && mode === 'retry') return;
+        if (unchanged) {
+          for (const files of this.filesSessions.filter(s => s.parentSshSessionId === id)) {
+            files.parentSshSessionId = replacement;
+            files.status = 'disconnected';
+          }
+        }
         target = {
           kind: 'ssh',
           connection: { ...next },
@@ -919,9 +970,13 @@ export const useSessionStore = defineStore('terminalSessions', {
       const session = this.sessions.find(entry => entry.id === id);
       if (isDesktopSession(session)) session.diagnostics = diagnostics;
     },
-    updateShellHint(id: string, hint: { host?: string; user?: string; cwd?: string }) {
+    updateShellHint(
+      id: string,
+      hint: { host?: string; user?: string; cwd?: string; uncertain?: boolean },
+    ) {
       const session = this.sessions.find(entry => entry.id === id);
       if (session?.kind !== 'ssh') return;
+      session.shellUncertain = hint.uncertain;
       if (hint.host !== undefined) session.shellHintHost = hint.host;
       if (hint.user !== undefined) session.shellHintUser = hint.user;
       if (hint.cwd !== undefined) session.lastVerifiedCwd = hint.cwd;

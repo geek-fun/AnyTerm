@@ -70,15 +70,8 @@ jobs:
             throw 'WSL fixture checksum mismatch'
           }
           "ANYTERM_WSL_TEST_ROOTFS=$rootfs" >> $env:GITHUB_ENV
-      - name: Test mobile account state, file retries and terminal schemes
-        run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- mobile_account_state:: sftp::queue:: sftp::copy:: terminal_schemes::
-      - name: Test native local terminals
-        run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked local_terminal::
-      - name: Test remote desktop protocols
-        run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked desktop::
+      - name: Test native library
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
       - name: Verify RDP sign-in, remote input, files, images and text on loopback
         if: matrix.os == 'ubuntu-latest'
         timeout-minutes: 3
@@ -87,9 +80,6 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         timeout-minutes: 3
         run: bash scripts/test-desktop-vnc.sh
-      - name: Test native host imports, migrations and access policies
-        run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_system:: host_transfer:: storage::unified:: storage::tests::upgrading_v13
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

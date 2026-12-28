@@ -243,3 +243,67 @@ test('a second terminal shows the same listener and takes ownership when the fir
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(dialog.getByText('Stopped', { exact: true })).toBeVisible();
 });
+
+test('editing a host does not discard inline rules or inherit a closed SSH test', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  const menu = page.getByRole('button', { name: 'Actions for host Example host' });
+  const edit = async () => {
+    await menu.click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  };
+  await edit();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await editor.getByRole('tab', { name: 'Port forwarding' }).click();
+  await editor.getByRole('button', { name: 'Add rule' }).click();
+  await editor.getByLabel('Target host').fill('db.test');
+  await editor.getByLabel('Display name').fill('Updated');
+  await expect(editor.getByLabel('Target host')).toHaveValue('db.test');
+  await page.evaluate(() => window.anytermFixture.defer('ssh_test_connection'));
+  await editor.getByRole('button', { name: 'Test SSH' }).click();
+  await expect(editor.getByRole('button', { name: 'Testing…' })).toBeDisabled();
+  await editor.locator('#host-editor-cancel').click();
+  await edit();
+  await expect(editor.getByRole('button', { name: 'Test SSH' })).toBeEnabled();
+  await page.evaluate(() =>
+    window.anytermFixture.settle('ssh_test_connection', 'SSH_CONNECT_FAILED'),
+  );
+  await expect(editor.getByRole('alert')).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+});
+
+test('moving the same connection twice refreshes dependencies and restores focus', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { jumpHost: true });
+  await page.goto('/');
+  const menu = page.getByRole('button', { name: 'Actions for host Example host' });
+  const dialog = page.getByRole('dialog', { name: 'Move connection to another host' });
+  for (let i = 1; i <= 2; i++) {
+    await page.evaluate(() => window.anytermFixture.defer('preview_move_connection'));
+    await menu.click();
+    await page.getByRole('menuitem', { name: 'Move connection to another host' }).click();
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+    await expect(save).toBeDisabled();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.anytermFixture.calls.filter(c => c === 'preview_move_connection').length,
+        ),
+      )
+      .toBe(i);
+    await page.evaluate(() => window.anytermFixture.settle('preview_move_connection'));
+    await expect(save).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(menu).toBeFocused();
+  }
+  await page.evaluate(() => window.anytermFixture.defer('preview_remove_host'));
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Remove', exact: true }).click();
+  const remove = page.getByRole('button', { name: 'Remove', exact: true });
+  await expect(remove).toBeDisabled();
+  await page.evaluate(() => window.anytermFixture.settle('preview_remove_host'));
+  await expect(remove).toBeEnabled();
+});

@@ -164,6 +164,7 @@ export const integrateShell = (
   check: () => void,
   completed: (block: CommandBlock) => void,
   openFile: (path: string) => void,
+  identityNonce: string,
 ) => {
   const cwd = ref('');
   const hostHint = ref('');
@@ -277,7 +278,9 @@ export const integrateShell = (
   const handle = (code: number, data: string) => {
     if (!enabled() || terminal.buffer.active.type !== 'normal' || data.length > 8192) return false;
     if (code === 633 && data.startsWith('P;AnyTermIdentity=')) {
-      const [uid, name] = data.slice('P;AnyTermIdentity='.length).split(';');
+      const [nonce, uid, name] = data.slice('P;AnyTermIdentity='.length).split(';');
+      // Ordinary terminal output cannot clear a hop warning or a privileged shell marker.
+      if (!identityNonce || nonce !== identityNonce) return true;
       userHint.value = safeShellLabel(name ?? '');
       elevated.value = uid === '0' || userHint.value === 'root';
       uncertain.value = !userHint.value;
@@ -289,7 +292,6 @@ export const integrateShell = (
     if (hint.host && hint.host !== hostHint.value) {
       if (hostHint.value) {
         userHint.value = '';
-        elevated.value = false;
       }
       hostHint.value = hint.host;
       cwd.value = '';
@@ -297,7 +299,7 @@ export const integrateShell = (
     }
     if (code === 633 && data.startsWith('P;User=')) {
       userHint.value = hint.user ?? '';
-      elevated.value = userHint.value === 'root';
+      elevated.value ||= userHint.value === 'root';
     }
     const path = shellDirectory(code, data);
     if ((code === 633 && data.startsWith('P;Cwd=')) || (code === 7 && data.startsWith('file://'))) {

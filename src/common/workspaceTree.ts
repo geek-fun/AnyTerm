@@ -1,7 +1,6 @@
 import type {
   DesktopTerminationReason,
   DesktopWindowMode,
-  Multiplexer,
   PaneBounds,
   PaneTree,
   SavedLayoutPane,
@@ -21,15 +20,16 @@ export const clampRatio = (ratio?: number) => {
   return Math.min(0.85, Math.max(0.15, ratio));
 };
 
-export const replacePane = (
-  tree: PaneTree,
-  id: string,
-  replacement?: PaneTree,
-): PaneTree | undefined => {
+const rewriteTree = (tree: PaneTree, id: string, replacement?: PaneTree): PaneTree | undefined => {
   if (typeof tree === 'string') return tree === id ? replacement : tree;
-  const first = replacePane(tree.first, id, replacement);
-  const second = replacePane(tree.second, id, replacement);
+  const first = rewriteTree(tree.first, id, replacement);
+  const second = rewriteTree(tree.second, id, replacement);
   return first && second ? { ...tree, first, second } : (first ?? second);
+};
+
+export const replacePane = (tree: PaneTree, id: string, replacement?: PaneTree) => {
+  if (replacement !== undefined && !terminalPanes(tree).some(p => p.id === id)) return;
+  return rewriteTree(tree, id, replacement);
 };
 
 export const swapInTree = (tree: PaneTree, a: string, b: string): PaneTree => {
@@ -214,55 +214,83 @@ export const parseStoredLayout = (
   maxTabs = 20,
   maxV1 = 10,
 ): WorkspaceLayout | undefined => {
-  try {
-    if (rawV2) {
-      const parsed = JSON.parse(rawV2);
+  const decode = (raw: string | null, legacy: boolean): WorkspaceLayout | undefined => {
+    if (!raw) return;
+    try {
+      const value = JSON.parse(raw);
+      const limit = legacy ? maxV1 : maxTabs;
       if (
-        parsed?.version === 2 &&
-        Array.isArray(parsed.tabs) &&
-        parsed.tabs.length <= maxTabs &&
-        Array.isArray(parsed.panes) &&
-        parsed.panes.length <= maxTabs &&
-        parsed.panes.length > 0
-      ) {
-        return parsed as WorkspaceLayout;
+        !value ||
+        (!legacy && value.version !== 2) ||
+        !Array.isArray(value.tabs) ||
+        !Array.isArray(value.panes) ||
+        !value.panes.length ||
+        !value.tabs.length ||
+        value.tabs.length > limit ||
+        value.panes.length > limit
+      )
+        return;
+      const ids = new Set<string>();
+      const panes = [];
+      for (const pane of value.panes) {
+        if (!pane || typeof pane.id !== 'string' || !pane.id || ids.has(pane.id)) return;
+        ids.add(pane.id);
+        const kind = legacy ? (pane.shell ? 'local' : 'ssh') : pane.kind;
+        if (!['local', 'ssh', 'rdp', 'vnc', 'files'].includes(kind)) return;
+        if (
+          [
+            pane.shell,
+            pane.host,
+            pane.hostId,
+            pane.connectionId,
+            pane.parentPaneId,
+            pane.lastVerifiedCwd,
+          ].some(v => v != null && typeof v !== 'string')
+        )
+          return;
+        if (pane.viewOnly != null && typeof pane.viewOnly !== 'boolean') return;
+        if (
+          pane.tmux != null &&
+          ![pane.tmux.id, pane.tmux.server, pane.tmux.created].every(
+            n => Number.isSafeInteger(n) && n >= 0,
+          )
+        )
+          return;
+        panes.push(
+          legacy
+            ? {
+                id: pane.id,
+                kind,
+                host: pane.host,
+                connectionId: pane.host,
+                shell: pane.shell,
+                tmux: pane.tmux,
+              }
+            : pane,
+        );
       }
+      let budget = limit * 2;
+      const validNode = (node: PaneTree): boolean =>
+        --budget >= 0 &&
+        (typeof node === 'string'
+          ? !!node
+          : !!node &&
+            (node.direction === 'side' || node.direction === 'below') &&
+            validNode(node.first) &&
+            validNode(node.second));
+      for (const tab of value.tabs)
+        if (!tab || !validNode(tab.tree) || typeof tab.focusedId !== 'string') return;
+      return {
+        version: 2,
+        tabs: value.tabs,
+        panes,
+        activeId: typeof value.activeId === 'string' ? value.activeId : '',
+      };
+    } catch {
+      return;
     }
-    if (rawV1) {
-      const parsed = JSON.parse(rawV1);
-      if (
-        Array.isArray(parsed?.tabs) &&
-        parsed.tabs.length <= maxV1 &&
-        Array.isArray(parsed.panes) &&
-        parsed.panes.length <= maxV1 &&
-        parsed.panes.length > 0
-      ) {
-        return {
-          version: 2,
-          tabs: parsed.tabs,
-          panes: parsed.panes.map(
-            (p: {
-              id: string;
-              host?: string;
-              shell?: string;
-              tmux?: Pick<Multiplexer, 'id' | 'server' | 'created'>;
-            }) => ({
-              id: p.id,
-              kind: p.shell ? 'local' : 'ssh',
-              connectionId: p.host,
-              host: p.host,
-              shell: p.shell,
-              tmux: p.tmux,
-            }),
-          ),
-          activeId: parsed.activeId ?? '',
-        };
-      }
-    }
-  } catch {
-    /* An invalid snapshot must never block startup. */
-  }
-  return undefined;
+  };
+  return decode(rawV2, false) ?? decode(rawV1, true);
 };
 
 export const eligibleBroadcastIds = (

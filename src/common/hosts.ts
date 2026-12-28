@@ -347,7 +347,7 @@ export type TargetContextMatch = {
 };
 
 const normalizeHostToken = (value?: string | null) =>
-  (value ?? '').trim().toLowerCase().replace(/\.$/, '').split('.')[0] ?? '';
+  (value ?? '').trim().toLowerCase().replace(/\.$/, '');
 
 export const evaluateShellTargetContext = (
   expectedHost: string,
@@ -360,13 +360,15 @@ export const evaluateShellTargetContext = (
   if (!cleanHintHost && !cleanHintUser) {
     return { state: 'unknown' };
   }
-  const expHostShort = normalizeHostToken(expectedHost);
-  const hintHostShort = normalizeHostToken(cleanHintHost);
+  const expected = normalizeHostToken(expectedHost);
+  const actual = normalizeHostToken(cleanHintHost);
+  const shortAlias = (short: string, full: string) =>
+    !short.includes('.') && !/^\d+$/.test(short) && full.startsWith(short + '.');
   const hostDiffers =
-    Boolean(cleanHintHost) &&
-    Boolean(expHostShort) &&
-    hintHostShort !== expHostShort &&
-    cleanHintHost.toLowerCase() !== expectedHost.trim().toLowerCase();
+    Boolean(actual && expected) &&
+    actual !== expected &&
+    !shortAlias(actual, expected) &&
+    !shortAlias(expected, actual);
   const userDiffers =
     Boolean(cleanHintUser) &&
     Boolean(expectedUser?.trim()) &&

@@ -55,6 +55,8 @@ pub(crate) struct Job {
     error: Option<String>,
     #[serde(default)]
     uncertain: bool,
+    #[serde(default)]
+    destination: Option<copy::Destination>,
 }
 
 #[cfg(any(mobile, test))]
@@ -96,8 +98,19 @@ impl Progress {
     }
 }
 
+pub(super) struct RemoteWrite {
+    host_id: String,
+    label: String,
+    path: String,
+}
+
+fn same_target(id: &str, label: &str, other_id: &str, other_label: &str) -> bool {
+    (!id.is_empty() && id == other_id) || label == other_label
+}
+
 pub(super) struct Queue {
     jobs: Vec<Job>,
+    writes: Vec<std::sync::Weak<RemoteWrite>>,
     loaded: bool,
     progress: HashMap<Uuid, Arc<Progress>>,
     leases: HashMap<Uuid, Host>,
@@ -108,6 +121,7 @@ impl Default for Queue {
     fn default() -> Self {
         Self {
             jobs: Vec::new(),
+            writes: Vec::new(),
             loaded: false,
             progress: HashMap::new(),
             leases: HashMap::new(),
@@ -117,12 +131,37 @@ impl Default for Queue {
 }
 
 impl Queue {
+    // Dropping the last token also releases the path on cancellation or timeout.
+    pub(super) fn reserve_write(
+        &mut self,
+        host: &Host,
+        path: &str,
+    ) -> Result<Arc<RemoteWrite>, String> {
+        self.writes.retain(|write| write.strong_count() != 0);
+        self.check_remote(host, path)?;
+        let write = Arc::new(RemoteWrite {
+            host_id: host.id.clone(),
+            label: host.label.clone(),
+            path: path.into(),
+        });
+        self.writes.push(Arc::downgrade(&write));
+        Ok(write)
+    }
+
     pub(super) fn check_remote(&self, host: &Host, path: &str) -> Result<(), String> {
         if self.jobs.iter().any(|job| {
             self.progress.contains_key(&job.id)
-                && (job.host_id == host.id || job.host == host.label)
+                && same_target(&job.host_id, &job.host, &host.id, &host.label)
                 && paths_overlap(path, &job.remote)
-        }) {
+        }) || self
+            .writes
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|w| {
+                same_target(&w.host_id, &w.label, &host.id, &host.label)
+                    && paths_overlap(&w.path, path)
+            })
+        {
             return Err("SFTP_DESTINATION_BUSY".into());
         }
         Ok(())
@@ -242,8 +281,16 @@ impl Queue {
                 #[cfg(desktop)]
                 let result = match job.direction {
                     Direction::Upload => {
-                        copy::upload(&host, &job.local, &job.remote, job.id, cancelled, report)
-                            .await
+                        copy::upload(
+                            &host,
+                            &job.local,
+                            &job.remote,
+                            job.id,
+                            job.destination,
+                            cancelled,
+                            report,
+                        )
+                        .await
                     }
                     Direction::Download => {
                         copy::download(&host, &job.remote, &job.local, job.id, cancelled, report)
@@ -338,6 +385,7 @@ async fn run_mobile(
                 tokio::fs::File::from_std(file),
                 &job.remote,
                 job.id,
+                job.destination,
                 cancelled,
                 report,
             )
@@ -361,8 +409,11 @@ async fn start(
     paths: Vec<(LocalDocument, String)>,
 ) -> Result<(), String> {
     let runtime = app.state::<Runtime>();
-    let mut queue = runtime.queue.lock().await;
-    queue.load(app).await?;
+    let sftp = if direction == Direction::Upload {
+        Some(connect(&host).await?)
+    } else {
+        None
+    };
     let mut jobs: Vec<Job> = Vec::new();
     for (local, remote) in paths {
         let job = Job {
@@ -377,6 +428,11 @@ async fn start(
             local: PathBuf::from(crate::mobile_files::name(app, &local).await?),
             #[cfg(mobile)]
             document: Some(local),
+            destination: if let Some(sftp) = &sftp {
+                copy::upload_destination(sftp, &remote).await?
+            } else {
+                None
+            },
             remote,
             bytes: 0,
             total: None,
@@ -384,11 +440,15 @@ async fn start(
             uncertain: false,
         };
         copy::remote_stage(&job.remote, job.id)?;
-        queue.check_conflicts(&job, &host)?;
         if jobs.iter().any(|existing| existing.remote == job.remote) {
             return Err("SFTP_DESTINATION_BUSY".into());
         }
         jobs.push(job);
+    }
+    let mut queue = runtime.queue.lock().await;
+    queue.load(app).await?;
+    for job in &jobs {
+        queue.check_conflicts(job, &host)?;
     }
     persist(app, &jobs).await?;
     for job in jobs {
@@ -581,6 +641,7 @@ pub(crate) async fn transfer_retry(
     queue.check_conflicts(&job, &host)?;
     job.error = None;
     job.status = Status::Queued;
+    job.uncertain = false;
     persist(&app, &[job.clone()]).await?;
     queue.jobs[index] = job.clone();
     queue.spawn(app.clone(), job, host);
@@ -643,6 +704,13 @@ pub(crate) async fn transfer_forget(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quick_targets_only_share_a_destination_when_their_endpoints_match() {
+        assert!(!super::same_target("", "a:22", "", "b:22"));
+        assert!(super::same_target("", "a:22", "", "a:22"));
+        assert!(super::same_target("id", "a:22", "id", "b:22"));
+    }
+
     use super::*;
 
     #[test]
@@ -655,6 +723,7 @@ mod tests {
             status: Status::Paused,
             local: "report.txt".into(),
             remote: "/report.txt".into(),
+            destination: None,
             #[cfg(mobile)]
             document: None,
             bytes: 0,

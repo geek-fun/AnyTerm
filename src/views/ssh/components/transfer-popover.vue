@@ -19,7 +19,10 @@ const confirmedUncertain = reactive(new Set<string>());
 const loading = ref(true);
 const activeCount = computed(() => transfers.value.filter(transferActive).length);
 const attentionCount = computed(
-  () => transfers.value.filter(job => job.status === 'failed' || job.uncertain).length,
+  () =>
+    transfers.value.filter(
+      job => job.status === 'failed' || (!transferActive(job) && job.uncertain),
+    ).length,
 );
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -49,6 +52,7 @@ onDeactivated(stop);
 onUnmounted(stop);
 watch(opened, value => {
   if (value) void update();
+  else confirmedUncertain.clear();
 });
 
 const name = (job: Transfer) => job.remote.slice(job.remote.lastIndexOf('/') + 1);
@@ -65,12 +69,15 @@ const routeLabel = (job: Transfer) => {
     ? t('files.sourceToDestination', { source: job.local, destination: remote })
     : t('files.sourceToDestination', { source: remote, destination: job.local });
 };
-const action = async (job: Transfer, command: string) => {
+const action = async (job: Transfer, command: string, confirmed = false) => {
   if (pending.has(job.id)) return;
-  if (command === 'transfer_retry' && isUncertain(job) && !confirmedUncertain.has(job.id)) {
+  if (command === 'transfer_retry' && isUncertain(job) && !confirmed) {
     confirmedUncertain.add(job.id);
+    await nextTick();
+    document.getElementById('confirm-transfer-' + job.id)?.focus({ preventScroll: true });
     return;
   }
+  confirmedUncertain.delete(job.id);
   pending.add(job.id);
   errors.delete(job.id);
   try {
@@ -78,7 +85,6 @@ const action = async (job: Transfer, command: string) => {
       session => session.connection.id === job.hostId && session.status === 'connected',
     )?.id;
     await invoke(command, { id: job.id, sessionId });
-    confirmedUncertain.delete(job.id);
     await update();
   } catch (error) {
     errors.set(job.id, describe(error));
@@ -181,15 +187,9 @@ const action = async (job: Transfer, command: string) => {
                   v-if="job.status !== 'complete'"
                   variant="outline"
                   size="sm"
-                  :disabled="pending.has(job.id)"
+                  :disabled="pending.has(job.id) || confirmedUncertain.has(job.id)"
                   @click="action(job, 'transfer_retry')"
-                  >{{
-                    isUncertain(job) && confirmedUncertain.has(job.id)
-                      ? t('files.confirmDestination', { actual: `${job.host}:${job.remote}` })
-                      : job.status === 'paused'
-                        ? t('files.resume')
-                        : t('common.retry')
-                  }}</Button
+                  >{{ job.status === 'paused' ? t('files.resume') : t('common.retry') }}</Button
                 >
                 <Button
                   variant="ghost"
@@ -201,6 +201,17 @@ const action = async (job: Transfer, command: string) => {
                 </Button>
               </template>
             </div>
+            <Button
+              v-if="isUncertain(job) && confirmedUncertain.has(job.id)"
+              :id="'confirm-transfer-' + job.id"
+              size="sm"
+              variant="outline"
+              class="whitespace-normal h-auto"
+              :disabled="pending.has(job.id)"
+              @keydown.enter="$event.repeat && $event.preventDefault()"
+              @click="$event.detail <= 1 && action(job, 'transfer_retry', true)"
+              >{{ t('files.confirmDestination', { actual: job.host + ':' + job.remote }) }}</Button
+            >
           </li>
         </ul>
       </PopoverContent>

@@ -155,6 +155,7 @@ const trust = computed(() =>
   /^VNC_TRUST:[A-F0-9]{64}$/.test(props.error) ? props.error.slice(10) : '',
 );
 const missingSession = computed(() => !!route.value && !ssh.value);
+const temporaryTunnel = computed(() => !!ssh.value && !ssh.value.connection.id);
 const missingKey = computed(
   () => !!draft.value.keychainId && !passwords.value.some(key => key.id === draft.value.keychainId),
 );
@@ -270,7 +271,13 @@ const setRoute = (value: string) => {
 };
 
 const saveToHosts = async () => {
-  if (disabled.value || missingSession.value || missingKey.value || !form.value?.reportValidity())
+  if (
+    disabled.value ||
+    missingSession.value ||
+    temporaryTunnel.value ||
+    missingKey.value ||
+    !form.value?.reportValidity()
+  )
     return;
   clear();
   saving.value = true;
@@ -608,7 +615,7 @@ const connect = () => {
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <Button
-          v-if="!lockedTarget"
+          v-if="!lockedTarget && !temporaryTunnel"
           type="button"
           variant="outline"
           :disabled="disabled || missingSession || missingKey"

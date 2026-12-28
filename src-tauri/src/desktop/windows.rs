@@ -32,6 +32,10 @@ pub(crate) struct DesktopWindowEventPayload {
     pub display_id: Option<u32>,
 }
 
+pub(super) fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 pub(crate) fn sanitize_label_part(raw: &str) -> String {
     raw.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
@@ -70,51 +74,30 @@ pub(super) fn window_path(
     format!("index.html?{}#/desktop-window", query.finish())
 }
 
-fn monitor_contains_rect(
-    mx: i32,
-    my: i32,
-    mw: u32,
-    mh: u32,
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
-) -> bool {
-    let right = x.saturating_add(w as i32);
-    let bottom = y.saturating_add(h as i32);
-    let mright = mx.saturating_add(mw as i32);
-    let mbottom = my.saturating_add(mh as i32);
-    // Require at least a 64x48 visible overlap so a barely-touching edge still recovers.
-    let overlap_w = right.min(mright).saturating_sub(x.max(mx));
-    let overlap_h = bottom.min(mbottom).saturating_sub(y.max(my));
-    overlap_w >= 64 && overlap_h >= 48
-}
-
 pub(crate) fn clamp_bounds_to_monitors(
     bounds: WindowBounds,
-    monitors: &[(i32, i32, u32, u32)],
+    monitors: &[(i32, i32, u32, u32, f64)],
     min_w: u32,
     min_h: u32,
 ) -> (WindowBounds, bool) {
     if monitors.is_empty() {
         return (bounds, false);
     }
-    let visible = monitors.iter().any(|&(mx, my, mw, mh)| {
-        monitor_contains_rect(
-            mx,
-            my,
-            mw,
-            mh,
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            bounds.height,
-        )
+    let visible = monitors.iter().any(|&(mx, my, mw, mh, scale)| {
+        let overlap = |a: i32, aw: u32, b: i32, bw: u32| {
+            (i64::from(a) + i64::from(aw)).min(i64::from(b) + i64::from(bw)) - i64::from(a.max(b))
+        };
+        overlap(bounds.x, bounds.width, mx, mw) as f64 >= 64.0 * scale
+            && overlap(bounds.y, bounds.height, my, mh) as f64 >= 48.0 * scale
     });
     if visible {
         return (bounds, false);
     }
-    let (mx, my, mw, mh) = monitors[0];
+    let (mx, my, mw, mh, scale) = monitors[0];
+    let (min_w, min_h) = (
+        (f64::from(min_w) * scale).round() as u32,
+        (f64::from(min_h) * scale).round() as u32,
+    );
     let width = bounds.width.max(min_w).min(mw);
     let height = bounds.height.max(min_h).min(mh);
     let x = mx + ((mw.saturating_sub(width)) / 2) as i32;
@@ -131,18 +114,21 @@ pub(crate) fn clamp_bounds_to_monitors(
 }
 
 fn recover_window_if_offscreen(window: &WebviewWindow) -> bool {
-    let Ok(monitors) = window.available_monitors() else {
+    let Ok(mut monitors) = window.available_monitors() else {
         return false;
     };
-    let rects: Vec<(i32, i32, u32, u32)> = monitors
+    if let Ok(Some(primary)) = window.primary_monitor() {
+        monitors.sort_by_key(|m| m.position() != primary.position());
+    }
+    let rects: Vec<_> = monitors
         .into_iter()
         .map(|m| {
             let p = m.position();
             let s = m.size();
-            (p.x, p.y, s.width, s.height)
+            (p.x, p.y, s.width, s.height, m.scale_factor())
         })
         .collect();
-    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
         return false;
     };
     let (next, moved) = clamp_bounds_to_monitors(
@@ -188,11 +174,9 @@ pub(crate) async fn desktop_open_window(
     };
     let label = window_label_for(&session_id, display_id);
     if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.set_always_on_top(mode == WindowMode::Mini);
         let _ = existing.set_title(&title);
-        recover_window_if_offscreen(&existing);
         let _ = existing.unminimize();
-        let _ = existing.set_focus();
+        desktop_update_window_mode(app, label.clone(), mode)?;
         return Ok(label);
     }
 
@@ -256,10 +240,14 @@ pub(crate) fn desktop_update_window_mode(
         .map_err(|_| "DESKTOP_WINDOW_FAILED")?;
     recover_window_if_offscreen(&window);
     let _ = window.set_focus();
+    let _ = window.emit_to(window.label(), "desktop-window-mode", mode);
     Ok(())
 }
 
 pub(super) fn belongs_to_session(label: &str, session_id: &str) -> bool {
+    if !valid_session_id(session_id) {
+        return false;
+    }
     let base = window_label_for(session_id, None);
     label == base
         || label
@@ -276,6 +264,9 @@ pub(crate) fn desktop_return_to_workspace(
     if !belongs_to_session(&window_label, &session_id) {
         return Err("DESKTOP_WINDOW_INVALID".into());
     }
+    let display_id = window_label
+        .strip_prefix(&format!("desktop-{session_id}-d"))
+        .and_then(|suffix| suffix.parse::<u32>().ok());
     if let Some(window) = app.get_webview_window(&window_label) {
         window.close().map_err(|_| "DESKTOP_WINDOW_FAILED")?;
     }
@@ -284,7 +275,7 @@ pub(crate) fn desktop_return_to_workspace(
         DesktopWindowEventPayload {
             window_label,
             session_id,
-            display_id: None,
+            display_id,
         },
     );
     if let Some(main) = app.get_webview_window("main") {

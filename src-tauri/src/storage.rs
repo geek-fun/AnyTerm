@@ -343,8 +343,6 @@ fn open_db(path: &Path) -> Result<Connection> {
     if tables == 0 {
         tx.execute_batch(unified::SCHEMA_V14)
             .map_err(|_| DB_ERROR)?;
-        tx.execute_batch(terminal_data::SCHEMA)
-            .map_err(|_| DB_ERROR)?;
         tx.execute_batch(unified::SFTP_SCHEMA_V13)
             .map_err(|_| DB_ERROR)?;
         tx.execute_batch(assistant_data::SCHEMA)
@@ -388,10 +386,6 @@ fn open_db(path: &Path) -> Result<Connection> {
         if version <= 5 {
             tx.execute_batch(MIGRATE_V5).map_err(|_| DB_ERROR)?;
         }
-        if version <= 6 {
-            tx.execute_batch(terminal_data::SCHEMA)
-                .map_err(|_| DB_ERROR)?;
-        }
         if version <= 7 {
             tx.execute_batch(crate::sftp::SCHEMA)
                 .map_err(|_| DB_ERROR)?;
@@ -424,14 +418,6 @@ fn open_db(path: &Path) -> Result<Connection> {
             )
             .map_err(|_| DB_ERROR)?;
         }
-        if version < 12
-            && !tx
-                .column_exists(None, "terminal_history", "host_id")
-                .map_err(|_| DB_ERROR)?
-        {
-            tx.execute_batch("ALTER TABLE terminal_history ADD COLUMN host_id TEXT")
-                .map_err(|_| DB_ERROR)?;
-        }
         if version < 13 {
             unified::migrate_v12_to_v13(&tx)?;
         }
@@ -439,6 +425,16 @@ fn open_db(path: &Path) -> Result<Connection> {
             tx.execute_batch("ALTER TABLE host_records ADD COLUMN operating_system TEXT")
                 .map_err(|_| DB_ERROR)?;
         }
+    }
+    // Some v14 databases were initialized without the history connection column.
+    tx.execute_batch(terminal_data::SCHEMA)
+        .map_err(|_| DB_ERROR)?;
+    if !tx
+        .column_exists(None, "terminal_history", "host_id")
+        .map_err(|_| DB_ERROR)?
+    {
+        tx.execute_batch("ALTER TABLE terminal_history ADD COLUMN host_id TEXT")
+            .map_err(|_| DB_ERROR)?;
     }
     if tables == 0 || version < DB_VERSION {
         tx.execute(
@@ -533,8 +529,12 @@ impl Storage {
 
     pub(crate) fn write_hosts(&mut self, hosts: Vec<Host>) -> Result<()> {
         let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
+        let ids = hosts.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
         for host in hosts {
             Self::write_host(&tx, host)?;
+        }
+        for id in ids {
+            unified::validate_jump_path(&tx, &id)?;
         }
         tx.commit().map_err(|_| DB_ERROR)
     }
@@ -580,15 +580,19 @@ impl Storage {
             serde_json::from_str::<crate::terminal_context::AiPermissionPolicy>(raw_perm)
                 .map_err(|_| "SSH_HOST_INVALID")?;
         }
-        let existing_host_id: Option<String> = tx
+        let existing_host_id: Option<(String, String)> = tx
             .query_row(
-                "SELECT host_id FROM connections WHERE id = ?1",
+                "SELECT host_id, protocol FROM connections WHERE id = ?1",
                 [&host.id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|_| DB_ERROR)?;
+        if existing_host_id.as_ref().is_some_and(|(_, p)| p != "ssh") {
+            return Err("SSH_HOST_INVALID");
+        }
         let parent_host_id = existing_host_id
+            .map(|(id, _)| id)
             .or_else(|| details.host_id.clone())
             .unwrap_or_else(|| unified::deterministic_id("host-from-ssh", &host.id));
         let host_display_name = details
@@ -603,7 +607,32 @@ impl Storage {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        tx.execute(
+        let shared: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM connections WHERE host_id=?1 AND id<>?2)",
+                params![parent_host_id, host.id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DB_ERROR)?;
+        let mut host_override = None;
+        if shared {
+            let address: String = tx
+                .query_row(
+                    "SELECT address FROM host_records WHERE id=?1",
+                    [&parent_host_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| DB_ERROR)?;
+            if address != target.host {
+                host_override = Some(target.host.as_str());
+            }
+            tx.execute(
+                "UPDATE host_records SET revision=revision+1,updated_at=unixepoch() WHERE id=?1",
+                [&parent_host_id],
+            )
+            .map_err(|_| DB_ERROR)?;
+        } else {
+            tx.execute(
             "INSERT INTO host_records (id, name, address, environment, group_id, color, icon, operating_system)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (id) DO UPDATE SET
@@ -630,15 +659,15 @@ impl Storage {
             ],
         )
         .map_err(|_| DB_ERROR)?;
-
+        }
         tx.execute(
             "INSERT INTO connections (
                 id, host_id, label, protocol, host_override, port, username, secret_id,
                 auth_method, identity_file, agent_socket, agent_identity, keepalive_seconds,
                 ssh_options, ai_prompt, ai_permissions, repair_issue
-            ) VALUES (?1, ?2, ?3, 'ssh', NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)
+            ) VALUES (?1, ?2, ?3, 'ssh', ?15, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)
             ON CONFLICT (id) DO UPDATE SET
-                host_id = excluded.host_id,
+                host_override = excluded.host_override,
                 label = excluded.label,
                 port = excluded.port,
                 username = excluded.username,
@@ -668,31 +697,34 @@ impl Storage {
                 ssh_options,
                 ai_prompt,
                 ai_permissions,
+                host_override,
             ],
         )
         .map_err(|_| DB_ERROR)?;
 
-        tx.execute(
-            "DELETE FROM host_record_tags WHERE host_id = ?1",
-            [&parent_host_id],
-        )
-        .map_err(|_| DB_ERROR)?;
-        for name in details
-            .tags
-            .iter()
-            .map(|tag| tag.trim())
-            .filter(|name| !name.is_empty())
-        {
+        if !shared {
             tx.execute(
-                "INSERT OR IGNORE INTO tags (id, name) VALUES (?1, ?1)",
-                [name],
+                "DELETE FROM host_record_tags WHERE host_id = ?1",
+                [&parent_host_id],
             )
             .map_err(|_| DB_ERROR)?;
-            tx.execute(
+            for name in details
+                .tags
+                .iter()
+                .map(|tag| tag.trim())
+                .filter(|name| !name.is_empty())
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO tags (id, name) VALUES (?1, ?1)",
+                    [name],
+                )
+                .map_err(|_| DB_ERROR)?;
+                tx.execute(
                 "INSERT OR IGNORE INTO host_record_tags SELECT ?1, id FROM tags WHERE name = ?2",
                 params![parent_host_id, name],
             )
             .map_err(|_| DB_ERROR)?;
+            }
         }
         tx.execute("DELETE FROM route_hops WHERE owner_id = ?1", [&host.id])
             .map_err(|_| DB_ERROR)?;
@@ -891,7 +923,7 @@ impl Storage {
         // Publish immutable vault records before SQLite can point at them. If the transaction
         // fails, the existing references stay usable and orphans are collected on unlock.
         let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
-        tx.execute("INSERT INTO keychains (id, name, username, kind) VALUES (?1, ?2, ?3, ?4)
+        tx.execute("INSERT INTO keychains (id, name, username, kind, updated_at) VALUES (?1, ?2, ?3, ?4, unixepoch())
             ON CONFLICT (id) DO UPDATE SET name = excluded.name, username = excluded.username, kind = excluded.kind,
             revision = keychains.revision + 1, updated_at = unixepoch()",
             params![input.id, input.name, input.username, kind_name(input.kind)]).map_err(|_| DB_ERROR)?;

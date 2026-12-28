@@ -342,6 +342,12 @@ pub(crate) fn sync_mcp_grants_to_hosts(
         let mut updates = Vec::new();
         for host in store.hosts()? {
             let grant = after.get(&host.id).copied().unwrap_or_default();
+            if host.details.repair_issue.is_some() {
+                if grant != mcp_bridge::Grant::default() {
+                    return Err("MCP_ACCESS_DENIED");
+                }
+                continue;
+            }
             if before.get(&host.id).copied().unwrap_or_default() == grant {
                 continue;
             }

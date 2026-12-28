@@ -265,13 +265,7 @@ import {
   type McpRequest,
   type McpStatus,
 } from '@/common/mcp';
-import {
-  MAX_TERMINAL_SESSIONS,
-  useConnectionStore,
-  useSessionStore,
-  type Connection,
-  type SshSession,
-} from '@/store';
+import { useConnectionStore, useSessionStore, type Connection, type SshSession } from '@/store';
 import { useLang } from '@/lang';
 
 type UnifiedAuditDisplayRow = {
@@ -569,8 +563,7 @@ const resolve = (request: McpRequest, allowed: boolean) =>
     const existing = sessionStore.sshSessions.find(
       tab => tab.connection.id === request.connectionId && tab.status === 'connected',
     );
-    if (!host || (!existing && sessionStore.sessions.length >= MAX_TERMINAL_SESSIONS))
-      throw new Error();
+    if (!host || (!existing && !sessionStore.canOpenTerminal)) throw new Error();
     const sessionId = existing?.id ?? ulid();
     await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: sessionId });
     if (existing) sessionStore.activate(existing.id);

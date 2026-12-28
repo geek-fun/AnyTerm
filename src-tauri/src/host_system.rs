@@ -200,7 +200,9 @@ impl Target {
         storage.db.query_row(
             "UPDATE host_records SET operating_system=?1, revision=revision+1, updated_at=unixepoch()
              WHERE id=?2 AND operating_system IS NOT ?1
-               AND (operating_system IS NULL OR ?3)
+               AND (operating_system IS NULL OR (?3 AND
+                (?1 NOT IN ('Linux','macOS','Windows','FreeBSD','OpenBSD','NetBSD','DragonFly')
+                  OR operating_system IN ('Linux','macOS','Windows','FreeBSD','OpenBSD','NetBSD','DragonFly'))))
              RETURNING revision, updated_at",
             rusqlite::params![system, conn.host_id, self.protocol == ConnectionProtocol::Ssh],
             |row| {

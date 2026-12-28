@@ -432,6 +432,13 @@ test('assistant dock collapses, resizes by keyboard, and works on local terminal
   // Enter sends message to the local terminal scope.
   const box = panel.getByRole('textbox', { name: 'Message' });
   await box.fill('Check local node version');
+  await page.setViewportSize({ width: 790, height: 800 });
+  await expect(page.locator('.terminal-dock--compact')).toHaveCount(1);
+  await expect(page.locator('.terminal-dock')).toHaveCount(1);
+  await expect(box).toHaveValue('Check local node version');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(splitter).toBeVisible();
+  await expect(box).toHaveValue('Check local node version');
   await box.press('Enter');
   await expect(panel.getByText('Here is a suggestion.')).toBeVisible();
 

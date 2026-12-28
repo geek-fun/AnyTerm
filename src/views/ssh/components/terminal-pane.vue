@@ -177,7 +177,6 @@ import {
   defaultShellSettings,
   type Multiplexer,
   useConnectionStore,
-  MAX_TERMINAL_SESSIONS,
 } from '@/store';
 import { Button } from '@/components/ui/button';
 import { completionShortcut } from '@/common/terminalShortcuts';
@@ -340,8 +339,7 @@ const returnToSavedCwd = () => {
   const dir = restoredCwd.value;
   if (!dir || !canPaste()) return;
   const escaped = `'${dir.replace(/'/g, "'\\''")}'`;
-  pasteIntoPane(`cd -- ${escaped}`);
-  restoredCwd.value = '';
+  if (pasteIntoPane(`cd -- ${escaped}`)) restoredCwd.value = '';
 };
 const settings = computed(() => app.shellSettings[hostId] ?? defaultShellSettings);
 const enabled = () => !local && settings.value.mode !== 'off' && !disposed && !disconnected;
@@ -359,7 +357,7 @@ const attach = (target: Multiplexer) => {
 };
 const discover = async (create = false) => {
   if (discovering.value || !hostId || props.session.status !== 'connected') return;
-  if (create && store.sessions.length >= MAX_TERMINAL_SESSIONS) {
+  if (create && !store.canOpenTerminal) {
     discoveryError.value = t('sessions.limit');
     return;
   }
@@ -382,6 +380,10 @@ const discover = async (create = false) => {
   }
 };
 let focusedAtPointerDown = false;
+// Custom webview schemes do not always expose randomUUID.
+const identityNonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+  byte.toString(16).padStart(2, '0'),
+).join('');
 const shell = integrateShell(
   terminal,
   enabled,
@@ -393,6 +395,7 @@ const shell = integrateShell(
   path => {
     if (focusedAtPointerDown && canPaste()) emit('openFile', path);
   },
+  identityNonce,
 );
 const updateInput = () => {
   bracketed.value = terminal.modes.bracketedPasteMode;
@@ -511,14 +514,15 @@ const capture = captureCommands(terminal, command => {
     });
 });
 watch(
-  [shell.cwd, shell.hostHint, shell.userHint, shell.uncertain],
-  ([cwd, hostHint, userHint, uncertain]) => {
+  [shell.cwd, shell.hostHint, shell.userHint, shell.uncertain, shell.hopTarget],
+  ([cwd, hostHint, userHint, uncertain, hopTarget]) => {
     if (props.session.kind !== 'ssh') return;
     const expectedHost = props.session.connection.host;
     const expectedUser = props.session.username || props.session.connection.username;
     const match = evaluateShellTargetContext(expectedHost, expectedUser, hostHint, userHint);
     store.updateShellHint(sessionId, {
-      host: uncertain ? 'unverified' : hostHint,
+      host: hostHint || hopTarget,
+      uncertain,
       user: userHint,
       cwd: !uncertain && match.state !== 'mismatch' ? cwd : '',
     });
@@ -1111,7 +1115,7 @@ onMounted(async () => {
           ...(props.session.tmux
             ? { tmux: props.session.tmux }
             : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)
-              ? { integration: settings.value.mode }
+              ? { integration: settings.value.mode, identityNonce }
               : {}),
         },
         onEvent: channel,

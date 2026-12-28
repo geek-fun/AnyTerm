@@ -98,6 +98,7 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
         &small,
         &concurrent,
         job,
+        None,
         || false,
         |_, _| started.notify_one(),
     );
@@ -110,6 +111,16 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
         .await
         .unwrap();
     assert_eq!(pending.await.unwrap_err(), "SFTP_DESTINATION_CHANGED");
+    assert_eq!(
+        sftp.read(concurrent.as_str()).await.unwrap(),
+        b"other writer"
+    );
+    assert_eq!(
+        copy::upload(&host, &small, &concurrent, job, None, || false, |_, _| {})
+            .await
+            .unwrap_err(),
+        "SFTP_DESTINATION_CHANGED"
+    );
     assert_eq!(
         sftp.read(concurrent.as_str()).await.unwrap(),
         b"other writer"
@@ -127,7 +138,8 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     };
     let checked = || transferred.load(Ordering::Relaxed) >= cutoff;
     let upload = uuid::Uuid::new_v4();
-    let result = copy::upload(&host, &source, &path, upload, checked, record).await;
+    let expected = copy::upload_destination(&sftp, &path).await.unwrap();
+    let result = copy::upload(&host, &source, &path, upload, expected, checked, record).await;
     assert_eq!(result.unwrap_err(), "SFTP_PAUSED");
     assert_eq!(
         sftp.read(path.as_str()).await.unwrap(),
@@ -144,7 +156,7 @@ async fn real_sftp_resumes_atomic_copies_and_preserves_editor_permissions() {
     drop(shell);
     drop(read);
     drop(transport);
-    copy::upload(&host, &source, &path, upload, || false, resume)
+    copy::upload(&host, &source, &path, upload, expected, || false, resume)
         .await
         .unwrap();
     assert_eq!(resumed_at.load(Ordering::Relaxed), cutoff);
@@ -285,32 +297,51 @@ async fn assistant_sftp_binds_the_transport_revision_and_approval() {
     assert!(list_for_session(&sessions, "host", &changed, "tab", None)
         .await
         .is_err());
+    let runtime = Runtime::default();
     let write = FileWrite {
         path: path.clone(),
         content: "original".into(),
         revision: None,
     };
-    assert!(
-        write_text_for_session(&sessions, "host", &identity, "tab", write.clone(), &|| {
-            false
-        })
-        .await
-        .is_err()
-    );
-    let doc = write_text_for_session(&sessions, "host", &identity, "tab", write.clone(), &|| true)
-        .await
-        .unwrap();
+    assert!(write_text_for_session(
+        &runtime,
+        &sessions,
+        "host",
+        &identity,
+        "tab",
+        write.clone(),
+        &|| { false }
+    )
+    .await
+    .is_err());
+    let doc = write_text_for_session(
+        &runtime,
+        &sessions,
+        "host",
+        &identity,
+        "tab",
+        write.clone(),
+        &|| true,
+    )
+    .await
+    .unwrap();
     assert_eq!(doc.text, "original");
     assert!(
         read_text_for_session(&sessions, "host", &changed, "tab", &path)
             .await
             .is_err()
     );
-    assert!(
-        write_text_for_session(&sessions, "host", &identity, "tab", write.clone(), &|| true)
-            .await
-            .is_err()
-    );
+    assert!(write_text_for_session(
+        &runtime,
+        &sessions,
+        "host",
+        &identity,
+        "tab",
+        write.clone(),
+        &|| true
+    )
+    .await
+    .is_err());
     let replace = FileWrite {
         content: String::new(),
         revision: Some(doc.revision),
@@ -318,6 +349,7 @@ async fn assistant_sftp_binds_the_transport_revision_and_approval() {
     };
     let checks = AtomicU64::new(0);
     assert!(write_text_for_session(
+        &runtime,
         &sessions,
         "host",
         &identity,
@@ -336,6 +368,7 @@ async fn assistant_sftp_binds_the_transport_revision_and_approval() {
         "original"
     );
     let empty = write_text_for_session(
+        &runtime,
         &sessions,
         "host",
         &identity,
@@ -346,11 +379,17 @@ async fn assistant_sftp_binds_the_transport_revision_and_approval() {
     .await
     .unwrap();
     assert!(empty.text.is_empty());
-    assert!(
-        write_text_for_session(&sessions, "host", &identity, "tab", replace, &|| true)
-            .await
-            .is_err()
-    );
+    assert!(write_text_for_session(
+        &runtime,
+        &sessions,
+        "host",
+        &identity,
+        "tab",
+        replace,
+        &|| true
+    )
+    .await
+    .is_err());
     let host = live_host_verified(&sessions, "host", &identity, "tab")
         .await
         .unwrap();

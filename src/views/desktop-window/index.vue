@@ -6,7 +6,11 @@ import { ulid } from 'ulidx';
 import { useLang } from '@/lang';
 import { Button } from '@/components/ui/button';
 import DesktopScreen from '@/views/ssh/components/desktop/screen.vue';
-import { latin1, type InputEvent } from '@/views/ssh/components/desktop/protocol';
+import {
+  enqueueDesktopInput,
+  latin1,
+  type InputEvent,
+} from '@/views/ssh/components/desktop/protocol';
 import type {
   DesktopDiagnostics,
   DesktopTerminationInfo,
@@ -42,6 +46,8 @@ const diagnostics = ref<DesktopDiagnostics>();
 const termination = ref<DesktopTerminationInfo>();
 const resources = ref({ sound: false, span: false, microphone: false, folder: false });
 
+let disposed = false;
+let unlistenMode: (() => void) | undefined;
 let queue: InputEvent[] = [];
 let sending = false;
 
@@ -50,6 +56,14 @@ const receive = async (data: ArrayBuffer) => {
   try {
     const packet = new DataView(data);
     switch (packet.getUint8(0)) {
+      case 11:
+        resources.value = {
+          sound: !!packet.getUint8(1),
+          span: !!packet.getUint8(2),
+          folder: !!packet.getUint8(3),
+          microphone: !!packet.getUint8(4),
+        };
+        return;
       case 1:
         screen.value.init(packet.getUint16(1), packet.getUint16(3));
         pin.value = latin1(new Uint8Array(data, 5));
@@ -94,7 +108,16 @@ const receive = async (data: ArrayBuffer) => {
         changingMode.value = false;
         const gainedControl = viewOnly.value && !state.viewOnly;
         viewOnly.value = Boolean(state.viewOnly);
-        if (gainedControl && document.hasFocus()) screen.value.focus();
+        if (viewOnly.value) {
+          queue = [];
+          resources.value.folder = false;
+          resources.value.microphone = false;
+        }
+        if (gainedControl) {
+          await nextTick();
+          if (!disposed && connected.value && !viewOnly.value && document.hasFocus())
+            screen.value?.focus();
+        }
         return;
       }
     }
@@ -106,7 +129,11 @@ const receive = async (data: ArrayBuffer) => {
 
 const sendInput = async (events: InputEvent[]) => {
   if (!connected.value || !sessionId.value) return;
-  queue.push(...events);
+  if (!enqueueDesktopInput(queue, events)) {
+    queue = [];
+    windowError.value = true;
+    return;
+  }
   if (sending) return;
   sending = true;
   try {
@@ -124,11 +151,13 @@ const sendInput = async (events: InputEvent[]) => {
 
 const toggleViewOnly = async () => {
   if (!sessionId.value || !connected.value || changingMode.value) return;
+  windowError.value = false;
   changingMode.value = true;
   try {
     await invoke('desktop_set_view_only', { id: sessionId.value, enabled: !viewOnly.value });
   } catch {
-    connected.value = false;
+    changingMode.value = false;
+    windowError.value = true;
   }
 };
 
@@ -181,7 +210,7 @@ const terminationText = computed(() => {
 onMounted(async () => {
   if (!sessionId.value || !isTauri()) return;
   const assignedViewId = ulid();
-  viewId.value = assignedViewId;
+
   const output = new Channel<ArrayBuffer>();
   output.onmessage = data => void receive(data);
   try {
@@ -189,11 +218,25 @@ onMounted(async () => {
       (await getCurrentWindow()
         .title()
         .catch(() => '')) || sessionId.value;
+    if (disposed) return;
+    const unlisten = await getCurrentWindow().listen<'mini' | 'window'>(
+      'desktop-window-mode',
+      event => {
+        mode.value = event.payload;
+      },
+    );
+    if (disposed) {
+      unlisten();
+      return;
+    }
+    unlistenMode = unlisten;
+    viewId.value = assignedViewId;
     await invoke('desktop_attach_view', {
       id: sessionId.value,
       viewId: assignedViewId,
       output,
     });
+    if (disposed) detach();
   } catch {
     connected.value = false;
   } finally {
@@ -201,13 +244,19 @@ onMounted(async () => {
   }
 });
 
-onBeforeUnmount(() => {
+const detach = () => {
   if (sessionId.value && viewId.value && isTauri()) {
     void invoke('desktop_detach_view', {
       id: sessionId.value,
       viewId: viewId.value,
     }).catch(() => {});
   }
+};
+onBeforeUnmount(() => {
+  disposed = true;
+  queue = [];
+  unlistenMode?.();
+  detach();
 });
 </script>
 

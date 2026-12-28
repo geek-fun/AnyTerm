@@ -37,6 +37,8 @@
     >
       <main class="app-main">
         <AppMainBar
+          :workspace-locked="showWorkspaceLock"
+          :inert="showWorkspaceLock"
           :page-title="pageTitle"
           :desktop-active="desktopActive"
           :show-window-controls="
@@ -45,7 +47,7 @@
           @palette="togglePalette"
           @local-shell="openLocalShell"
         >
-          <template #leading><WorkspaceBar /></template>
+          <template #leading><WorkspaceBar v-if="!showWorkspaceLock" /></template>
         </AppMainBar>
         <LockedWorkspace v-if="showWorkspaceLock" />
         <div
@@ -84,8 +86,9 @@
     </div>
     <LinuxResizeHandles v-if="!touchTerminal" />
     <VaultSetup />
-    <CommandPalette ref="palette" :actions="actions" />
+    <CommandPalette v-if="!showWorkspaceLock" ref="palette" :actions="actions" />
     <ShortcutsDialog
+      v-if="!showWorkspaceLock"
       v-model:open="shortcutsOpen"
       @restore-focus="restoreShortcutFocus"
       @edit="editShortcuts"
@@ -306,6 +309,7 @@ provide(terminalPaletteActions, terminalActions);
 const beforePaletteOpen = shallowRef<() => void>();
 provide(beforeTerminalPaletteOpen, beforePaletteOpen);
 const togglePalette = () => {
+  if (showWorkspaceLock.value) return;
   if (!palette.value?.open) {
     beforePaletteOpen.value?.();
     void refreshLocalShells();
@@ -317,6 +321,7 @@ const shortcutsOpen = ref(false);
 let shortcutsOpener: HTMLElement | null = null;
 let editOnClose = false;
 const showShortcuts = () => {
+  if (showWorkspaceLock.value) return;
   shortcutsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   shortcutsOpen.value = true;
 };
@@ -360,6 +365,7 @@ const openSavedConnection = (host: HostRecord, conn: ConnectionRecord) => {
   }
 };
 const openLocalShell = (shell: LocalShell) => {
+  if (showWorkspaceLock.value) return;
   if (sessions.openLocal(shell)) void router.push({ name: 'Terminal' });
   else toast.error(t('sessions.limit'));
 };
@@ -528,6 +534,16 @@ onMounted(() => {
 const vault = useVaultStore();
 const showWorkspaceLock = computed(
   () => vault.workspaceLocked && route.name === 'Terminal' && sessions.tabs.length > 0,
+);
+watch(
+  showWorkspaceLock,
+  locked => {
+    if (!locked) return;
+    shortcutsOpen.value = false;
+    shortcutsOpener = null;
+    editOnClose = false;
+  },
+  { flush: 'sync' },
 );
 const onVisibility = () => {
   document.documentElement.toggleAttribute('data-private', document.hidden);

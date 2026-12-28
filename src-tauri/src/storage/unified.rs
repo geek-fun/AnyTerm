@@ -671,12 +671,11 @@ pub(crate) fn migrate_v12_to_v13(tx: &Transaction<'_>) -> Result<()> {
         for (old_host_id, tag_id) in pairs {
             if let Some(new_host_id) = ssh_host_id_map.get(&old_host_id) {
                 if valid_tags.contains(&tag_id) {
-                    tx.execute(
+                    legacy_tag_count += tx.execute(
                         "INSERT OR IGNORE INTO host_record_tags (host_id, tag_id) VALUES (?1, ?2)",
                         params![new_host_id, tag_id],
                     )
-                    .map_err(|_| DB_ERROR)?;
-                    legacy_tag_count += 1;
+                    .map_err(|_| DB_ERROR)? as i64;
                 }
             }
         }
@@ -837,7 +836,7 @@ pub(crate) fn migrate_v12_to_v13(tx: &Transaction<'_>) -> Result<()> {
 
     let legacy_forwarding_count: i64 = if table_exists(tx, "forwarding_rules")? {
         tx.query_row(
-            "SELECT count(*) FROM forwarding_rules WHERE host_id IN (SELECT id FROM connections)",
+            "SELECT count(*) FROM forwarding_rules WHERE host_id IN (SELECT id FROM connections WHERE protocol = 'ssh')",
             [],
             |row| row.get(0),
         )
@@ -869,7 +868,7 @@ pub(crate) fn migrate_v12_to_v13(tx: &Transaction<'_>) -> Result<()> {
              SELECT id, host_id, kind, protocol, bind_address, bind_port,
                     destination_address, destination_port, auto_start, allow_non_loopback
              FROM forwarding_rules
-             WHERE host_id IN (SELECT id FROM connections);",
+             WHERE host_id IN (SELECT id FROM connections WHERE protocol = 'ssh');",
         )
         .map_err(|_| DB_ERROR)?;
     }
@@ -881,7 +880,7 @@ pub(crate) fn migrate_v12_to_v13(tx: &Transaction<'_>) -> Result<()> {
 
     let legacy_bookmark_count: i64 = if table_exists(tx, "sftp_bookmarks")? {
         tx.query_row(
-            "SELECT count(*) FROM sftp_bookmarks WHERE host_id IN (SELECT id FROM connections)",
+            "SELECT count(*) FROM sftp_bookmarks WHERE host_id IN (SELECT id FROM connections WHERE protocol = 'ssh')",
             [],
             |row| row.get(0),
         )
@@ -905,7 +904,7 @@ pub(crate) fn migrate_v12_to_v13(tx: &Transaction<'_>) -> Result<()> {
         tx.execute_batch(
             "INSERT INTO sftp_bookmarks_v13 (host_id, path)
              SELECT host_id, path FROM sftp_bookmarks
-             WHERE host_id IN (SELECT id FROM connections);",
+             WHERE host_id IN (SELECT id FROM connections WHERE protocol = 'ssh');",
         )
         .map_err(|_| DB_ERROR)?;
     }
@@ -929,14 +928,14 @@ pub(crate) fn migrate_v12_to_v13(tx: &Transaction<'_>) -> Result<()> {
         if has_id && has_connected_at {
             tx.execute_batch(
                 "INSERT INTO connection_history_v13 (id, host_id, connected_at)
-                 SELECT id, CASE WHEN host_id IN (SELECT id FROM connections) THEN host_id ELSE NULL END, connected_at
+                 SELECT id, CASE WHEN host_id IN (SELECT id FROM connections WHERE protocol = 'ssh') THEN host_id ELSE NULL END, connected_at
                  FROM connection_history;",
             )
             .map_err(|_| DB_ERROR)?;
         } else {
             tx.execute_batch(
                 "INSERT INTO connection_history_v13 (host_id)
-                 SELECT CASE WHEN host_id IN (SELECT id FROM connections) THEN host_id ELSE NULL END
+                 SELECT CASE WHEN host_id IN (SELECT id FROM connections WHERE protocol = 'ssh') THEN host_id ELSE NULL END
                  FROM connection_history;",
             )
             .map_err(|_| DB_ERROR)?;
@@ -1110,6 +1109,30 @@ fn hydrate_connection_route(db: &Connection, conn: &mut ConnectionRecord) -> Res
     Ok(())
 }
 
+pub(super) fn validate_jump_path(db: &Connection, id: &str) -> Result<()> {
+    // UNION bounds traversal even when an older database contains a cycle.
+    let cycle: bool = db
+        .query_row(
+            "WITH RECURSIVE hops(id) AS (
+                SELECT ref_id FROM route_hops WHERE owner_id = ?1 AND hop_kind = 'ssh_host'
+                UNION
+                SELECT r.ref_id FROM route_hops r JOIN hops h ON r.owner_id = h.id
+                WHERE r.hop_kind = 'ssh_host'
+             ) SELECT EXISTS(SELECT 1 FROM hops WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| DB_ERROR)?;
+    if cycle {
+        return Err("SSH_JUMP_CYCLE");
+    }
+    Ok(())
+}
+
+pub(crate) fn valid_metadata(value: &str, limit: usize) -> bool {
+    value.len() <= limit && !value.chars().any(char::is_control)
+}
+
 fn validate_desktop_connection(
     db: &Connection,
     conn: &ConnectionRecord,
@@ -1210,6 +1233,31 @@ fn connection_to_legacy_host(host: &HostRecord, conn: &ConnectionRecord) -> Host
             repair_issue: conn.repair_issue.clone(),
         },
     }
+}
+
+fn remaining_refs(
+    db: &Connection,
+    id: &str,
+    next: &HostRecord,
+) -> Result<(Vec<DependencyRef>, Vec<DependencyRef>, usize)> {
+    let (mut jumps, mut desktops, count) = dependency_refs_for_connection(db, id, Some(&next.id))?;
+    for c in &next.connections {
+        let refs = if c.route_hops.iter().any(|hop| hop == id) {
+            &mut jumps
+        } else if c.desktop_ssh_connection_id.as_deref() == Some(id) {
+            &mut desktops
+        } else {
+            continue;
+        };
+        refs.push(DependencyRef {
+            connection_id: c.id.clone(),
+            host_id: next.id.clone(),
+            host_name: next.name.clone(),
+            label: c.label.clone(),
+            protocol: c.protocol,
+        });
+    }
+    Ok((jumps, desktops, count))
 }
 
 fn dependency_refs_for_connection(
@@ -1473,21 +1521,8 @@ impl Storage {
         if let Some(old) = &existing {
             for conn in &old.connections {
                 if !next_ids.contains(conn.id.as_str()) {
-                    let (jumps, desktops, fw_count) =
-                        dependency_refs_for_connection(&self.db, &conn.id, None)?;
-                    // Internal desktops that are ALSO being removed in the same edit do not block.
-                    let remaining_desktops: Vec<DependencyRef> = desktops
-                        .into_iter()
-                        .filter(|d| {
-                            d.host_id != old.id || next_ids.contains(d.connection_id.as_str())
-                        })
-                        .collect();
-                    let remaining_jumps: Vec<DependencyRef> = jumps
-                        .into_iter()
-                        .filter(|j| {
-                            j.host_id != old.id || next_ids.contains(j.connection_id.as_str())
-                        })
-                        .collect();
+                    let (remaining_jumps, remaining_desktops, fw_count) =
+                        remaining_refs(&self.db, &conn.id, next)?;
                     let blocked = !remaining_jumps.is_empty() || !remaining_desktops.is_empty();
                     removed.push(ConnectionDependencies {
                         connection_id: conn.id.clone(),
@@ -1612,11 +1647,15 @@ impl Storage {
             None
         };
         let next_effective = effective_address(&target_host.address, next_override.as_deref());
-        if conn.protocol != ConnectionProtocol::Ssh
-            && conn.desktop_ssh_connection_id.is_some()
-            && next_effective != "127.0.0.1"
-        {
-            return Err("DESKTOP_INVALID");
+        if conn.protocol == ConnectionProtocol::Ssh {
+            if next_effective.is_empty()
+                || !valid_metadata(&next_effective, 255)
+                || next_effective.chars().any(char::is_whitespace)
+            {
+                return Err("SSH_HOST_INVALID");
+            }
+        } else {
+            validate_desktop_connection(&self.db, &conn, &next_effective, &HashSet::new())?;
         }
         let tx = self.db.transaction().map_err(|_| DB_ERROR)?;
         tx.execute(
@@ -1674,13 +1713,16 @@ impl Storage {
             .collect::<HashSet<_>>();
         // Validation reads through this same connection and sees all writes in the batch.
         let tx = self.db.unchecked_transaction().map_err(|_| DB_ERROR)?;
-        if hosts.len() > 1 {
+        if !hosts.is_empty() {
             // A desktop may precede its SSH tunnel in an archive. Enforce the FK at commit.
             tx.pragma_update(None, "defer_foreign_keys", true)
                 .map_err(|_| DB_ERROR)?;
         }
         for host in hosts {
             self.persist_host(&tx, host, &ssh_ids, confirmed_repairs)?;
+        }
+        for id in ssh_ids {
+            validate_jump_path(&tx, &id)?;
         }
         tx.commit().map_err(|_| DB_ERROR)
     }
@@ -1694,8 +1736,16 @@ impl Storage {
     ) -> Result<()> {
         if host.id.trim().is_empty()
             || host.name.trim().is_empty()
-            || host.name.chars().any(char::is_control)
-            || host.address.chars().any(char::is_control)
+            || !valid_metadata(&host.name, 256)
+            || !valid_metadata(&host.address, 255)
+            || host
+                .environment
+                .as_deref()
+                .is_some_and(|v| !valid_metadata(v, 128))
+            || host
+                .operating_system
+                .as_deref()
+                .is_some_and(|v| !valid_metadata(v, 128))
             || host.address.chars().any(char::is_whitespace)
         {
             return Err("SSH_HOST_INVALID");
@@ -1715,21 +1765,31 @@ impl Storage {
 
         let mut seen_ids = HashSet::new();
         for conn in &mut host.connections {
-            if conn.id.trim().is_empty() || !seen_ids.insert(conn.id.clone()) {
+            if conn.id.trim().is_empty()
+                || !seen_ids.insert(conn.id.clone())
+                || !valid_metadata(&conn.label, 128)
+                || !valid_metadata(&conn.username, 256)
+                || conn
+                    .host_override
+                    .as_deref()
+                    .is_some_and(|v| !valid_metadata(v, 255) || v.chars().any(char::is_whitespace))
+                || (conn.protocol == ConnectionProtocol::Ssh
+                    && conn.desktop_ssh_connection_id.is_some())
+            {
                 return Err("SSH_HOST_INVALID");
             }
             conn.host_id = host.id.clone();
             // Only a deliberate acknowledgement of the persisted issue may remove the block.
-            let existing: Option<(String, Option<String>, i64)> = tx
+            let existing: Option<(String, Option<String>, i64,String)> = tx
                 .query_row(
-                    "SELECT host_id, repair_issue, revision FROM connections WHERE id = ?1",
+                    "SELECT host_id, repair_issue, revision, protocol FROM connections WHERE id = ?1",
                     [&conn.id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?,row.get(3)?)),
                 )
                 .optional()
                 .map_err(|_| DB_ERROR)?;
-            if let Some((owner, issue, revision)) = existing {
-                if owner != host.id {
+            if let Some((owner, issue, revision, protocol)) = existing {
+                if owner != host.id || protocol != conn.protocol.as_str() {
                     return Err("SSH_HOST_INVALID");
                 }
                 if confirmed_repairs.contains(&conn.id) {
@@ -1829,17 +1889,11 @@ impl Storage {
             .filter(|(id, _)| !seen_ids.contains(id))
             .collect();
         for (removed_id, _) in &removed_conns {
-            let (jumps, desktops, _) = dependency_refs_for_connection(&self.db, removed_id, None)?;
-            if jumps
-                .iter()
-                .any(|j| j.host_id != host.id || seen_ids.contains(&j.connection_id))
-            {
+            let (jumps, desktops, _) = remaining_refs(tx, removed_id, &host)?;
+            if !jumps.is_empty() {
                 return Err("SSH_JUMP_IN_USE");
             }
-            if desktops
-                .iter()
-                .any(|d| d.host_id != host.id || seen_ids.contains(&d.connection_id))
-            {
+            if !desktops.is_empty() {
                 return Err("DESKTOP_HOST_IN_USE");
             }
         }
@@ -2271,6 +2325,10 @@ mod tests {
             .apply(&mut storage, "Windows".into())
             .unwrap()
             .is_none());
+        assert!(ssh()
+            .apply(&mut storage, "Windows".into())
+            .unwrap()
+            .is_none());
         assert!(ssh().apply(&mut storage, detail.into()).unwrap().is_none());
         assert_eq!(
             storage.host_record("host").unwrap().revision,
@@ -2685,6 +2743,59 @@ mod tests {
             .unwrap()
             .into_saved_records()
             .unwrap()
+    }
+
+    #[test]
+    fn edits_validate_the_final_connection_graph_and_keep_protocols_stable() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = make_storage(&dir, &MemoryKeychain::default());
+        let mut records = archive_records(json!({"version":2,"hosts":[
+            {"id":"empty","name":"Empty","host":"one.test","port":22,"username":"","authMethod":"password","connections":[]},
+            {"id":"h","name":"Shared","host":"shared.test","port":22,"username":"u","authMethod":"password","connections":[
+                {"id":"a","protocol":"ssh","port":22},{"id":"b","protocol":"ssh","port":22,"routeHops":["a"]},
+                {"id":"d","protocol":"vnc","port":5900}]}
+        ]}));
+        assert!(records[0].connections.is_empty());
+        let mut h = records.pop().unwrap();
+        store.save_host_record(h.clone(), &[]).unwrap();
+        let b = h.connections[1].id.clone();
+        let a = h.connections[0].id.clone();
+        let mut legacy = store.host(&a).unwrap();
+        legacy.target.host = "different.test".into();
+        store.save_host(legacy).unwrap();
+        assert_eq!(
+            store.connection_record(&a).unwrap().effective_host,
+            "different.test"
+        );
+        assert_eq!(
+            store.connection_record(&b).unwrap().effective_host,
+            "shared.test"
+        );
+        let mut collision = store.host(&a).unwrap();
+        collision.id = h.connections[2].id.clone();
+        assert!(store.save_host(collision).is_err());
+        let mut invalid = h.clone();
+        invalid.connections[0].protocol = ConnectionProtocol::Vnc;
+        assert_eq!(
+            store.save_host_record(invalid, &[]).err(),
+            Some("SSH_HOST_INVALID")
+        );
+        h.connections[0].route_hops = vec![b];
+        assert_eq!(
+            store.save_host_record(h.clone(), &[]).err(),
+            Some("SSH_JUMP_CYCLE")
+        );
+        h.connections.remove(0);
+        assert!(store.preview_host_impact(&h).unwrap().removed_connections[0].blocked);
+        assert_eq!(
+            store.save_host_record(h.clone(), &[]).err(),
+            Some("SSH_JUMP_IN_USE")
+        );
+        h.connections[0].route_hops.clear();
+        assert!(!store.preview_host_impact(&h).unwrap().removed_connections[0].blocked);
+        store.save_host_record(h, &[]).unwrap();
+        assert!(store.connection_record(&a).is_err());
     }
 
     #[test]

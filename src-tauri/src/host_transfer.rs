@@ -274,6 +274,7 @@ impl Archive {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
+        use crate::storage::unified::valid_metadata;
         if !matches!(self.version, VERSION | UNIFIED_VERSION) {
             return Err("HOST_IMPORT_VERSION");
         }
@@ -288,7 +289,7 @@ impl Archive {
         let mut all_conn_ids: HashSet<&str> = HashSet::new();
         let mut ssh_ids = HashSet::new();
         for host in &self.hosts {
-            if host.connections.is_empty() {
+            if self.version == VERSION {
                 if !all_conn_ids.insert(&host.id) {
                     return Err(INVALID);
                 }
@@ -309,12 +310,26 @@ impl Archive {
         for host in &self.hosts {
             if !has_text(&host.id)
                 || !has_text(&host.name)
-                || (!has_text(&host.host) && host.connections.is_empty())
-                || host.username.contains(['\r', '\n', '\0'])
+                || (!has_text(&host.host)
+                    && (self.version == VERSION || host.connections.is_empty()))
+                || (self.version == VERSION && !host.connections.is_empty())
+                || !valid_metadata(&host.host, 255)
+                || !valid_metadata(&host.name, 256)
+                || !valid_metadata(&host.username, 256)
+                || host
+                    .details
+                    .environment
+                    .as_deref()
+                    .is_some_and(|v| !valid_metadata(v, 128))
+                || host
+                    .details
+                    .operating_system
+                    .as_deref()
+                    .is_some_and(|v| !valid_metadata(v, 128))
             {
                 return Err(INVALID);
             }
-            if host.connections.is_empty() {
+            if self.version == VERSION {
                 let mut seen = HashSet::new();
                 if host.port == 0
                     || host.keepalive_seconds.is_some_and(|seconds| seconds < 5)
@@ -334,7 +349,12 @@ impl Archive {
                         .unwrap_or(&host.host);
                     if !has_text(&conn.id)
                         || !has_text(effective_host)
-                        || conn.username.contains(['\r', '\n', '\0'])
+                        || !valid_metadata(&conn.username, 256)
+                        || !valid_metadata(&conn.label, 128)
+                        || conn
+                            .host_override
+                            .as_deref()
+                            .is_some_and(|v| !valid_metadata(v, 255))
                         || conn.port == 0
                         || conn.keepalive_seconds.is_some_and(|seconds| seconds < 5)
                         || conn.route_hops.iter().any(|hop| {
@@ -398,7 +418,7 @@ impl Archive {
         self.validate()?;
         let mut conn_ids: HashMap<String, String> = HashMap::new();
         for host in &self.hosts {
-            if host.connections.is_empty() {
+            if self.version == VERSION {
                 conn_ids.insert(host.id.clone(), Uuid::new_v4().to_string());
             } else {
                 for conn in &host.connections {
@@ -409,7 +429,7 @@ impl Archive {
         let mut records = Vec::with_capacity(self.hosts.len());
         for mut host in self.hosts {
             let new_host_id = Uuid::new_v4().to_string();
-            let connections = if host.connections.is_empty() {
+            let connections = if self.version == VERSION {
                 host.details
                     .ssh_options
                     .retain(|line| openssh::can_store(line));

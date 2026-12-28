@@ -250,14 +250,17 @@
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="hostRecords.length > 1 && host.connections.length"
-                          @select="moveDialog?.open(host)"
+                          @select="
+                            dialogOpeners.move = 'host-actions-' + host.id;
+                            moveDialog?.open(host);
+                          "
                         >
                           {{ $t('home.moveConnection') }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="firstSshConnection(host)"
                           @select="
-                            forwarding?.open(
+                            forwarding?.openForHost(
                               connectionToSshConnection(host, firstSshConnection(host)!),
                               `host-actions-${host.id}`,
                             )
@@ -681,7 +684,7 @@
     </div>
 
     <HostEditorDialog ref="hostDialog" @close-auto-focus="restoreDialogFocus($event, 'host')" />
-    <MoveConnectionDialog ref="moveDialog" />
+    <MoveConnectionDialog ref="moveDialog" @close-auto-focus="restoreDialogFocus($event, 'move')" />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
     <HostImportDialog
       ref="importDialog"
@@ -725,6 +728,7 @@
     <DestructiveConfirmDialog
       :open="!!pending"
       :loading="removing"
+      :confirm-disabled="!removalReady || hasBlockedRemoveDependencies"
       :title="$t(pending && 'host' in pending ? 'home.removeHost' : 'home.removeKeychain')"
       :message="
         $t('home.removeDescription', {
@@ -917,7 +921,7 @@ const hasBlockedRemoveDependencies = computed(() =>
 );
 const restoring = ref(false);
 type Removal = { host: HostRecord } | { key: Secret };
-type HomeDialog = 'host' | 'keychain' | 'remove' | 'transfer';
+type HomeDialog = 'move' | 'host' | 'keychain' | 'remove' | 'transfer';
 const pending = ref<Removal>();
 const dialogOpeners: Partial<Record<HomeDialog, string>> = {};
 const tunnelPrompt = ref<{
@@ -990,6 +994,10 @@ const isFavorite = (host: HostRecord) =>
 
 const toggleFavorite = async (host: HostRecord) => {
   const next = !isFavorite(host);
+  for (const connection of host.connections) {
+    if (connection.id !== host.id && library.favorites.includes(connection.id))
+      library.toggle(connection.id);
+  }
   if (next !== library.favorites.includes(host.id)) library.toggle(host.id);
   try {
     await hostStore.setHostFavorite(host.id, next);
@@ -1390,27 +1398,34 @@ const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
 const linkedConnections = (secret: Secret) =>
   hostRecords.value.flatMap(host => host.connections.filter(c => c.secretId === secret.id));
 
+let removalRevision = 0;
+const removalReady = ref(false);
 const requestRemoval = async (opener: string, target: Removal) => {
   if ('key' in target && linkedConnections(target.key).length) {
     toast.error(t('home.keychainInUse', { name: target.key.name }));
     return;
   }
+  const revision = ++removalRevision;
   dialogOpeners.remove = opener;
   removeDependencies.value = [];
+  removeError.value = '';
   pending.value = target;
+  removalReady.value = 'key' in target;
   if ('host' in target) {
     try {
-      removeDependencies.value = await hostStore.previewRemoveHost(target.host.id);
+      const dependencies = await hostStore.previewRemoveHost(target.host.id);
+      if (revision !== removalRevision || !pending.value) return;
+      removeDependencies.value = dependencies;
+      removalReady.value = true;
     } catch {
-      removeDependencies.value = [];
+      if (revision === removalRevision && pending.value) removeError.value = t('home.removeFailed');
     }
   }
 };
 
-watch(pending, () => (removeError.value = ''));
-
 const remove = async () => {
-  if (!pending.value || removing.value) return;
+  if (!pending.value || removing.value || !removalReady.value || hasBlockedRemoveDependencies.value)
+    return;
   removing.value = true;
   removeError.value = '';
   try {

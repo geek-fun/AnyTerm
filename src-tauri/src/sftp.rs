@@ -236,19 +236,8 @@ impl FileWrite {
     }
 }
 
-pub(crate) async fn check_session_remote_conflict(
-    runtime: &Runtime,
-    sessions: &SshSessions,
-    connection_id: &str,
-    identity: &crate::hosts::HostIdentity,
-    session_id: &str,
-    path: &str,
-) -> Result<(), String> {
-    let host = live_host_verified(sessions, connection_id, identity, session_id).await?;
-    runtime.queue.lock().await.check_remote(&host, path)
-}
-
 pub(crate) async fn write_text_for_session(
+    runtime: &Runtime,
     sessions: &SshSessions,
     connection_id: &str,
     identity: &crate::hosts::HostIdentity,
@@ -259,6 +248,11 @@ pub(crate) async fn write_text_for_session(
     use russh_sftp::protocol::OpenFlags;
     use tokio::io::AsyncWriteExt;
     let host = live_host_verified(sessions, connection_id, identity, session_id).await?;
+    let _reservation = runtime
+        .queue
+        .lock()
+        .await
+        .reserve_write(&host, &write.path)?;
     if let Some(revision) = write.revision {
         return copy::save_document_checked(&host, &write.path, write.content, revision, allowed)
             .await;
@@ -444,8 +438,7 @@ pub(crate) async fn sftp_save_text(
 ) -> Result<Document, String> {
     let host = browser(&runtime, &tab).await?;
     checked_path(&path)?;
-    let queue = runtime.queue.lock().await;
-    queue.check_remote(&host, &path)?;
+    let _reservation = runtime.queue.lock().await.reserve_write(&host, &path)?;
     copy::save_document(&host, &path, text, revision).await
 }
 

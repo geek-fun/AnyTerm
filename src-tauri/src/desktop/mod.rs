@@ -61,7 +61,7 @@ pub(crate) struct DesktopDiagnostics {
     pub fps: Option<f32>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ViewOnlyState {
     pub view_only: bool,
@@ -116,6 +116,7 @@ impl DiagnosticsTracker {
 #[derive(Default)]
 pub(super) struct ViewHub {
     views: HashMap<String, Channel<Response>>,
+    resources: Option<Vec<u8>>,
     init: Option<Vec<u8>>,
     displays: Option<Vec<u8>>,
     mic: Option<Vec<u8>>,
@@ -143,7 +144,20 @@ impl ViewHub {
             Some(8) => self.ended = true,
             Some(7) => self.mic = Some(bytes.clone()),
             Some(9) => self.diagnostics = Some(bytes.clone()),
-            Some(10) => self.view_only = Some(bytes.clone()),
+            Some(10) => {
+                if bytes
+                    .get(1..)
+                    .and_then(|data| serde_json::from_slice::<ViewOnlyState>(data).ok())
+                    .is_some_and(|state| state.view_only)
+                {
+                    if let Some(resources) = self.resources.as_mut() {
+                        // Folder and microphone grants cannot return with control.
+                        resources[3..].fill(0);
+                    }
+                }
+                self.view_only = Some(bytes.clone());
+            }
+            Some(11) => self.resources = Some(bytes.clone()),
             _ => {}
         }
         if self.views.is_empty() {
@@ -158,10 +172,11 @@ impl ViewHub {
                 dead.push(id.clone());
             }
         }
+        let lost_primary = dead.iter().any(|id| id == "primary");
         for id in dead {
             self.views.remove(&id);
         }
-        if alive {
+        if alive && !lost_primary {
             Ok(())
         } else {
             Err(Error::other(CLOSED))
@@ -187,6 +202,7 @@ impl ViewHub {
             &self.clipboard_available,
             &self.transfer,
             &self.mic,
+            &self.resources,
             &self.view_only,
             &self.diagnostics,
         ]
@@ -300,7 +316,7 @@ use std::{
     collections::HashMap,
     io::{Error, Result},
     sync::{
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -359,6 +375,35 @@ pub(crate) struct Target {
     password: Zeroizing<String>,
 }
 
+fn ssh_route<'a>(
+    host: &str,
+    saved: Option<&'a str>,
+    session: Option<&'a str>,
+) -> Result<Option<(&'a str, &'a str)>> {
+    match (saved, session) {
+        (None, None) => Ok(None),
+        (owner, Some(id)) if host == "127.0.0.1" && !id.is_empty() => {
+            Ok(Some((owner.unwrap_or_default(), id)))
+        }
+        _ => Err(Error::other("VNC_SSH")),
+    }
+}
+
+#[test]
+fn quick_ssh_routes_require_the_exact_unsaved_session() {
+    assert_eq!(
+        ssh_route("127.0.0.1", None, Some("q")).unwrap(),
+        Some(("", "q"))
+    );
+    assert!(ssh_route("other", None, Some("q")).is_err());
+    assert!(ssh_route("127.0.0.1", Some("h"), None).is_err());
+    assert_eq!(
+        ssh_route("127.0.0.1", Some("h"), Some("s")).unwrap(),
+        Some(("h", "s"))
+    );
+    assert!(ssh_route("other", None, None).unwrap().is_none());
+}
+
 async fn transport(
     ssh: &SshSessions,
     target: &Target,
@@ -374,16 +419,16 @@ async fn transport(
         return Err(invalid());
     }
     let protocol = target.profile.protocol.name();
-    if let Some(host_id) = &target.profile.ssh_host_id {
-        let id = target
-            .ssh_session
-            .as_ref()
-            .ok_or_else(|| Error::other("VNC_SSH"))?;
+    if let Some((host_id, id)) = ssh_route(
+        &target.profile.host,
+        target.profile.ssh_host_id.as_deref(),
+        target.ssh_session.as_deref(),
+    )? {
         let (handle, label) = {
             let sessions = ssh.0.lock().await;
             let session = sessions
                 .get(id)
-                .filter(|session| &session.connection_id == host_id)
+                .filter(|session| session.connection_id == host_id)
                 .ok_or_else(|| Error::other("VNC_SSH"))?;
             (session.handle.clone(), session.host_identity.label())
         };
@@ -696,8 +741,8 @@ async fn run(
     )?)?;
     let mut diag = DiagnosticsTracker::new();
     let mut tick = DiagnosticsTracker::timer();
-    let fb_width = AtomicU16::new(desktop.width);
-    let fb_height = AtomicU16::new(desktop.height);
+    let size = |width: u16, height: u16| (u32::from(width) << 16) | u32::from(height);
+    let framebuffer = AtomicU32::new(size(desktop.width, desktop.height));
     writer.write_all(&request(&desktop, true)).await?;
     let sharing = AtomicBool::new(false);
     let receive = async {
@@ -717,8 +762,7 @@ async fn run(
             let full = match kind {
                 0 => {
                     let (frame, resized) = desktop.update(&mut reader).await?;
-                    fb_width.store(desktop.width, Ordering::Release);
-                    fb_height.store(desktop.height, Ordering::Release);
+                    framebuffer.store(size(desktop.width, desktop.height), Ordering::Release);
                     diag.record_frame();
                     if resized {
                         broadcast_resize(&views, frame, desktop.width, desktop.height)?;
@@ -787,8 +831,8 @@ async fn run(
                         send(packet(10, &ViewOnlyState { view_only: enabled })?)?;
                     }
                     Input::RefreshFrame => {
-                        let w = fb_width.load(Ordering::Acquire);
-                        let h = fb_height.load(Ordering::Acquire);
+                        let dimensions = framebuffer.load(Ordering::Acquire);
+                        let (w, h) = ((dimensions >> 16) as u16, dimensions as u16);
                         bytes.extend(request_rect(w, h, true));
                     }
                     Input::Sharing { enabled } => {
@@ -857,6 +901,9 @@ pub(crate) async fn desktop_open(
     target: Target,
     output: Channel<Response>,
 ) -> std::result::Result<(), String> {
+    if !windows::valid_session_id(&id) {
+        return Err("DESKTOP_WINDOW_INVALID".into());
+    }
     let (tx, input) = mpsc::channel(32);
     let (cancel, cancelled) = oneshot::channel::<TerminationReason>();
     let ack = Arc::new(Notify::new());
@@ -898,6 +945,17 @@ pub(crate) async fn desktop_open(
     let view_only_for_conn = view_only.clone();
     let connection = async {
         let mut target = target;
+        // Registration must precede the first await so a cancelled opener can close the slot.
+        broadcast(
+            &views_for_conn,
+            vec![
+                11,
+                target.profile.preferences.sound as u8,
+                target.profile.preferences.span as u8,
+                (!initial_view_only && target.folder.is_some()) as u8,
+                (!initial_view_only && target.microphone) as u8,
+            ],
+        )?;
         if initial_view_only {
             target.folder = None;
             target.microphone = false;
