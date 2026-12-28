@@ -565,6 +565,11 @@
                     :title="$t('terminalExperience.recording')"
                     :aria-label="$t('terminalExperience.recording')"
                   ></span>
+                  <div
+                    v-if="touchTerminal && isTerminalSession(pane.session)"
+                    :id="'pane-keys-' + pane.session.id"
+                    class="contents"
+                  />
                   <div class="pane-header-actions">
                     <div
                       v-if="isDesktopSession(pane.session)"
@@ -648,6 +653,11 @@
                     <TerminalPaneView
                       :ref="element => registerTerminal(pane.session.id, element)"
                       :session="pane.session"
+                      :key-target="
+                        touchTerminal && pane.split && pane.visible && fitsKeysInHeader(pane.bounds)
+                          ? '#pane-keys-' + pane.session.id
+                          : undefined
+                      "
                       :target="
                         [
                           sessionName(pane.session),
@@ -1697,6 +1707,10 @@ const separatorStyle = (sep: SplitSeparator) => {
 
 const terminalBody = useTemplateRef<HTMLElement>('terminalBody');
 const { width: terminalWidth, height: terminalHeight } = useElementSize(terminalBody);
+// A landscape keyboard can leave a stacked pane with just two rows below its controls.
+const fitsKeysInHeader = (bounds: { width: number; height: number }) =>
+  (terminalHeight.value * bounds.height) / 100 < 190 &&
+  (terminalWidth.value * bounds.width) / 100 >= 760;
 
 let splitDrag: AbortController | undefined;
 const cancelSplitDrag = () => {
