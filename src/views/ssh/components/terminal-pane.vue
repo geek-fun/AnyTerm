@@ -148,6 +148,7 @@
 <script setup lang="ts">
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { useOnline } from '@vueuse/core';
 import { Terminal } from '@xterm/xterm';
 import { SearchAddon } from '@xterm/addon-search';
 import { toast } from 'vue-sonner';
@@ -579,8 +580,32 @@ const enqueue = (
     beforeWrite?.();
     if (!disposed && !disconnected) await invoke(command, { sessionId, ...args });
   });
-  queue = request.catch(() => {});
+  queue = request.catch(error => {
+    // The webview can miss ssh-closed while the OS has suspended it.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!local && /^(SSH_SESSION_NOT_FOUND|SSH_WRITE_FAILED|SSH_RESIZE_FAILED)(:|$)/.test(message))
+      handleClose();
+  });
   return request;
+};
+let inputGeneration = 0;
+watch(
+  () => vault.workspaceLocked,
+  locked => {
+    if (!locked) return;
+    inputGeneration++;
+    capture.clear();
+  },
+  { flush: 'sync' },
+);
+const enqueueInput = (data: string, binary = false, beforeWrite?: () => void) => {
+  // An unlock must not release keys queued behind an earlier, still pending write.
+  const generation = inputGeneration;
+  if (vault.workspaceLocked) return Promise.reject(new Error('INPUT_UNAVAILABLE'));
+  return enqueue(`${backend}_write`, binary ? { data, binary } : { data }, () => {
+    if (vault.workspaceLocked || generation !== inputGeneration) throw new Error('INPUT_CHANGED');
+    beforeWrite?.();
+  });
 };
 const transferProtocol = ref('');
 const transferNotice = ref('');
@@ -680,7 +705,23 @@ const transfers = local
     });
 let exited = false;
 let connectedAt = 0;
-let retry: ReturnType<typeof setTimeout> | undefined;
+const retryPending = ref(false);
+const online = touchTerminal ? useOnline() : undefined;
+const canRetry = computed(
+  () => retryPending.value && !vault.workspaceLocked && online?.value !== false,
+);
+watch(canRetry, (ready, _, onCleanup) => {
+  if (!ready) return;
+  // A background or offline transition postpones the one allowed reattachment.
+  const timer = setTimeout(() => {
+    if (!canRetry.value || disposed || exited || props.session.status !== 'disconnected') return;
+    retryPending.value = false;
+    const host = hosts.connections.find(h => h.id === hostId);
+    if (host && props.session.kind === 'ssh' && sameSshTarget(host, props.session.connection))
+      store.reconnect(sessionId, host, 'retry');
+  }, 2000);
+  onCleanup(() => clearTimeout(timer));
+});
 let unlistenExit: UnlistenFn | undefined;
 const handleClose = () => {
   if (disposed || disconnected) return;
@@ -694,12 +735,7 @@ const handleClose = () => {
     props.session.tmux &&
     (!props.session.retried || Date.now() - connectedAt > 30000)
   ) {
-    retry = setTimeout(() => {
-      if (disposed || exited || props.session.status !== 'disconnected') return;
-      const host = hosts.connections.find(h => h.id === hostId);
-      if (host && props.session.kind === 'ssh' && sameSshTarget(host, props.session.connection))
-        store.reconnect(sessionId, host, 'retry');
-    }, 2000);
+    retryPending.value = true;
   }
   recordingPath.value = '';
   capture.clear();
@@ -746,9 +782,9 @@ const trackInput = (data: string, recordInput = true) => {
   }
 };
 const send = (data: string, recordInput = true) => {
-  if (props.session.status !== 'connected' || transfers?.busy()) return;
+  if (vault.workspaceLocked || props.session.status !== 'connected' || transfers?.busy()) return;
   trackInput(data, recordInput);
-  void enqueue(`${backend}_write`, { data }).catch(() => {});
+  void enqueueInput(data).catch(() => {});
 };
 
 const writeDraft = async (draft: string, run: boolean) => {
@@ -756,7 +792,7 @@ const writeDraft = async (draft: string, run: boolean) => {
   if (!payload || !canPaste()) throw new Error('INPUT_UNAVAILABLE');
   // Check again at the head of the PTY queue. Send the paste and Return atomically,
   // without feeding a targeted draft back through onData or split broadcast.
-  await enqueue(`${backend}_write`, { data: payload + (run ? '\r' : '') }, () => {
+  await enqueueInput(payload + (run ? '\r' : ''), false, () => {
     if (
       !canPaste() ||
       !commandMode.value ||
@@ -877,8 +913,7 @@ const receiveBroadcast = (data: string) => {
   }
 };
 terminal.onBinary(data => {
-  if (!transfers?.busy())
-    void enqueue(`${backend}_write`, { data: btoa(data), binary: true }).catch(() => {});
+  if (!transfers?.busy()) void enqueueInput(btoa(data), true).catch(() => {});
 });
 terminal.onResize(({ cols, rows }) => {
   void enqueue(`${backend}_resize`, { cols, rows }).catch(() => {});
@@ -1012,7 +1047,6 @@ onUnmounted(() => {
   window.removeEventListener('blur', clearModifier);
   highlight.clear();
   shell.dispose();
-  clearTimeout(retry);
   unlistenExit?.();
   window.removeEventListener('terminal-history-cleared', refreshHistory);
   transfers?.dispose();
@@ -1093,6 +1127,37 @@ onMounted(async () => {
       unlistenRecording();
       return;
     }
+    listenersReady.value = true;
+  } catch (error) {
+    reportOpenError(error);
+  }
+});
+
+const reportOpenError = (error: unknown) => {
+  if (disposed) return;
+  startupOutput.length = 0;
+  const detail = !isTauri()
+    ? t(local ? 'localTerminal.desktopRequired' : 'sessions.desktopRequired')
+    : local
+      ? t(
+          String(error) === 'LOCAL_SHELL_NOT_FOUND'
+            ? 'localTerminal.shellMissing'
+            : 'localTerminal.openFailed',
+        )
+      : String(error).startsWith('TMUX_')
+        ? t('continuity.gone')
+        : sshErrorText(error, (key, values) => t(key, values ?? {}));
+  store.update(sessionId, 'error', { error: detail });
+  terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
+};
+
+// Restoring a layout mounts panes even when their saved credentials are still locked.
+const listenersReady = ref(false);
+const readyToOpen = computed(() => listenersReady.value && !vault.workspaceLocked);
+const openSession = async () => {
+  if (!readyToOpen.value || disposed) return;
+  try {
+    fit();
     const dimensions = { sessionId, cols: terminal.cols, rows: terminal.rows };
     let connect: Promise<string | undefined>;
     if (props.session.kind === 'local') {
@@ -1152,25 +1217,12 @@ onMounted(async () => {
     startupOutput.length = 0;
     void enqueue(`${backend}_resize`, { cols: terminal.cols, rows: terminal.rows }).catch(() => {});
   } catch (error) {
-    if (disposed) return;
-    startupOutput.length = 0;
-    const detail = !isTauri()
-      ? t(local ? 'localTerminal.desktopRequired' : 'sessions.desktopRequired')
-      : local
-        ? t(
-            String(error) === 'LOCAL_SHELL_NOT_FOUND'
-              ? 'localTerminal.shellMissing'
-              : 'localTerminal.openFailed',
-          )
-        : String(error).startsWith('TMUX_')
-          ? t('continuity.gone')
-          : sshErrorText(error, (key, values) => t(key, values ?? {}));
-    store.update(sessionId, 'error', { error: detail });
-    terminal.writeln(`\r\n\x1b[31m${detail}\x1b[0m`);
+    reportOpenError(error);
   } finally {
     authentication?.finish();
   }
-});
+};
+watch(readyToOpen, openSession, { once: true, flush: 'post' });
 </script>
 
 <style scoped>
