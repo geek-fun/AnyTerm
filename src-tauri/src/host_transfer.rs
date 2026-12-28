@@ -706,53 +706,63 @@ pub(crate) async fn import_host_records(
     Ok(hosts)
 }
 
-#[tauri::command]
-pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String> {
-    let archive = storage::blocking(app.clone(), |storage| {
-        let hosts = storage.host_records()?;
-        if hosts.len() > MAX_HOSTS {
-            return Err(TOO_LARGE);
-        }
-        let mut conn_ids = HashMap::new();
-        let mut usernames = HashMap::new();
-        let mut conn_index = 0usize;
-        for host in &hosts {
-            for conn in &host.connections {
-                if conn.repair_issue.is_some() {
-                    return Err("CONNECTION_NEEDS_REPAIR");
-                }
-                conn_index += 1;
-                conn_ids.insert(conn.id.clone(), format!("c{conn_index}"));
-                if conn.protocol == ConnectionProtocol::Ssh {
-                    let target = HostTarget {
-                        host: conn.effective_host.clone(),
-                        port: conn.port,
-                        username: conn.username.clone(),
-                        secret_id: conn.secret_id.clone(),
-                        auth_method: conn.auth_method,
-                        identity_file: conn.identity_file.clone(),
-                        agent_socket: conn.agent_socket.clone(),
-                        agent_identity: conn.agent_identity.clone(),
-                        route_hops: conn.route_hops.clone(),
-                        use_system_proxy: conn.use_system_proxy,
-                        keepalive_seconds: conn.keepalive_seconds,
-                    };
-                    usernames.insert(conn.id.clone(), storage.export_username(&target)?);
-                } else {
-                    usernames.insert(conn.id.clone(), conn.username.clone());
-                }
+fn host_archive(storage: &storage::Storage) -> Result<Archive, &'static str> {
+    let hosts = storage.host_records()?;
+    if hosts.len() > MAX_HOSTS {
+        return Err(TOO_LARGE);
+    }
+    let mut conn_ids = HashMap::new();
+    let mut usernames = HashMap::new();
+    let mut conn_index = 0usize;
+    for host in &hosts {
+        for conn in &host.connections {
+            if conn.repair_issue.is_some() {
+                return Err("CONNECTION_NEEDS_REPAIR");
+            }
+            conn_index += 1;
+            conn_ids.insert(conn.id.clone(), format!("c{conn_index}"));
+            if conn.protocol == ConnectionProtocol::Ssh {
+                let target = HostTarget {
+                    host: conn.effective_host.clone(),
+                    port: conn.port,
+                    username: conn.username.clone(),
+                    secret_id: conn.secret_id.clone(),
+                    auth_method: conn.auth_method,
+                    identity_file: conn.identity_file.clone(),
+                    agent_socket: conn.agent_socket.clone(),
+                    agent_identity: conn.agent_identity.clone(),
+                    route_hops: conn.route_hops.clone(),
+                    use_system_proxy: conn.use_system_proxy,
+                    keepalive_seconds: conn.keepalive_seconds,
+                };
+                usernames.insert(conn.id.clone(), storage.export_username(&target)?);
+            } else {
+                usernames.insert(conn.id.clone(), conn.username.clone());
             }
         }
-        let portable = hosts
-            .into_iter()
-            .enumerate()
-            .map(|(index, host)| {
-                PortableHost::from_host_record(host, (index + 1).to_string(), &conn_ids, &usernames)
-            })
-            .collect();
-        Ok(Archive::new_unified(portable))
-    })
-    .await?;
+    }
+    let portable = hosts
+        .into_iter()
+        .enumerate()
+        .map(|(index, host)| {
+            PortableHost::from_host_record(host, (index + 1).to_string(), &conn_ids, &usernames)
+        })
+        .collect();
+    let archive = Archive::new_unified(portable);
+    archive.validate()?;
+    Ok(archive)
+}
+
+#[cfg(test)]
+pub(crate) fn check_roundtrip(storage: &storage::Storage) -> Result<(), &'static str> {
+    let data = serde_json::to_vec(&host_archive(storage)?).unwrap();
+    let archive: Archive = serde_json::from_slice(&data).unwrap();
+    archive.validate()
+}
+
+#[tauri::command]
+pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String> {
+    let archive = storage::blocking(app.clone(), |storage| host_archive(storage)).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = file_dialog(&app)
             .add_filter("AnyTerm", &["json"])

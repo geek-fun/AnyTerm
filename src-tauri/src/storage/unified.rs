@@ -1665,6 +1665,15 @@ impl Storage {
             params![target_host_id, next_override, connection_id],
         )
         .map_err(|_| DB_ERROR)?;
+        // An addressless host is valid only while every connection overrides it.
+        // Preserve the last effective address and all source metadata atomically.
+        tx.execute(
+            "UPDATE host_records SET address = ?2
+             WHERE id = ?1 AND trim(address) = ''
+             AND NOT EXISTS (SELECT 1 FROM connections WHERE host_id = ?1)",
+            params![conn.host_id, conn.effective_host],
+        )
+        .map_err(|_| DB_ERROR)?;
         tx.execute(
             "UPDATE host_records SET revision = revision + 1, updated_at = unixepoch()
              WHERE id IN (?1, ?2)",
@@ -2289,6 +2298,36 @@ mod tests {
         storage::{open_db, DB_FILENAME},
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn moving_last_override_preserves_an_importable_source_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = make_storage(&dir, &MemoryKeychain::default());
+        storage.db.execute_batch(
+            "INSERT INTO host_records(id,name,address) VALUES('source','Source',''),('target','Target','target.example.test');
+             INSERT INTO connections(id,host_id,protocol,port,username,host_override) VALUES ('a','source','ssh',22,'ops','override.example.test');"
+        ).unwrap();
+        let source = storage.host_record("source").unwrap();
+        storage.save_host_record(source, &[]).unwrap();
+        crate::host_transfer::check_roundtrip(&storage).expect("before move");
+        let before = storage.connection_record("a").unwrap().revision;
+        crate::hosts::verify_revisions(&storage, "a", &[], &[before]).unwrap();
+        storage
+            .move_connection_to_host("a", "target", true)
+            .unwrap();
+        let source = storage.host_record("source").unwrap();
+        assert_eq!(source.address, "override.example.test");
+        assert!(source.connections.is_empty());
+        assert_eq!(
+            storage.connection_record("a").unwrap().effective_host,
+            "override.example.test"
+        );
+        crate::host_transfer::check_roundtrip(&storage).expect("after move");
+        assert_eq!(
+            crate::hosts::verify_revisions(&storage, "a", &[], &[before]),
+            Err("SSH_TARGET_CHANGED")
+        );
+    }
 
     fn make_storage(dir: &tempfile::TempDir, keychain: &MemoryKeychain) -> Storage {
         Storage {

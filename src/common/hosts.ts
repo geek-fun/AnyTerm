@@ -208,6 +208,66 @@ export const connectionToSshConnection = (host: HostRecord, conn: ConnectionReco
   };
 };
 
+// Keep a snapshot of each hop. A saved ID can survive an address or account edit.
+export const savedSshTarget = (
+  host: HostRecord,
+  connection: ConnectionRecord,
+  hosts: readonly HostRecord[],
+  secrets: readonly Secret[],
+) => {
+  const summary = buildTargetSummary(host, connection, hosts, secrets);
+  const jumps = (connection.routeHops ?? []).map(id => {
+    for (const owner of hosts) {
+      const hop = owner.connections.find(item => item.id === id && item.protocol === 'ssh');
+      if (hop && !hop.repairIssue)
+        return {
+          connection: connectionToSshConnection(owner, hop),
+          revision: hop.revision,
+          account: connectionAccount(hop, secrets),
+        };
+    }
+    return null;
+  });
+  return {
+    kind: 'ssh' as const,
+    connection: connectionToSshConnection(host, connection),
+    hostId: host.id,
+    hostName: host.name,
+    environment: host.environment ?? null,
+    connectionLabel: connection.label,
+    effectiveEndpoint: summary.effectiveEndpoint,
+    routeSummary: summary.routeSummary,
+    account: summary.account,
+    revisions: [...jumps.map(hop => hop?.revision ?? -1), connection.revision],
+    jumps,
+  };
+};
+
+type SshSnapshot = Pick<ReturnType<typeof savedSshTarget>, 'connection'> &
+  Partial<Pick<ReturnType<typeof savedSshTarget>, 'jumps' | 'account' | 'environment'>> & {
+    username?: string;
+  };
+
+export const matchesSshTarget = (session: SshSnapshot, target: SshSnapshot) => {
+  const account = session.username || session.account;
+  const jumps = session.jumps ?? [];
+  return (
+    sameSshTarget(session.connection, target.connection) &&
+    (!account || !target.account || account === target.account) &&
+    (session.environment ?? null) === (target.environment ?? null) &&
+    jumps.length === (target.jumps?.length ?? 0) &&
+    jumps.every((hop, i) => {
+      const next = target.jumps?.[i];
+      return (
+        hop &&
+        next &&
+        hop.account === next.account &&
+        sameSshTarget(hop.connection, next.connection)
+      );
+    })
+  );
+};
+
 export const legacyConnectionToHostRecord = (conn: Connection): HostRecord => {
   const id = conn.id ?? '';
   const hostId = conn.hostId ?? id;

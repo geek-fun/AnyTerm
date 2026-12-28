@@ -552,3 +552,205 @@ test('closing a pending desktop before native registration releases the late ses
   await page.evaluate(() => window.anytermFixture.desktopPacket([11, 0, 0, 0, 0]));
   await expect.poll(() => calls(page, 'desktop_close')).toHaveLength(2);
 });
+
+test('manual SSH reconnect reattaches an ordinary Files tab exactly once', async ({ page }) => {
+  await start(page);
+  await page.evaluate(installFileFixture);
+  await page.getByRole('button', { name: 'Open SFTP', exact: true }).click();
+  await expect(page.locator('.file-target-bar')).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
+  await tabs(page).first().click();
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+  await expect.poll(() => sshIds(page)).toHaveLength(2);
+  await page.getByRole('button', { name: 'Open SFTP', exact: true }).click();
+  await expect(page.locator('.file-target-bar')).toBeVisible();
+  const [original, replacement] = await sshIds(page);
+  expect(await calls(page, 'sftp_attach')).toEqual([
+    { tab: expect.any(String), sessionId: original },
+    { tab: expect.any(String), sessionId: replacement },
+  ]);
+});
+test('tmux reconnect preserves the SFTP draft through a failed attachment and retry', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'anyterm.workspaceLayout.v2',
+      JSON.stringify({
+        version: 2,
+        activeId: 'a',
+        tabs: [{ tree: 'a', focusedId: 'a' }],
+        panes: [
+          {
+            id: 'a',
+            kind: 'ssh',
+            connectionId: 'host-1',
+            tmux: { id: 7, server: 123, created: 123456 },
+          },
+        ],
+      }),
+    ),
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Restore and connect' }).click();
+  await page.evaluate(installFileFixture);
+  await page.getByRole('button', { name: 'Open SFTP', exact: true }).click();
+  await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
+  const input = page.getByRole('textbox', { name: 'Remote file editor' });
+  await input.fill('preserve this change');
+  await defer(page, 'sftp_attach');
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
+  await expect.poll(() => sshIds(page)).toHaveLength(2);
+  await expect.poll(() => calls(page, 'sftp_attach')).toHaveLength(2);
+  const editor = page.getByRole('dialog', { name: 'Remote file editor' });
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await expect(input).toHaveText('preserve this change');
+  await settle(page, 'sftp_attach', 'SFTP_SESSION_CLOSED');
+  await expect(save).toBeDisabled();
+  await editor.getByRole('button', { name: 'Retry' }).click();
+  await expect(save).toBeEnabled();
+  expect(await calls(page, 'sftp_attach')).toHaveLength(3);
+  await expect(input).toHaveText('preserve this change');
+  expect(await calls(page, 'sftp_save_text')).toHaveLength(0);
+  await save.click();
+  await expect.poll(() => calls(page, 'sftp_save_text')).toHaveLength(1);
+});
+test('a new split uses the edited address and the first pane keeps its original address', async ({
+  page,
+}) => {
+  await start(page);
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit host' });
+  await edit.locator('#host-address').fill('new.example.test');
+  await edit.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(edit).toBeHidden();
+  await tabs(page).click();
+  await split(page);
+  await expect.poll(() => sshIds(page)).toHaveLength(2);
+  await expect(page.locator('.session-target-endpoint')).toContainText('new.example.test');
+  await page.locator('.terminal-pane[data-kind=ssh]').first().click();
+  await expect(page.locator('.session-target-endpoint')).toContainText('ssh.example.test');
+});
+test('a desktop can explicitly reconnect through the replacement SSH login', async ({ page }) => {
+  await launchHosts(page, true);
+  await page.locator('#host-launch-Studio-ssh').click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await defer(page, 'desktop_open');
+  await split(page, 'Open Desktop alongside');
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]));
+  await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
+  await settle(page, 'desktop_open', 'VNC_SSH');
+  await page.locator('.terminal-pane[data-kind=ssh]:visible').click();
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+  await expect.poll(() => sshIds(page)).toHaveLength(2);
+  const el = page.locator('.setup:visible');
+  await expect(el.locator('select').first()).toHaveValue((await sshIds(page))[1], {
+    timeout: 3500,
+  });
+  const submit = el.locator('button[type=submit]');
+  await expect(submit).toBeEnabled();
+  expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  await defer(page, 'desktop_open');
+  await submit.click();
+  await expect
+    .poll(() => calls(page, 'desktop_open'))
+    .toMatchObject([
+      { target: { sshSession: (await sshIds(page))[0] } },
+      { target: { sshSession: (await sshIds(page))[1] } },
+    ]);
+});
+test.describe('tablet', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
+    viewport: { width: 834, height: 1050 },
+  });
+  test('locked vault must cover open SFTP editor', async ({ page }) => {
+    await page.addInitScript(installDesktopFixture, { hasVaultPassword: true });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Connect to Example host' }).tap();
+    await page.evaluate(installFileFixture);
+    await page.getByRole('button', { name: 'Session tools' }).tap();
+    await page.getByRole('menuitem', { name: 'Open SFTP', exact: true }).tap();
+    await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
+    const input = page.getByRole('textbox', { name: 'Remote file editor' });
+    await input.fill('synthetic content');
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await page.evaluate(() => {
+      const vis = (v: boolean) => {
+        Object.defineProperty(document, 'hidden', { value: v, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      vis(true);
+      window.anytermFixture.lockVault();
+      vis(false);
+    });
+    await expect(page.locator('#vault-passphrase')).toBeVisible();
+    await expect(input).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.remote-editor .cm-content')).toBeHidden();
+    await expect(page.locator('#vault-passphrase')).toBeVisible();
+    await page.locator('#vault-passphrase').fill('test fixture passphrase');
+    await page.getByRole('button', { name: 'Unlock vault' }).tap();
+    await expect(input).toHaveText('synthetic content');
+    await expect(input).toBeVisible();
+    expect(await calls(page, 'sftp_save_text')).toHaveLength(0);
+  });
+});
+
+test('editing the SSH host must not send a new desktop through the old machine', async ({
+  page,
+}) => {
+  await launchHosts(page, true);
+  await page.locator('#host-launch-Studio-ssh').click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  const [oldSession] = await sshIds(page);
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Studio' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit host' });
+  await edit.locator('#host-address').fill('replacement.example.test');
+  await edit.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(edit).toBeHidden({ timeout: 3000 });
+  await defer(page, 'desktop_open');
+  await page.locator('#host-launch-Studio-rdp').click();
+  const desktopRoutes = async () => {
+    const requests = (await calls(page, 'desktop_open')) as { target: { sshSession?: string } }[];
+    return requests.map(request => request.target.sshSession);
+  };
+  await expect(page.getByRole('dialog')).toBeVisible({ timeout: 3500 });
+  expect(await desktopRoutes()).not.toContain(oldSession);
+});
+
+test('a destination conflict requires a fresh upload instead of retrying a stale snapshot', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    initialTransfers: [
+      {
+        id: 'conflict',
+        hostId: 'host-1',
+        host: 'example.test',
+        direction: 'upload',
+        status: 'failed',
+        local: '/local/note',
+        remote: '/remote/note',
+        bytes: 10,
+        total: 10,
+        uncertain: false,
+        error: 'SFTP_DESTINATION_CHANGED',
+      },
+    ],
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Transfers', exact: true }).click();
+  await expect(page.getByText(/start a new upload/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Discard partial/ })).toBeEnabled();
+});

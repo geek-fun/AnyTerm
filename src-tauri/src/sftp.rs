@@ -39,23 +39,37 @@ struct Host {
 
 #[derive(Default)]
 pub(crate) struct Runtime {
-    browsers: Mutex<HashMap<String, Host>>,
+    browsers: Mutex<HashMap<String, (Host, crate::hosts::HostIdentity)>>,
     queue: Mutex<queue::Queue>,
 }
 
-async fn browser(runtime: &Runtime, tab: &str) -> Result<Host, String> {
+fn require_file_access(app: &AppHandle) -> Result<(), String> {
+    // Do not let a foreground request reuse a retained SSH transport while locked.
+    #[cfg(mobile)]
+    crate::storage::with(app, |storage| storage.require_unlocked()).map_err(str::to_owned)?;
+    #[cfg(desktop)]
+    let _ = app;
+    Ok(())
+}
+
+async fn browser(app: &AppHandle, runtime: &Runtime, tab: &str) -> Result<Host, String> {
+    require_file_access(app)?;
     runtime
         .browsers
         .lock()
         .await
         .get(tab)
-        .cloned()
+        .map(|(host, _)| host.clone())
         .ok_or_else(|| "SFTP_SESSION_CLOSED".into())
 }
 
 async fn live_host(sessions: &SshSessions, session_id: &str) -> Result<Host, String> {
     let sessions = sessions.0.lock().await;
     let session = sessions.get(session_id).ok_or("SFTP_SESSION_CLOSED")?;
+    file_host(session)
+}
+
+fn file_host(session: &crate::SshSession) -> Result<Host, String> {
     Ok(Host {
         id: session.connection_id.clone(),
         label: session.host_identity.label(),
@@ -278,13 +292,26 @@ pub(crate) async fn write_text_for_session(
 
 #[tauri::command]
 pub(crate) async fn sftp_attach(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     sessions: State<'_, SshSessions>,
     tab: String,
     session_id: String,
 ) -> Result<(), String> {
-    let host = live_host(&sessions, &session_id).await?;
-    runtime.browsers.lock().await.insert(tab, host);
+    require_file_access(&app)?;
+    let (host, identity) = {
+        let sessions = sessions.0.lock().await;
+        let session = sessions.get(&session_id).ok_or("SFTP_SESSION_CLOSED")?;
+        (file_host(session)?, session.host_identity.clone())
+    };
+    let mut browsers = runtime.browsers.lock().await;
+    // The editor's draft and revision belong to the original transport identity.
+    if let Some((original, bound)) = browsers.get(&tab) {
+        if original.id != host.id || bound != &identity {
+            return Err("SFTP_RECONNECT_REQUIRED".into());
+        }
+    }
+    browsers.insert(tab, (host, identity));
     Ok(())
 }
 
@@ -312,11 +339,12 @@ pub(crate) struct Directory {
 
 #[tauri::command]
 pub(crate) async fn sftp_list(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     tab: String,
     path: Option<String>,
 ) -> Result<Directory, String> {
-    let host = browser(&runtime, &tab).await?;
+    let host = browser(&app, &runtime, &tab).await?;
     let sftp = connect(&host).await?;
     let path = match path {
         Some(path) => checked_path(&path)?.to_owned(),
@@ -361,11 +389,12 @@ pub(crate) enum Change {
 
 #[tauri::command]
 pub(crate) async fn sftp_change(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     tab: String,
     change: Change,
 ) -> Result<(), String> {
-    let host = browser(&runtime, &tab).await?;
+    let host = browser(&app, &runtime, &tab).await?;
     let sftp = connect(&host).await?;
     let path = match &change {
         Change::Mkdir { path }
@@ -420,23 +449,25 @@ pub(crate) struct Document {
 
 #[tauri::command]
 pub(crate) async fn sftp_read_text(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     tab: String,
     path: String,
 ) -> Result<Document, String> {
-    let host = browser(&runtime, &tab).await?;
+    let host = browser(&app, &runtime, &tab).await?;
     copy::read_document(&host, checked_path(&path)?).await
 }
 
 #[tauri::command]
 pub(crate) async fn sftp_save_text(
+    app: AppHandle,
     runtime: State<'_, Runtime>,
     tab: String,
     path: String,
     text: String,
     revision: String,
 ) -> Result<Document, String> {
-    let host = browser(&runtime, &tab).await?;
+    let host = browser(&app, &runtime, &tab).await?;
     checked_path(&path)?;
     let _reservation = runtime.queue.lock().await.reserve_write(&host, &path)?;
     copy::save_document(&host, &path, text, revision).await

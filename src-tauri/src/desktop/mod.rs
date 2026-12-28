@@ -405,6 +405,7 @@ fn quick_ssh_routes_require_the_exact_unsaved_session() {
 }
 
 async fn transport(
+    app: &AppHandle,
     ssh: &SshSessions,
     target: &Target,
 ) -> Result<(Stream, String, Option<std::net::TcpStream>)> {
@@ -424,11 +425,23 @@ async fn transport(
         target.profile.ssh_host_id.as_deref(),
         target.ssh_session.as_deref(),
     )? {
+        // An edited saved login keeps its ID. Compare the authenticated user,
+        // destination and ordered jumps before opening the loopback channel.
+        let expected = if host_id.is_empty() {
+            None
+        } else {
+            Some(crate::hosts::review_identity(app, host_id).map_err(|_| Error::other("VNC_SSH"))?)
+        };
         let (handle, label) = {
             let sessions = ssh.0.lock().await;
             let session = sessions
                 .get(id)
-                .filter(|session| session.connection_id == host_id)
+                .filter(|session| {
+                    session.connection_id == host_id
+                        && expected
+                            .as_ref()
+                            .is_none_or(|identity| identity == &session.host_identity)
+                })
                 .ok_or_else(|| Error::other("VNC_SSH"))?;
             (session.handle.clone(), session.host_identity.label())
         };
@@ -984,7 +997,7 @@ pub(crate) async fn desktop_open(
                 .await
                 .map_err(Error::other)?;
         }
-        let (stream, endpoint, observer) = timeout(CONNECT_TIMEOUT, transport(&ssh, &target))
+        let (stream, endpoint, observer) = timeout(CONNECT_TIMEOUT, transport(&app, &ssh, &target))
             .await
             .map_err(|_| Error::other("VNC_TIMEOUT"))??;
         match target.profile.protocol {

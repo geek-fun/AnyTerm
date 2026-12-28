@@ -1,6 +1,8 @@
 import { enqueueDesktopInput, type InputEvent } from '@/views/ssh/components/desktop/protocol';
 import {
   buildTargetSummary,
+  savedSshTarget,
+  matchesSshTarget,
   defaultDesktopPreferences,
   effectiveHostAddress,
   evaluateShellTargetContext,
@@ -306,4 +308,28 @@ test('desktop input coalesces motion without losing button transitions and bound
   expect(enqueueDesktopInput(queue, Array(1021).fill(key))).toBe(true);
   expect(enqueueDesktopInput(queue, [key])).toBe(false);
   expect(queue).toHaveLength(1024);
+});
+
+test('saved SSH reuse checks the resolved account, route and jump snapshots', () => {
+  const host = makeHost();
+  const connection = host.connections[0];
+  const jump = { ...connection, id: 'gateway', hostId: 'jump', username: 'relay' };
+  const gateway = { ...host, id: 'jump', address: 'jump.example.test', connections: [jump] };
+  connection.routeHops = ['gateway'];
+  const target = () => savedSshTarget(host, connection, [host, gateway], []);
+  const original = target();
+  host.name = 'A renamed host';
+  expect(matchesSshTarget(original, target())).toBe(true);
+  expect(matchesSshTarget({ ...original, username: 'different' }, target())).toBe(false);
+  gateway.address = 'other.example.test';
+  expect(matchesSshTarget(original, target())).toBe(false);
+  gateway.address = 'jump.example.test';
+  jump.username = 'admin';
+  expect(matchesSshTarget(original, target())).toBe(false);
+  jump.username = 'relay';
+  connection.useSystemProxy = true;
+  expect(matchesSshTarget(original, target())).toBe(false);
+  connection.useSystemProxy = false;
+  connection.routeHops = [];
+  expect(matchesSshTarget(original, target())).toBe(false);
 });

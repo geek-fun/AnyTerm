@@ -165,6 +165,7 @@ struct ConnectArgs {
     connection_id: String,
     #[serde(default)]
     quick_target: Option<hosts::HostTarget>,
+    expected_revisions: Option<Vec<i64>>,
     cols: u32,
     rows: u32,
 }
@@ -419,6 +420,7 @@ async fn ssh_connect(
         session_id,
         connection_id,
         quick_target,
+        expected_revisions,
         cols,
         rows,
     } = args;
@@ -426,7 +428,7 @@ async fn ssh_connect(
     let hops = if let Some(target) = quick_target {
         hosts::authentication(&app, None, target.normalized()).await?
     } else {
-        hosts::saved_session(&app, connection_id.clone()).await?
+        hosts::saved_session(&app, connection_id.clone(), expected_revisions).await?
     };
     let close = ShellClose {
         app: app.clone(),

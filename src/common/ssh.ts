@@ -84,6 +84,7 @@ const authErrors: Record<string, string> = {
   SSH_AGENT_EMPTY: 'agentEmpty',
   SSH_AGENT_IDENTITY_MISSING: 'agentIdentityMissing',
   SSH_AGENT_SIGN_FAILED: 'agentSignFailed',
+  SSH_TARGET_CHANGED: 'targetChanged',
   SSH_AUTH_CANCELLED: 'cancelled',
   SSH_AUTH_EXPIRED: 'expired',
   SSH_OTP_INVALID: 'otpInvalid',

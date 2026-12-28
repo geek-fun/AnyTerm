@@ -521,7 +521,7 @@ export const enUS = {
       SFTP_EDITOR_UTF8: 'The editor supports UTF-8 text files.',
       SFTP_INVALID_PERMISSIONS: 'The file has no supported permissions.',
       SFTP_DESTINATION_CHANGED:
-        'The remote file changed concurrently while transferring. Reload or review the destination before overwriting.',
+        'The remote file changed. Review the destination, then start a new upload from Files.',
       SFTP_METADATA_UNSUPPORTED:
         'The server could not preserve file permissions on the staging file. Replacement was stopped.',
       SFTP_RESULT_UNCERTAIN:
@@ -660,6 +660,7 @@ export const enUS = {
     moveConnection: 'Move connection to another host',
     moveTargetHost: 'Destination host',
     keepEffectiveAddress: 'Keep current effective address ({address})',
+    moveRetainsAddress: '{host} will keep {address} as its default address after the move.',
     movePreservesId: 'Preserves connection ID, forwarding rules, and grants.',
     moveTrustNotice: 'Inheriting the new host address will change the server identity pin scope.',
     saveAndConnect: 'Save and connect ({target})',
@@ -797,6 +798,7 @@ export const enUS = {
     agentEmpty: 'The SSH agent has no supported keys. Load a key and try again.',
     agentIdentityMissing:
       'The selected key is missing from the SSH agent. Load it or select another key.',
+    targetChanged: 'The connection changed. Check the host and account before reconnecting.',
     agentSignFailed: 'The SSH agent could not sign with the selected key.',
     none: 'None',
     verifyIdentity: 'Verify your identity',

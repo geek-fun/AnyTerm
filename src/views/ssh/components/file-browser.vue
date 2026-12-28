@@ -40,11 +40,16 @@ import {
   type RemoteEntry,
 } from '@/common/sftp';
 import type { TargetContextMatch } from '@/common/hosts';
+import { useVaultStore } from '@/store/vaultStore';
 import { useLang } from '@/lang';
 const RemoteEditor = defineAsyncComponent(() => import('./remote-editor.vue'));
 
+defineOptions({ inheritAttrs: false });
 const props = defineProps<{
   tab: FileTab;
+  offline?: boolean;
+  attachmentError?: string;
+  retryable?: boolean;
   active: boolean;
   cwd?: string;
   requestedFile?: { path: string };
@@ -53,7 +58,9 @@ const props = defineProps<{
   environment?: string | null;
   shellContext?: TargetContextMatch;
 }>();
-const emit = defineEmits<{ 'configure-host': [hintHost: string] }>();
+const emit = defineEmits<{ retry: []; 'configure-host': [hintHost: string] }>();
+const vault = useVaultStore();
+const blocked = computed(() => props.offline || vault.workspaceLocked);
 const { t, te, locale } = useLang();
 const describe = (error: unknown) => sftpError(error, key => (te(key) ? t(key) : key));
 const { transfers, load } = useTransfers();
@@ -95,7 +102,7 @@ const fullPath = (name: string) => `${(path.value ?? '').replace(/\/$/, '')}/${n
 const args = computed(() => ({ tab: props.tab.id }));
 
 const browse = async (target?: string) => {
-  if (pending.value) return;
+  if (blocked.value || pending.value) return;
   attemptedPath.value = target;
   pending.value = true;
   error.value = '';
@@ -126,6 +133,7 @@ const toggleBookmark = async () => {
 };
 
 const transfer = async (command: 'transfer_upload' | 'transfer_download', payload: object) => {
+  if (blocked.value) return;
   if (!path.value || pending.value || staging.value) return;
   staging.value = true;
   error.value = '';
@@ -147,7 +155,7 @@ const hintDisplay = computed(() =>
 const confirmedTargetKey = ref('');
 const targetContextKey = computed(
   () =>
-    `${props.tab.id}:${actualTargetLabel.value}:${props.shellContext?.state ?? 'matched'}:${hintDisplay.value}`,
+    `${props.tab.id}:${props.tab.sessionId}:${blocked.value}:${actualTargetLabel.value}:${props.shellContext?.state ?? 'matched'}:${hintDisplay.value}`,
 );
 const requiresWriteConfirm = computed(
   () =>
@@ -156,6 +164,7 @@ const requiresWriteConfirm = computed(
 );
 const pendingConfirmedAction = ref<(() => void) | null>(null);
 const confirmDestination = () => {
+  if (blocked.value) return;
   confirmedTargetKey.value = targetContextKey.value;
   const run = pendingConfirmedAction.value;
   pendingConfirmedAction.value = null;
@@ -165,6 +174,7 @@ const cancelDestinationConfirm = () => {
   pendingConfirmedAction.value = null;
 };
 const guardWrite = (operation: () => void) => {
+  if (blocked.value) return;
   if (requiresWriteConfirm.value) {
     pendingConfirmedAction.value = operation;
     return;
@@ -241,6 +251,7 @@ const focusBack = (event: Event) => {
   else root.value?.focus();
 };
 const applyChange = async () => {
+  if (blocked.value) return;
   const operation = action.value;
   if (
     !operation ||
@@ -320,6 +331,12 @@ watch(
   followTerminal,
   { flush: 'post' },
 );
+watch(
+  () => props.offline,
+  (offline, previous) => {
+    if (previous && !offline) void browse(path.value);
+  },
+);
 let unmounted = false;
 let stopDrag: (() => void) | undefined;
 onMounted(async () => {
@@ -368,8 +385,16 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <div v-if="offline" class="flex items-center gap-2 p-2 text-sm" role="status">
+    {{ attachmentError || t('sessions.status.connecting') }}
+    <Button v-if="retryable" variant="outline" size="sm" @click="emit('retry')">{{
+      t('common.retry')
+    }}</Button>
+  </div>
   <section
+    v-bind="$attrs"
     ref="root"
+    :inert="blocked"
     class="file-browser"
     tabindex="-1"
     :aria-label="t('files.forHost', { name: tab.name })"
@@ -668,11 +693,15 @@ onUnmounted(() => {
     />
     <RemoteEditor
       v-if="editorEnabled"
+      :blocked="blocked"
+      :attachment-error="attachmentError"
+      :retryable="retryable"
       :path="editPath"
       :tab="tab.id"
       :effective-endpoint="actualTargetLabel"
       :route-summary="routeSummary"
       :guard-write="guardWrite"
+      @retry="emit('retry')"
       @close="editPath = ''"
       @close-auto-focus="focusBack"
       @saved="browse(path)"
