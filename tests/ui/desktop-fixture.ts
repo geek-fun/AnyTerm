@@ -52,6 +52,7 @@ export const installDesktopFixture = ({
     | undefined,
   hardenedVault = false,
   freshVault = false,
+  deferVaultStatus = false,
   autoUnlockError = null as string | null,
   hasVaultPassword = hardenedVault,
   hasRecovery = false,
@@ -783,6 +784,8 @@ export const installDesktopFixture = ({
       streamMarkdownResponse = cfg.markdown ?? null;
     },
   };
+
+  if (deferVaultStatus) window.anytermFixture.defer('vault_status');
 
   Object.assign(window, {
     isTauri: true,

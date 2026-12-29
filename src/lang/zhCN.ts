@@ -1825,7 +1825,7 @@ export const zhCN = {
     incorrectMaster: '主密码不正确，请重试。',
     confirmReveal: '显示 15 秒',
     revealing: '显示 15 秒后自动隐藏',
-    needsMaster: '请先在设置中设置主密码，再查看已保存的密码。',
+    needsMaster: '请先在「设置 → 凭据保险库」中设置主密码，再查看已保存的密码。',
     secret: '密钥',
     verify: '验证',
     edit: '修改密钥',

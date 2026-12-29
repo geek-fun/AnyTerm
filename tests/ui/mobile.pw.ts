@@ -188,7 +188,12 @@ test.describe('tablet', () => {
     const show = editor.getByRole('button', { name: 'Show saved password' });
     const field = editor.getByLabel('Password', { exact: true });
     await expect(field).toHaveAccessibleDescription('Saved');
-    expect((await show.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    const change = editor.getByRole('button', { name: 'Change password' });
+    for (const action of [show, change]) {
+      const bounds = (await action.boundingBox())!;
+      expect(Math.min(bounds.width, bounds.height)).toBeGreaterThanOrEqual(44);
+      await expect(action).toHaveText('');
+    }
     await show.tap();
     await editor.getByLabel('Master password').fill('test fixture passphrase');
     await editor.getByRole('button', { name: 'Show for 15 seconds' }).tap();
