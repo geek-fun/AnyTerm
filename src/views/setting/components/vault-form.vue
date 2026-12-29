@@ -52,6 +52,7 @@ const needsPassword = computed(() => {
 const existingPassword = computed(
   () => props.action === 'unlock' || (props.action === 'mode' && vault.status?.hasPassphrase),
 );
+const ruleError = computed(() => !existingPassword.value && error.value === 'vault.passphraseHelp');
 const actions = computed(() => ({
   setup: hasInput.value ? 'vault.create' : 'vault.generate',
   recover: 'vault.chooseRecovery',
@@ -183,6 +184,15 @@ const submit = async () => {
               : 'vault.passphrase',
           )
         }}</Label>
+        <p
+          v-if="!existingPassword"
+          :id="helpId"
+          class="hint"
+          :class="{ 'hint-invalid': ruleError }"
+          :role="ruleError ? 'alert' : undefined"
+        >
+          {{ $t('vault.passphraseHelp') }}
+        </p>
         <input
           :id="passwordId"
           :placeholder="action === 'setup' ? $t('vault.generateHint') : undefined"
@@ -193,15 +203,14 @@ const submit = async () => {
           :disabled="vault.busy"
           :aria-invalid="invalid === 'passphrase' || undefined"
           :aria-describedby="
-            invalid === 'passphrase' ? errorId : !existingPassword ? helpId : undefined
+            invalid === 'passphrase' && !ruleError
+              ? errorId
+              : !existingPassword
+                ? helpId
+                : undefined
           "
           @input="updateInput"
         />
-        <p v-if="!existingPassword" :id="helpId" class="hint">
-          {{
-            $t(action === 'setup' && !hasInput ? 'vault.setupPasswordHelp' : 'vault.passphraseHelp')
-          }}
-        </p>
       </div>
       <div v-if="!existingPassword && (action !== 'setup' || hasInput)" class="vault-field">
         <Label :for="confirmId">{{ $t('vault.confirmPassphrase') }}</Label>
@@ -217,7 +226,7 @@ const submit = async () => {
         />
       </div>
     </template>
-    <p v-if="error" :id="errorId" class="text-sm text-destructive-text" role="alert">
+    <p v-if="error && !ruleError" :id="errorId" class="text-sm text-destructive-text" role="alert">
       {{ $t(error) }}
     </p>
     <div class="flex flex-wrap items-center gap-2">
@@ -303,5 +312,8 @@ const submit = async () => {
   font-size: 13px;
   line-height: 1.45;
   color: hsl(var(--muted-foreground));
+}
+.hint-invalid {
+  color: hsl(var(--destructive-text));
 }
 </style>

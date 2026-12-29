@@ -296,12 +296,16 @@ test('free Standard setup supports a custom password in compact Chinese dark mod
   await page.addInitScript(installDesktopFixture, { freshVault: true, ultimate: false });
   await page.goto('/');
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('主密码', { exact: true })).toBeVisible();
+  const field = dialog.getByLabel('主密码', { exact: true });
+  await expect(field).toBeVisible();
+  await expect(field).toHaveAccessibleDescription(/至少 12 个字符.*1,024 字节/);
+  await expect(dialog.getByText(/至少 12 个字符/)).toBeInViewport({ ratio: 1 });
   await expect(dialog.getByRole('button', { name: '生成主密码' })).toBeVisible();
   await expect(dialog.getByLabel('确认密码')).toHaveCount(0);
   await expect(dialog).not.toContainText('从备份恢复');
-  await dialog.getByLabel('主密码', { exact: true }).fill('fixture standard password');
-  await dialog.getByLabel('确认密码').fill('fixture standard password');
+  const phrase = '测'.repeat(12);
+  await field.fill(phrase);
+  await dialog.getByLabel('确认密码').fill(phrase);
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await dialog.evaluate(el => getComputedStyle(el).animationName)).toBe('none');
   await dialog.getByRole('button', { name: '创建保险库' }).click();
@@ -313,7 +317,7 @@ test('free Standard setup supports a custom password in compact Chinese dark mod
     await page.evaluate(
       () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'vault_setup')?.[1],
     ),
-  ).toMatchObject({ mode: 'standard', passphrase: 'fixture standard password' });
+  ).toMatchObject({ mode: 'standard', passphrase: phrase });
 });
 
 test('a configured key without a local save receipt is never labeled downloaded', async ({
@@ -627,7 +631,7 @@ test('recovery dialog keeps unique error ids, setup lock avoids duplicates, and 
   await newPassword.fill('short');
   await newPassword.press('Enter');
   await expect(newPassword).toHaveAccessibleDescription(
-    'Use at least 12 characters and at most 1,024 bytes.',
+    'Use at least 12 characters and at most 1,024 bytes. Include a non-space character.',
   );
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
