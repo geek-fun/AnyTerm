@@ -168,8 +168,17 @@ let inferredControl: string | undefined;
 let buttons = 0;
 let last = { x: 0, y: 0 };
 let drag: { x: number; y: number } | undefined;
-const release = () => {
+const endDrag = (): InputEvent[] => {
   drag = undefined;
+  const pressed = buttons;
+  buttons = 0;
+  return pressed ? [{ kind: 'pointer', mask: 0, ...last }] : [];
+};
+const lostCapture = () => {
+  const events = endDrag();
+  if (events.length && props.connected && !isViewOnly.value) emit('input', events);
+};
+const release = () => {
   const events: InputEvent[] = Array.from(held, ([code, symbol]) => ({
     scan: scanCode(code),
     kind: 'key',
@@ -178,8 +187,7 @@ const release = () => {
   }));
   held.clear();
   inferredControl = undefined;
-  if (buttons) events.push({ kind: 'pointer', mask: 0, ...last });
-  buttons = 0;
+  events.push(...endDrag());
   if (events.length && props.connected && !isViewOnly.value) emit('input', events);
 };
 useEventListener(window, 'blur', release);
@@ -288,16 +296,17 @@ const pointer = (event: PointerEvent) => {
   }
   if (pan.value) {
     if (drag) area.scrollTo(drag.x - event.clientX, drag.y - event.clientY);
-    if (!event.buttons) drag = undefined;
+    if (event.type === 'pointerup') drag = undefined;
     return;
   }
   if (isViewOnly.value) return;
   last = position(canvas.value, event);
-  buttons = (event.buttons & 1) | ((event.buttons & 2) << 1) | ((event.buttons & 4) >> 1);
-  // Some webviews report the previous buttons bitset on a press or release.
-  const changed = [1, 2, 4][event.button] ?? 0;
-  if (event.type === 'pointerdown') buttons |= changed;
-  if (event.type === 'pointerup') buttons &= ~changed;
+  const reported = (event.buttons & 1) | ((event.buttons & 2) << 1) | ((event.buttons & 4) >> 1);
+  // WKWebView can report buttons=0 throughout a captured drag. Only a real press can
+  // start one. Keep its mask until release, cancellation, blur or loss of capture.
+  if (event.type === 'pointerdown') buttons = reported | ([1, 2, 4][event.button] ?? 0);
+  else if (event.type === 'pointerup') buttons = 0;
+  else if (buttons && reported) buttons = reported;
   emit('input', [{ kind: 'pointer', mask: buttons, ...last }]);
 };
 const wheel = (event: WheelEvent) => {
@@ -548,6 +557,7 @@ defineExpose({
             @pointerdown.prevent="pointer"
             @pointermove="pointer"
             @pointerup="pointer"
+            @lostpointercapture="lostCapture"
             @pointercancel="
               release();
               if (selecting) choose('all');

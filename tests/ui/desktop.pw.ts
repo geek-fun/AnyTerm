@@ -77,6 +77,43 @@ const pendingVncInput = async (page: Page) => {
   return canvas;
 };
 
+test('WebKit zero-button moves keep a drag held until release or lost capture', async ({
+  page,
+}) => {
+  const canvas = await pendingVncInput(page);
+  const box = (await canvas.boundingBox())!;
+  const send = (type: string, offset: number, buttons = 0) =>
+    canvas.dispatchEvent(type, {
+      pointerId: 7,
+      pointerType: 'mouse',
+      clientX: box.x + offset * box.width,
+      clientY: box.y + box.height / 2,
+      button: type === 'pointermove' ? -1 : 0,
+      buttons,
+    });
+  await send('pointerdown', 0.1);
+  await send('pointermove', 0.4);
+  await send('pointerup', 0.4);
+  await send('pointerdown', 0.5);
+  await send('pointermove', 0.6);
+  await send('lostpointercapture', 0.6);
+  await send('pointermove', 0.9, 1);
+  await page.evaluate(() => window.anytermFixture.settle('desktop_input'));
+  const points = (await events(page)).filter((e: any) => e.kind === 'pointer') as {
+    x: number;
+    mask: number;
+  }[];
+  expect(points.map(p => [p.mask, Math.round(p.x / 128)])).toEqual([
+    [1, 1],
+    [1, 4],
+    [0, 4],
+    [1, 5],
+    [1, 6],
+    [0, 6],
+    [0, 9],
+  ]);
+});
+
 test('a pending VNC write preserves drag origin and release before later motion', async ({
   page,
 }) => {
