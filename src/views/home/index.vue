@@ -1035,7 +1035,7 @@ const sessionsByConnection = computed(() => {
 
 const sessionsForConnection = (id: string) => sessionsByConnection.value.get(id) ?? [];
 const protocolIcons = { ssh: SquareTerminal, rdp: Monitor, vnc: ScreenShare };
-const protocolOrder: ConnectionProtocol[] = touchTerminal ? ['ssh'] : ['ssh', 'rdp', 'vnc'];
+const protocolOrder: ConnectionProtocol[] = ['ssh', 'rdp', 'vnc'];
 const statusPriority: SessionStatus[] = ['connected', 'connecting', 'error', 'disconnected'];
 const aggregateStatus = (entries: { status?: SessionStatus }[]) =>
   statusPriority.find(status => entries.some(entry => entry.status === status));

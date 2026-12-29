@@ -1,6 +1,9 @@
 //! Delayed clipboard rendering. Only native selections may supply outbound bytes.
+#[cfg(desktop)]
 use crate::desktop::{Input, Protocol, Sessions, CLOSED};
-use crate::{terminal_clipboard::TerminalClipboard, terminal_files::safe_name};
+#[cfg(desktop)]
+use crate::terminal_clipboard::TerminalClipboard;
+use crate::terminal_files::safe_name;
 use ironrdp::cliprdr::pdu::*;
 use std::{
     collections::HashSet,
@@ -8,7 +11,9 @@ use std::{
     io::{Error, Read, Result, Seek, SeekFrom, Write},
     path::Path,
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::AppHandle;
+#[cfg(desktop)]
+use tauri::{Manager, State};
 
 const MAX_ITEMS: usize = 512;
 const MAX_TOTAL: u64 = 8 * 1024 * 1024 * 1024;
@@ -121,6 +126,7 @@ impl Upload {
     }
 }
 
+#[cfg(desktop)]
 pub(super) fn image(data: arboard::ImageData<'_>) -> Result<Offer> {
     if data.width == 0
         || data.height == 0
@@ -141,6 +147,7 @@ pub(super) fn image(data: arboard::ImageData<'_>) -> Result<Offer> {
         .map_err(|_| invalid())
 }
 
+#[cfg(desktop)]
 fn select(app: &AppHandle, picker: bool) -> std::result::Result<Option<Offer>, String> {
     let paths = if picker {
         let Some(files) = crate::host_transfer::file_dialog(app).blocking_pick_files() else {
@@ -169,6 +176,7 @@ fn select(app: &AppHandle, picker: bool) -> std::result::Result<Option<Offer>, S
     Ok(Some(Offer::Files(files)))
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn desktop_offer(
     app: AppHandle,
@@ -219,6 +227,10 @@ pub(super) struct Download {
 }
 
 impl Download {
+    #[cfg(mobile)]
+    pub fn finish(self, _: Option<&AppHandle>) -> Result<bool> {
+        Err(invalid())
+    }
     pub fn new(dir: &Path, files: &[FileDescriptor]) -> Result<Self> {
         if files.is_empty() || files.len() > MAX_ITEMS {
             return Err(invalid());
@@ -339,6 +351,7 @@ impl Download {
         }
         Ok(())
     }
+    #[cfg(desktop)]
     pub fn finish(self, app: Option<&AppHandle>) -> Result<bool> {
         if self.current != self.items.len() {
             return Err(invalid());
@@ -358,7 +371,7 @@ impl Download {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 

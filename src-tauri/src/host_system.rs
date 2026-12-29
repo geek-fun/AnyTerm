@@ -159,7 +159,6 @@ impl Target {
             tunnel: None,
         }
     }
-    #[cfg(desktop)]
     pub(crate) fn rdp(id: String, address: String, port: u16, tunnel: Option<String>) -> Self {
         Self {
             connection_id: id,

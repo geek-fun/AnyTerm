@@ -984,20 +984,24 @@ test('the Chinese host editor explains unsupported authentication on a tablet', 
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
 });
 
-test('phone adds SSH directly when it is the only supported protocol', async ({ page }) => {
+test('phone chooses a protocol before editing an SSH connection', async ({ page }) => {
   await launch(page);
   await page.locator('#home-add-item').tap();
   await page.getByRole('menuitem', { name: 'Add host' }).tap();
   const editor = page.getByRole('region', { name: 'Add host' });
-  const add = editor.getByRole('button', { name: 'Add SSH' });
-  await expect(editor).not.toContainText(/multiple protocols|RDP|VNC|Ultimate/);
+  const add = editor.getByRole('button', { name: 'Add connection' });
+  await expect(editor).toContainText('multiple protocols');
   await add.tap();
+  await expect(page.getByRole('menuitem', { name: /RDP ·/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /VNC ·/ })).toBeVisible();
+  await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
   const details = page.getByRole('region', { name: 'SSH connection' });
   await expect(details.getByLabel('Username', { exact: true })).toBeFocused();
   await details.getByLabel('Username', { exact: true }).fill('alice');
   await details.getByRole('button', { name: 'Done' }).tap();
   await expect(editor.locator('.connection-entry')).toHaveCount(1);
   await add.tap();
+  await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
   await details.getByLabel('Port', { exact: true }).fill('70000');
   await details.getByRole('button', { name: 'Back' }).tap();
   await expect(editor.locator('.connection-entry')).toHaveCount(2);
@@ -1113,7 +1117,8 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   await expect(host).toHaveCSS('height', '844px');
   await host.getByLabel('Display name').fill('Build');
   await host.getByLabel('Host address').fill('192.0.2.87');
-  await host.getByRole('button', { name: 'Add SSH' }).tap();
+  await host.getByRole('button', { name: 'Add connection' }).tap();
+  await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
   const ssh = page.getByRole('region', { name: 'SSH connection' });
   await ssh.getByLabel('Username').fill('ops');
   await ssh.getByRole('button', { name: 'Use keychain' }).tap();
@@ -1249,6 +1254,7 @@ test.describe('iPhone', () => {
     const host = page.getByRole('region', { name: '添加主机' });
     await host.locator('#conn-name').fill('Build');
     await host.locator('#add-connection').tap();
+    await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
     const swipe = (start: number, end: number, dy = 0) =>
       page
         .locator('[data-mobile-surface="page"]')
@@ -1348,7 +1354,8 @@ test('mobile quick connect is reachable without an open tab and never exposes a 
   await launch(page);
   const create = button(page, 'New session');
   await create.tap();
-  await expect(page.getByRole('menuitem', { name: /Default shell|Remote desktop/ })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: /Default shell/ })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'Remote desktop' })).toBeVisible();
   await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
   const dialog = page.getByRole('dialog', { name: /Quick connect/ });
   await expect(dialog).toHaveAttribute('data-mobile-surface', 'sheet');
@@ -1407,4 +1414,43 @@ test('a narrow phone keeps tabs, transfers and tools separate during an upload',
   await expect(page.locator('#workspace-switcher')).toHaveCount(0);
   await button(page, 'Transfers').tap();
   await expect(page.locator('.transfer-popover')).toContainText('sample.txt');
+});
+
+test('compact host keeps SSH, RDP and VNC drafts together with protocol-specific controls', async ({
+  page,
+}) => {
+  await launch(page);
+  await page.locator('#home-add-item').tap();
+  await page.getByRole('menuitem', { name: 'Add host' }).tap();
+  const host = page.getByRole('region', { name: 'Add host' });
+  await host.getByLabel('Display name').fill('Studio');
+  await host.getByLabel('Host address').fill('lab.example.test');
+  for (const method of ['SSH', 'VNC', 'RDP']) {
+    await host.getByRole('button', { name: 'Add connection' }).tap();
+    await page.getByRole('menuitem', { name: new RegExp('^' + method + ' ·') }).tap();
+    const editor = page.getByRole('region', { name: method + ' connection', exact: true });
+    await expect(editor).toBeVisible();
+    if (method === 'VNC') {
+      await editor.getByRole('combobox', { name: 'VNC security' }).tap();
+      await page.getByRole('option', { name: /RSA-AES.*Encrypted/ }).tap();
+    }
+    if (method !== 'SSH') {
+      await expect(
+        editor.getByText(/Forwarding|Test connection|Play remote audio|Use all local monitors/),
+      ).toHaveCount(0);
+      await editor.getByRole('button', { name: 'Use keychain' }).tap();
+      await editor.getByRole('combobox', { name: 'Keychain' }).tap();
+      await page.getByRole('option', { name: /Example keychain/ }).tap();
+      await expect(editor.getByRole('textbox', { name: /username|Windows account/i })).toHaveCount(
+        0,
+      );
+    } else await editor.getByLabel('Username', { exact: true }).fill('ops');
+    await editor.getByRole('button', { name: 'Done' }).tap();
+    await expect(host.locator('[data-protocol="' + method.toLowerCase() + '"]')).toHaveCount(1);
+  }
+  await host.getByRole('button', { name: 'Save', exact: true }).tap();
+  await expect(host).toBeHidden();
+  const card = page.getByRole('article', { name: 'Studio', exact: true });
+  await expect(card.getByRole('button', { name: /VNC/ })).toBeVisible();
+  await expect(card.getByRole('button', { name: /RDP/ })).toBeVisible();
 });

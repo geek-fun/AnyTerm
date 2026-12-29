@@ -1,14 +1,17 @@
 //! Direct TLS + CredSSP sessions. No legacy RDP security or automatic broker redirects.
 mod clipboard;
+#[cfg(desktop)]
 pub(crate) mod devices;
+
 pub(crate) mod files;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod loopback;
+#[cfg(desktop)]
 mod microphone;
 mod platform;
+use super::{approve, security, Display, Input, Stream, Target};
+#[cfg(desktop)]
 use devices::Devices;
-
-use super::{approve, security, Input, Stream, Target};
 use ironrdp::{
     cliprdr::CliprdrClient,
     connector::{
@@ -19,7 +22,7 @@ use ironrdp::{
     graphics::image_processing::PixelFormat,
     input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations},
     pdu::{
-        gcc::{ConnectionType, KeyboardType, RdpVersion},
+        gcc::{ConnectionType, KeyboardType, Monitor, RdpVersion},
         nego::{Cookie, NegoRequestData, SecurityProtocol},
         rdp::capability_sets::MajorPlatformType,
     },
@@ -37,6 +40,49 @@ use tokio::{
     time::timeout,
 };
 use x509_cert::der::Decode;
+
+#[cfg(mobile)]
+struct Devices {
+    app: Option<AppHandle>,
+}
+
+fn displays(monitors: &[Monitor], size: DesktopSize) -> Result<Vec<Display>> {
+    let fail = || Error::other("RDP_LAYOUT");
+    let left = monitors.iter().map(|m| m.left).min().ok_or_else(fail)?;
+    let top = monitors.iter().map(|m| m.top).min().ok_or_else(fail)?;
+    let coord =
+        |val: i32, base: i32| u16::try_from(i64::from(val) - i64::from(base)).map_err(|_| fail());
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let item = Display {
+                id: i as u32,
+                x: coord(m.left, left)?,
+                y: coord(m.top, top)?,
+                width: coord(m.right, m.left)?.checked_add(1).ok_or_else(fail)?,
+                height: coord(m.bottom, m.top)?.checked_add(1).ok_or_else(fail)?,
+            };
+            if !item.fits(size.width, size.height) {
+                return Err(fail());
+            }
+            Ok(item)
+        })
+        .collect()
+}
+
+impl Devices {
+    async fn next_microphone(&mut self) -> Option<Vec<ironrdp::svc::SvcMessage>> {
+        #[cfg(desktop)]
+        {
+            self.mic.recv().await
+        }
+        #[cfg(mobile)]
+        {
+            None
+        }
+    }
+}
 
 fn protocol_error() -> Error {
     Error::other("RDP_PROTOCOL")
@@ -165,14 +211,23 @@ async fn connect(
     String,
     Option<&'static str>,
 )> {
-    let mut cfg = config(&target)?;
-    devices.configure(&target, &mut cfg)?;
+    #[cfg(mobile)]
+    let _ = devices;
+    let cfg = config(&target)?;
+    #[cfg(desktop)]
+    let (cfg, destination) = {
+        let mut cfg = cfg;
+        devices.configure(&target, &mut cfg)?;
+        (cfg, devices.destination.clone())
+    };
+    #[cfg(mobile)]
+    let destination = None;
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
-        CliprdrClient::new(Box::new(clipboard::Clipboard::new(
-            devices.destination.clone(),
-        ))),
+        CliprdrClient::new(Box::new(clipboard::Clipboard::new(destination))),
     );
-    let mut connector = devices.attach(connector, &target)?;
+    #[cfg(desktop)]
+    let connector = devices.attach(connector, &target)?;
+    let mut connector = connector;
     let mut plain = TokioFramed::new(stream);
     let upgrade = ironrdp_tokio::connect_begin(&mut plain, &mut connector)
         .await
@@ -193,6 +248,7 @@ async fn connect(
     }
     let (tls, pin, der) = security::upgrade(stream, &target.profile.host).await?;
     verify(&pin, target.trust).await?;
+    #[cfg(desktop)]
     devices.consume(target.folder)?;
     let cert = x509_cert::Certificate::from_der(&der).map_err(|_| protocol_error())?;
     let key = cert
@@ -357,7 +413,12 @@ pub(super) async fn run(
     ack: Arc<Notify>,
     input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
+    #[cfg(desktop)]
     let mut devices = Devices::new(Some(app.clone()));
+    #[cfg(mobile)]
+    let mut devices = Devices {
+        app: Some(app.clone()),
+    };
     let observation = crate::host_system::Target::rdp(
         target.profile.id.clone(),
         target.profile.host.clone(),
@@ -386,9 +447,17 @@ fn revoke_view_only_channels(
     devices: &mut Devices,
     stage: &mut ironrdp::session::ActiveStage,
 ) -> Result<Option<Vec<u8>>> {
-    devices.set_mic(false);
     clipboard::revoke(stage);
-    devices.withdraw_folder(stage)
+    #[cfg(desktop)]
+    {
+        devices.set_mic(false);
+        devices.withdraw_folder(stage)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = devices;
+        Ok(None)
+    }
 }
 
 async fn drive(
@@ -427,26 +496,25 @@ async fn drive(
             view_only: view_only.load(Ordering::Acquire),
         },
     )?)?;
-    let layout = session
-        .monitor_layout
-        .as_ref()
-        .map(|data| &data.monitors)
-        .or_else(|| {
-            devices
-                .requested
-                .as_ref()
-                .filter(|(_, s)| s.width == pixels.width() && s.height == pixels.height())
-                .map(|(data, _)| &data.monitors)
-        });
+    let layout = session.monitor_layout.as_ref().map(|data| &data.monitors);
+    #[cfg(desktop)]
+    let layout = layout.or_else(|| {
+        devices
+            .requested
+            .as_ref()
+            .filter(|(_, s)| s.width == pixels.width() && s.height == pixels.height())
+            .map(|(data, _)| &data.monitors)
+    });
     if let Some(displays) = layout
         .filter(|l| l.len() > 1)
-        .and_then(|l| devices::displays(l, session.desktop_size).ok())
+        .and_then(|l| displays(l, session.desktop_size).ok())
     {
         send(super::packet(5, &displays)?)?;
         super::await_consumer(&ack).await?;
     }
     let mut state = Database::new();
     let mut buttons = 0;
+    #[cfg(desktop)]
     let mut mic_status = 0;
     let mut diag = super::DiagnosticsTracker::new();
     let mut tick = super::DiagnosticsTracker::timer();
@@ -469,11 +537,14 @@ async fn drive(
                 super::await_consumer(&ack).await?;
                 Ok(Vec::new())
             }
-            Some(messages) = devices.mic.recv() => {
+            Some(messages) = devices.next_microphone() => {
+                #[cfg(desktop)]
                 if !view_only.load(Ordering::Acquire) && devices.sending() {
                     let data = stage.encode_dvc_messages(messages).map_err(|_| protocol_error())?;
                     framed.write_all(&data).await?;
                 }
+                #[cfg(mobile)]
+                let _ = messages;
                 continue;
             }
             Some(events) = input.recv() => {
@@ -509,6 +580,7 @@ async fn drive(
                             super::await_consumer(&ack).await?;
                         }
                         other if locked && other.blocked_in_view_only() => continue,
+                        #[cfg(desktop)]
                         Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
                         Input::Active { .. } | Input::Offer(_) | Input::ReceiveFiles
                         | Input::CancelTransfer | Input::Clipboard { .. } | Input::Sharing { .. } => {
@@ -589,9 +661,10 @@ async fn drive(
                                 pixels.height(),
                             )?;
                             super::await_consumer(&ack).await?;
-                            if let Some(displays) = sequence.monitor_layout().and_then(|layout| {
-                                devices::displays(&layout.monitors, desktop_size).ok()
-                            }) {
+                            if let Some(displays) = sequence
+                                .monitor_layout()
+                                .and_then(|layout| displays(&layout.monitors, desktop_size).ok())
+                            {
                                 send(super::packet(5, &displays)?)?;
                                 super::await_consumer(&ack).await?;
                             }
@@ -611,6 +684,7 @@ async fn drive(
                 _ => {}
             }
         }
+        #[cfg(desktop)]
         if mic_status != devices.forwarding.status() {
             mic_status = devices.forwarding.status();
             send(vec![7, mic_status])?;
@@ -640,7 +714,7 @@ async fn drive(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
     use crate::desktop::{Profile, Protocol, ViewHub};

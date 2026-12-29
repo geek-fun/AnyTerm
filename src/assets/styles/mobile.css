@@ -15,7 +15,7 @@ html[data-mobile][data-private] body {
 
 html[data-mobile] .app-shell[data-touch] {
   padding: var(--mobile-top) var(--mobile-right) var(--mobile-bottom) var(--mobile-left);
-  height: var(--visual-height);
+  height: min(100dvh, var(--visual-height));
 }
 html[data-mobile] .app-shell .app-main-bar {
   height: 48px;

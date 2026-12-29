@@ -129,26 +129,14 @@
                 {{ $t('home.connectionMethods') }}
               </h3>
               <p
-                v-if="!touchTerminal && visibleConnections.length < 2"
+                v-if="visibleConnections.length < 2"
                 id="connections-help"
                 class="col-span-2 mt-1 text-xs text-muted-foreground"
               >
                 {{ $t('home.addMethodsHelp') }}
               </p>
             </div>
-            <Button
-              v-if="touchTerminal"
-              id="add-connection"
-              type="button"
-              variant="outline"
-              size="sm"
-              class="col-start-2 row-start-1 gap-1.5"
-              :disabled="busy"
-              @click="addSsh"
-            >
-              <Plus :size="14" aria-hidden="true" /> {{ $t('home.addSsh') }}
-            </Button>
-            <DropdownMenu v-else>
+            <DropdownMenu>
               <DropdownMenuTrigger as-child>
                 <Button
                   id="add-connection"
@@ -240,6 +228,7 @@
                 :id="'fields-' + conn.id"
                 :busy="busy"
                 :target="draft.name.trim() || draft.address.trim()"
+                :protocol="conn.protocol"
                 :initial-focus="panelFocus"
                 class="conn-body grid min-w-0 gap-3 pb-3 pt-1"
                 :aria-describedby="connectionErrors[conn.id] ? 'error-' + conn.id : undefined"
@@ -812,7 +801,7 @@
                           <Label :for="`conn-res-${conn.id}`">{{ $t('desktop.resolution') }}</Label>
                           <Select
                             v-model="conn.desktopResolution"
-                            :disabled="busy || conn.desktopPreferences.span"
+                            :disabled="busy || (!touchTerminal && conn.desktopPreferences.span)"
                           >
                             <SelectTrigger :id="`conn-res-${conn.id}`">
                               <SelectValue />
@@ -833,7 +822,10 @@
                       :disabled="busy"
                       :tunneled="!!conn.desktopSshConnectionId"
                     />
-                    <div v-if="conn.protocol === 'rdp'" class="grid gap-2 text-sm">
+                    <div
+                      v-if="conn.protocol === 'rdp' && !touchTerminal"
+                      class="grid gap-2 text-sm"
+                    >
                       <label class="flex items-center gap-1.5">
                         <input
                           v-model="conn.desktopPreferences.sound"
@@ -857,32 +849,34 @@
                   </div>
                 </template>
                 <template #test>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    class="w-full"
-                    :disabled="busy || !!conn.repairIssue || isUnsupportedMobileAuth(conn)"
-                    :pending="testingConnId === conn.id"
-                    :pending-label="$t('home.testing')"
-                    @click="testSshConn(conn)"
-                    >{{ $t('ssh.test') }}</Button
-                  >
-                  <Button
-                    v-if="isSavedConnection(conn.id)"
-                    id="open-host-forwarding"
-                    type="button"
-                    variant="outline"
-                    :disabled="busy"
-                    @click="
-                      phoneForwarding?.openForHost(
-                        asLegacySshConnection(conn),
-                        'open-host-forwarding',
-                      )
-                    "
-                  >
-                    {{ $t('forwarding.title') }}
-                  </Button>
-                  <p v-if="testStatus" role="status" class="text-sm">{{ testStatus }}</p>
+                  <template v-if="conn.protocol === 'ssh'">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      class="w-full"
+                      :disabled="busy || !!conn.repairIssue || isUnsupportedMobileAuth(conn)"
+                      :pending="testingConnId === conn.id"
+                      :pending-label="$t('home.testing')"
+                      @click="testSshConn(conn)"
+                      >{{ $t('ssh.test') }}</Button
+                    >
+                    <Button
+                      v-if="isSavedConnection(conn.id)"
+                      id="open-host-forwarding"
+                      type="button"
+                      variant="outline"
+                      :disabled="busy"
+                      @click="
+                        phoneForwarding?.openForHost(
+                          asLegacySshConnection(conn),
+                          'open-host-forwarding',
+                        )
+                      "
+                    >
+                      {{ $t('forwarding.title') }}
+                    </Button>
+                    <p v-if="testStatus" role="status" class="text-sm">{{ testStatus }}</p>
+                  </template>
                   <p v-if="saveError" role="alert" class="text-sm text-destructive-text">
                     {{ saveError }}
                   </p>
@@ -1191,9 +1185,7 @@ const passwordKeychains = computed(() =>
   secretStore.secrets.filter(s => s.type === SecretType.PASSWORD),
 );
 
-const visibleConnections = computed(() =>
-  draft.value.connections.filter(conn => !touchTerminal || conn.protocol === 'ssh'),
-);
+const visibleConnections = computed(() => draft.value.connections);
 const activeSsh = computed(() =>
   visibleConnections.value.find(c => c.id === expandedId.value && c.protocol === 'ssh'),
 );
@@ -1418,28 +1410,22 @@ const revealConnection = (id: string | null, field?: string) => {
   if (conn?.protocol === 'ssh' && isSavedConnection(conn.id)) void loadHostFingerprint(conn);
 };
 
-const focusConnection = (conn: ConnectionRecord) =>
-  focusField(
-    (usesPasswordLogin(conn) && conn.secretId !== null
-      ? 'conn-keychain-'
-      : conn.protocol === 'vnc'
-        ? 'conn-vnc-sec-'
-        : 'conn-user-') + conn.id,
-  );
-
-const addSsh = () => {
-  const conn = addConnection('ssh');
-  if (phone.value) panelFocus.value = 'conn-user-' + conn.id;
-  else void focusConnection(conn);
-};
+const connectionField = (conn: ConnectionRecord) =>
+  (usesPasswordLogin(conn) && conn.secretId !== null
+    ? 'conn-keychain-'
+    : conn.protocol === 'vnc'
+      ? 'conn-vnc-sec-'
+      : 'conn-user-') + conn.id;
+const focusConnection = (conn: ConnectionRecord) => focusField(connectionField(conn));
 let addedFromMenu: ConnectionRecord | undefined;
 const selectProtocol = (protocol: ConnectionProtocol) => {
   addedFromMenu = addConnection(protocol);
+  if (phone.value) panelFocus.value = connectionField(addedFromMenu);
 };
 const onAddMenuClose = (event: Event) => {
   if (!addedFromMenu) return;
   event.preventDefault();
-  void focusConnection(addedFromMenu);
+  if (!phone.value) void focusConnection(addedFromMenu);
   addedFromMenu = undefined;
 };
 
@@ -1865,7 +1851,7 @@ const open = (
     expandedId.value = null;
   }
 
-  if (options?.addProtocol && (!touchTerminal || options.addProtocol === 'ssh')) {
+  if (options?.addProtocol) {
     addConnection(options.addProtocol);
   }
   void loadAssistantProvider().catch(() => {});

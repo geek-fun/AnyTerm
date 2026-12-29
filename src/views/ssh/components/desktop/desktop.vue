@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { touchTerminal } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -326,8 +327,8 @@ const connect = (target: Target, label: string) => {
     sessionStore.setDesktopViewOnly(props.sessionRecord.id, nextViewOnly);
   }
   resources.value = {
-    sound: target.preferences.sound,
-    span: target.preferences.span,
+    sound: !touchTerminal && target.preferences.sound,
+    span: !touchTerminal && target.preferences.span,
     folder: !nextViewOnly && !!target.folder,
     microphone: !nextViewOnly && target.microphone,
   };
@@ -376,7 +377,7 @@ const connect = (target: Target, label: string) => {
 const isDetachedToNativeWindow = computed(() => connected.value && windowMode.value !== 'embedded');
 
 onMounted(async () => {
-  if (isTauri()) {
+  if (!touchTerminal && isTauri()) {
     const restore = ({ payload }: { payload: DesktopWindowEvent }) => {
       void restoreEmbedded(payload);
     };

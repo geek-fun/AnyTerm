@@ -26,7 +26,6 @@ mod account;
 mod agent;
 mod agent_provider;
 mod ai_permissions;
-#[cfg(desktop)]
 mod desktop;
 #[cfg(desktop)]
 mod device_identity;
@@ -554,7 +553,6 @@ async fn ssh_connect(
                 _ => {}
             }
         }
-        #[cfg(desktop)]
         app.state::<desktop::Sessions>()
             .disconnect_by_ssh_session(&session_id);
         recorder.close(&app, &session_id).await;
@@ -646,12 +644,9 @@ async fn ssh_session_dependents(
     app: AppHandle,
     session_id: String,
 ) -> Result<SessionDependents, String> {
-    #[cfg(desktop)]
     let tunneled_desktops = app
         .state::<desktop::Sessions>()
         .dependents_of_ssh(&session_id);
-    #[cfg(not(desktop))]
-    let tunneled_desktops = Vec::new();
     let running_forwards = {
         let state = app.state::<port_forwarding::RuleChanges>();
         let map = state.0.lock().await;
@@ -676,7 +671,6 @@ async fn ssh_disconnect(
     runtime.cancel(&session_id);
     app.state::<jobs::Jobs>().disconnect_session(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
-    #[cfg(desktop)]
     app.state::<desktop::Sessions>()
         .disconnect_by_ssh_session(&session_id);
     if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
@@ -834,7 +828,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(updates::diagnostic_logger())
-        .manage(desktop::Sessions::default())
         .manage(desktop::Folders::default())
         .manage(local_terminal::Sessions::default())
         .manage(terminal_clipboard::TerminalClipboard::default());
@@ -844,6 +837,7 @@ pub fn run() {
         .plugin(tauri_plugin_mobile_account::init())
         .plugin(tauri_plugin_clipboard_manager::init());
     builder
+        .manage(desktop::Sessions::default())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -914,15 +908,10 @@ pub fn run() {
             storage::unified::move_connection_to_host,
             storage::unified::set_host_favorite,
             storage::unified::list_migration_map,
-            #[cfg(desktop)]
             desktop::desktop_profiles,
-            #[cfg(desktop)]
             desktop::save_desktop_profile,
-            #[cfg(desktop)]
             desktop::remove_desktop_profile,
-            #[cfg(desktop)]
             desktop::desktop_certificates,
-            #[cfg(desktop)]
             desktop::remove_desktop_certificate,
             #[cfg(desktop)]
             desktop::desktop_offer,
@@ -932,11 +921,8 @@ pub fn run() {
             desktop::desktop_release_folder,
             #[cfg(desktop)]
             desktop::desktop_read_text,
-            #[cfg(desktop)]
             desktop::desktop_open,
-            #[cfg(desktop)]
             desktop::desktop_input,
-            #[cfg(desktop)]
             desktop::desktop_set_view_only,
             #[cfg(desktop)]
             desktop::desktop_attach_view,
@@ -950,7 +936,6 @@ pub fn run() {
             desktop::desktop_return_to_workspace,
             #[cfg(desktop)]
             desktop::desktop_recover_windows,
-            #[cfg(desktop)]
             desktop::desktop_close,
             ssh_host_fingerprint,
             unpin_ssh_host,
@@ -1106,9 +1091,9 @@ pub fn run() {
                 app.state::<agent::Runtime>().cancel_all();
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<desktop::Sessions>().shutdown();
                 #[cfg(desktop)]
                 {
-                    app.state::<desktop::Sessions>().shutdown();
                     app.state::<desktop::Folders>().clear();
                     app.state::<local_terminal::Sessions>().shutdown();
                     app.state::<terminal_clipboard::TerminalClipboard>()

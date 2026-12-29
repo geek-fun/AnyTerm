@@ -230,6 +230,11 @@ export const zhCN = {
     },
   },
   desktop: {
+    remoteKeyboard: '远程键盘',
+    hideKeyboard: '收起远程键盘',
+    gestures:
+      '轻点单击，拖动移动，长按右键。双指捏合缩放，双指滑动滚动远端内容，放大后可平移画面。',
+    resetZoom: '适应屏幕',
     toolbar: '桌面操作',
     changedKey: '已拒绝连接。服务器 RSA 密钥已更改，请向管理员核实新指纹。',
     authMethod: 'VNC 安全方式',
@@ -588,7 +593,7 @@ export const zhCN = {
     addressHint: 'IP 地址或主机名',
     organizeHost: '分组、标签与环境',
     addConnection: '添加连接',
-    sshConnection: 'SSH 连接',
+    protocolConnection: '{protocol} 连接',
     connectionMethods: '连接方式',
     addMethodsHelp: '同一台主机可同时使用多种连接方式。',
     terminalMethod: '命令行终端',

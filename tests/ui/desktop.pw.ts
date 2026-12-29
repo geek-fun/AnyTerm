@@ -838,3 +838,168 @@ test('two desktops keep address, latency, controls and input with their own sess
   await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
   await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
 });
+
+test.describe('iPad remote workspace', () => {
+  test.use({
+    viewport: { width: 1180, height: 820 },
+    hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
+  });
+
+  test('explains a local network permission error without starting a second connection', async ({
+    page,
+  }) => {
+    await standalone(page);
+    await page.getByLabel('Host', { exact: true }).fill('lab.example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture');
+    await defer(page);
+    await page.getByRole('button', { name: 'Connect', exact: true }).tap();
+    await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+    await reject(page, 'DESKTOP_NETWORK_PERMISSION');
+    await expect(page.getByText(/Local Network access/)).toBeVisible();
+    expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  });
+
+  for (const protocol of ['VNC', 'RDP']) {
+    test(
+      protocol +
+        ' supports touch, software keys, mouse and local zoom without sending pinch clicks',
+      async ({ page }) => {
+        await page.emulateMedia({
+          colorScheme: protocol === 'VNC' ? 'dark' : 'light',
+          reducedMotion: 'reduce',
+        });
+        await standalone(page);
+        await page.getByRole('button', { name: protocol, exact: true }).tap();
+        await page.getByLabel('Host', { exact: true }).fill('lab.example.test');
+        if (protocol === 'RDP') await page.getByLabel('Windows account').fill('example');
+        await expect(page.getByText('Play remote audio here')).toHaveCount(0);
+        await page.getByLabel('Password', { exact: true }).fill('fixture');
+        await defer(page);
+        await page.getByRole('button', { name: 'Connect', exact: true }).tap();
+        await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+        await packet(page, [1, 5, 0, 3, 32]);
+        const canvas = page.locator('canvas[data-desktop-input]');
+        await expect(canvas).toBeVisible();
+        const masks = async () =>
+          ((await events(page)) as { kind: string; mask: number }[])
+            .filter(e => e.kind === 'pointer')
+            .map(e => e.mask)
+            // WebKit can send an unpressed mouse hover when the canvas resizes.
+            .filter((mask, i, all) => mask !== 0 || (i > 0 && all[i - 1] !== 0));
+        await canvas.tap();
+        await expect.poll(masks).toEqual([1, 0]);
+        const width = await canvas.evaluate(c => c.getBoundingClientRect().width);
+        const touch = async (type: string, pointerId: number, x: number, y = 250) =>
+          canvas.dispatchEvent(type, {
+            pointerId,
+            pointerType: 'touch',
+            clientX: x,
+            clientY: y,
+            buttons: type === 'pointerup' ? 0 : 1,
+          });
+        await touch('pointerdown', 1, 450);
+        await touch('pointerdown', 2, 650);
+        await touch('pointermove', 2, 800);
+        await touch('pointerup', 2, 800);
+        await touch('pointerup', 1, 450);
+        await expect
+          .poll(() => canvas.evaluate(c => c.getBoundingClientRect().width))
+          .toBeGreaterThan(width * 1.5);
+        expect(await masks()).toEqual([1, 0]);
+        await page.getByRole('button', { name: 'Fit to screen' }).tap();
+        await touch('pointerdown', 3, 480);
+        await touch('pointermove', 3, 510);
+        await touch('pointercancel', 3, 510);
+        await expect.poll(masks).toEqual([1, 0, 1, 1, 0]);
+        await touch('pointerdown', 7, 500);
+        await touch('pointermove', 7, 550);
+        await touch('lostpointercapture', 7, 550);
+        await touch('pointerup', 7, 550);
+        await expect.poll(masks).toEqual([1, 0, 1, 1, 0, 1, 1, 0]);
+        await touch('pointerdown', 4, 510);
+        await page.waitForTimeout(540);
+        await touch('pointerup', 4, 510);
+        await expect.poll(async () => (await masks()).slice(-2)).toEqual([4, 0]);
+        await touch('pointerdown', 5, 450);
+        await touch('pointerdown', 6, 550);
+        await touch('pointermove', 5, 450, 185);
+        await touch('pointermove', 6, 550, 185);
+        await touch('pointerup', 5, 450, 185);
+        await touch('pointerup', 6, 550, 185);
+        await expect.poll(async () => (await masks()).slice(-2)).toEqual([16, 0]);
+        await canvas.click({ button: 'right' });
+        await expect.poll(async () => (await masks()).slice(-2)).toEqual([4, 0]);
+        await page.keyboard.press('a');
+        const keyboard = page.getByRole('button', { name: 'Remote keyboard', exact: true });
+        await keyboard.tap();
+        const input = page.getByRole('textbox', { name: 'Remote keyboard' });
+        await expect(input).toBeFocused();
+        await page.keyboard.insertText('中b');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Enter');
+        const down = async () =>
+          ((await events(page)) as { kind: string; down: boolean; keysym: number }[])
+            .filter(e => e.kind === 'key' && e.down)
+            .map(e => e.keysym);
+        await expect.poll(down).toEqual([97, 0x1004e2d, 98, 0xff08, 0xff0d]);
+        await input.evaluate(el => {
+          el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+          el.dispatchEvent(new CompositionEvent('compositionend', { data: '文', bubbles: true }));
+          (el as HTMLTextAreaElement).value = ' 文';
+          el.dispatchEvent(
+            new InputEvent('input', {
+              inputType: 'insertFromComposition',
+              data: '文',
+              bubbles: true,
+            }),
+          );
+        });
+        await page.keyboard.press('Control+a');
+        await page.getByRole('button', { name: 'Alt', exact: true }).tap();
+        await page.getByRole('button', { name: 'Tab', exact: true }).tap();
+        await expect(input).toBeFocused();
+        await expect
+          .poll(down)
+          .toEqual([97, 0x1004e2d, 98, 0xff08, 0xff0d, 0x1006587, 0xffe3, 97, 0xffe9, 0xff09]);
+        const hide = page.getByRole('button', { name: 'Hide remote keyboard', exact: true });
+        // WKWebView may dismiss the keyboard before delivering the activating click.
+        await hide.evaluate(el => {
+          el.dispatchEvent(
+            new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+          );
+          (document.activeElement as HTMLElement)?.blur();
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        });
+        await expect(input).toBeHidden();
+        await keyboard.tap();
+        await expect(input).toBeFocused();
+        await hide.tap();
+        await expect(input).toBeHidden();
+        await page.setViewportSize({ width: 820, height: 1180 });
+        await page.evaluate(() =>
+          Object.defineProperty(window.visualViewport!, 'height', {
+            configurable: true,
+            value: 1180,
+          }),
+        );
+        await page.setViewportSize({ width: 1180, height: 820 });
+        const full = page.getByRole('button', { name: 'Full screen', exact: true });
+        await expect(full).toBeInViewport({ ratio: 1 });
+        await full.tap();
+        await expect(page.locator('.desktop.full')).toBeVisible();
+        await expect(page.locator('.desktop.full')).toHaveCSS('height', '820px');
+        await page.getByRole('button', { name: 'Exit full screen' }).tap();
+        await controls(page);
+        await expect(page.getByRole('button', { name: 'Move to window' })).toHaveCount(0);
+        await page.getByRole('button', { name: 'Switch to view only' }).tap();
+        await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
+        await expect(keyboard).toHaveCount(0);
+        const old = await masks();
+        await canvas.tap();
+        expect(await masks()).toEqual(old);
+        expect(await calls(page, 'desktop_open')).toHaveLength(1);
+      },
+    );
+  }
+});

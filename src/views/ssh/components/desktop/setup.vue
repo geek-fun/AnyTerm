@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { touchTerminal } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
@@ -438,7 +439,7 @@ const connect = () => {
               >{{ t('desktop.resolution')
               }}<select
                 v-model="draft.resolution"
-                :disabled="draft.preferences.span"
+                :disabled="!touchTerminal && draft.preferences.span"
                 class="ui-field"
               >
                 <option
@@ -510,7 +511,7 @@ const connect = () => {
             </p>
           </div>
           <p v-else class="text-xs text-muted-foreground">{{ t('desktop.nlaHint') }}</p>
-          <div v-if="rdp" class="grid min-w-0 gap-2 border-t border-border pt-2">
+          <div v-if="rdp && !touchTerminal" class="grid min-w-0 gap-2 border-t border-border pt-2">
             <Button
               variant="ghost"
               size="sm"

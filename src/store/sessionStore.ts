@@ -444,15 +444,6 @@ export const useSessionStore = defineStore('terminalSessions', {
       for (const pane of panes) {
         const connId = pane.connectionId ?? pane.host;
         if (pane.kind === 'rdp' || pane.kind === 'vnc') {
-          if (touchTerminal) {
-            skippedItems.push({
-              paneId: pane.id,
-              kind: pane.kind,
-              connectionId: connId,
-              reason: 'unsupported',
-            });
-            continue;
-          }
           const found = findConnRecord(connId);
           if (!found || found.conn.protocol !== pane.kind) {
             skippedItems.push({

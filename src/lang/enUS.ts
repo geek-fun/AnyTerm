@@ -241,6 +241,11 @@ export const enUS = {
     },
   },
   desktop: {
+    remoteKeyboard: 'Remote keyboard',
+    hideKeyboard: 'Hide remote keyboard',
+    gestures:
+      'Tap to click, drag to move and hold for a right click. Pinch to zoom. Swipe with two fingers to scroll or pan when zoomed in.',
+    resetZoom: 'Fit to screen',
     toolbar: 'Desktop controls',
     changedKey:
       'Connection refused. The server RSA key changed. Verify the new fingerprint with the administrator.',
@@ -623,7 +628,7 @@ export const enUS = {
     addressHint: 'IP address or hostname',
     organizeHost: 'Group, tags and environment',
     addConnection: 'Add connection',
-    sshConnection: 'SSH connection',
+    protocolConnection: '{protocol} connection',
     connectionMethods: 'Connection methods',
     addMethodsHelp: 'You can use multiple protocols on the same host.',
     terminalMethod: 'Terminal',

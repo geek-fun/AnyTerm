@@ -198,7 +198,7 @@ const submitQuickSsh = async () => {
       </div>
       <DropdownMenuSeparator />
 
-      <DropdownMenuItem v-if="!touchTerminal" @select="launch(() => openQuickDesktop())">
+      <DropdownMenuItem @select="launch(() => openQuickDesktop())">
         <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
       </DropdownMenuItem>
       <DropdownMenuItem @select="launch(openQuickSshDialog)">
