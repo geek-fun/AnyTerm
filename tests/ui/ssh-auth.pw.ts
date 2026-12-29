@@ -133,6 +133,8 @@ test('a compact Simplified Chinese keychain form saves a HOTP setup key without 
   await page.getByRole('button', { name: /^Example keychain/ }).click();
   const dialog = page.getByRole('dialog', { name: '编辑钥匙串' });
   await expect(dialog.getByRole('combobox', { name: '凭据类型' })).toHaveText('用户名和密码');
+  await expect(dialog.getByLabel('密码', { exact: true })).toHaveAccessibleDescription('已保存');
+  await expect(dialog.getByRole('button', { name: '更换密码' })).toBeVisible();
   await dialog.getByRole('checkbox', { name: '随此密码保存一次性验证码设置' }).check();
   await dialog.getByLabel('验证码类型').click();
   await page.getByRole('option', { name: '基于计数器（HOTP）' }).click();

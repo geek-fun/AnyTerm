@@ -963,6 +963,7 @@ pub fn run() {
             storage::remove_host,
             storage::list_keychains,
             storage::save_keychain,
+            storage::reveal_keychain_password,
             storage::remove_keychain,
             port_forwarding::list_forwarding_rules,
             port_forwarding::save_forwarding_rule,

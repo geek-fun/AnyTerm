@@ -52,6 +52,32 @@ fn sample() -> SecretInput {
 }
 
 #[test]
+fn device_unlock_does_not_authorize_password_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = MemoryKeychain::default();
+    let mut broker = chain.open_broker(dir.path(), false);
+    let replacement = || Some(Zeroizing::new("another fixture password".to_owned()));
+    for current in [None, replacement()] {
+        assert_eq!(
+            broker.change_mode(Mode::Standard, replacement(), current),
+            Err(INVALID_PASSPHRASE)
+        );
+    }
+    broker.verify_password(PASSPHRASE).unwrap();
+    broker
+        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
+        .unwrap();
+    for mode in [Mode::Hardened, Mode::Standard] {
+        assert_eq!(
+            broker.change_mode(mode, replacement(), None),
+            Err(INVALID_PASSPHRASE)
+        );
+    }
+    assert!(broker.status().mode == Mode::Hardened);
+    broker.verify_password(PASSPHRASE).unwrap();
+}
+
+#[test]
 fn standard_and_hardened_share_one_snapshot_and_relock() {
     let dir = tempfile::tempdir().unwrap();
     let keychain = MemoryKeychain::default();
@@ -61,7 +87,7 @@ fn standard_and_hardened_share_one_snapshot_and_relock() {
     assert_eq!(keychain.get().unwrap().unwrap().len(), KEY_BYTES);
     assert!(!String::from_utf8_lossy(&fs::read(broker.snapshot()).unwrap()).contains(PASSWORD));
     broker
-        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
         .unwrap();
     assert!(keychain.get().unwrap().is_none());
     assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
@@ -84,17 +110,21 @@ fn standard_and_hardened_share_one_snapshot_and_relock() {
     assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
     assert!(broker.lock());
     broker.unlock(PASSPHRASE.to_owned().into()).unwrap();
-    broker.change_mode(Mode::Standard, None).unwrap();
+    broker.change_mode(Mode::Standard, None, None).unwrap();
     assert!(keychain.get().unwrap().is_some());
     assert_eq!(
-        broker.change_mode(Mode::Hardened, Some("incorrect password".to_owned().into())),
+        broker.change_mode(
+            Mode::Hardened,
+            Some("incorrect password".to_owned().into()),
+            None
+        ),
         Err(INVALID_PASSPHRASE)
     );
     assert!(broker.status().mode == Mode::Standard);
     broker
-        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
         .unwrap();
-    broker.change_mode(Mode::Standard, None).unwrap();
+    broker.change_mode(Mode::Standard, None, None).unwrap();
     let meta = fs::read_to_string(dir.path().join("vault.meta.json")).unwrap();
     assert!(!meta.contains(PASSPHRASE));
     assert!(!meta.contains(PASSWORD));
@@ -376,7 +406,11 @@ fn standard_with_fallback_relocks_and_survives_device_loss() {
     assert!(broker.status().locked);
     broker.unlock(PASSPHRASE.to_owned().into()).unwrap();
     broker
-        .change_mode(Mode::Standard, Some(NEW_PASSWORD.to_string().into()))
+        .change_mode(
+            Mode::Standard,
+            Some(NEW_PASSWORD.to_string().into()),
+            Some(PASSPHRASE.to_owned().into()),
+        )
         .unwrap();
     assert_eq!(file_digest(&broker.snapshot()).unwrap(), snapshot);
     drop(broker);
@@ -412,9 +446,9 @@ fn legacy_device_key_upgrades_and_recovery_survives_switches() {
     let mut broker = chain.open_broker(dir.path(), true);
     broker.auto_unlock().unwrap();
     broker
-        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
         .unwrap();
-    broker.change_mode(Mode::Standard, None).unwrap();
+    broker.change_mode(Mode::Standard, None, None).unwrap();
     drop(broker);
     let mut broker = MemoryKeychain::default().open_broker(dir.path(), true);
     assert_eq!(broker.auto_unlock(), Err(KEYCHAIN));
@@ -438,10 +472,14 @@ fn portable_header_excludes_device_settings_and_keeps_the_vault_identity() {
     assert!(original["recovery"].is_object());
     broker.set_auto_lock(true).unwrap();
     broker
-        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+        .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
         .unwrap();
     broker
-        .change_mode(Mode::Hardened, Some(NEW_PASSWORD.to_owned().into()))
+        .change_mode(
+            Mode::Hardened,
+            Some(NEW_PASSWORD.to_owned().into()),
+            Some(PASSPHRASE.to_owned().into()),
+        )
         .unwrap();
     assert_eq!(original, header(&broker));
 
@@ -512,7 +550,11 @@ fn upgrade_preserves_keychain_cleanup_and_hardened_password_change_ignores_keych
 
     // Changing master password in Hardened mode must succeed even when keychain removal fails.
     broker
-        .change_mode(Mode::Hardened, Some(NEW_PASSWORD.to_owned().into()))
+        .change_mode(
+            Mode::Hardened,
+            Some(NEW_PASSWORD.to_owned().into()),
+            Some(PASSPHRASE.to_owned().into()),
+        )
         .unwrap();
     assert!(broker.status().keychain_cleanup_pending);
     assert!(broker.lock());
@@ -520,7 +562,7 @@ fn upgrade_preserves_keychain_cleanup_and_hardened_password_change_ignores_keych
     assert_eq!(broker.read_text(&reference).unwrap().as_str(), PASSWORD);
 
     // Switching back to Standard overwrites the keychain slot and clears cleanup_pending.
-    broker.change_mode(Mode::Standard, None).unwrap();
+    broker.change_mode(Mode::Standard, None, None).unwrap();
     assert!(!broker.status().keychain_cleanup_pending);
 }
 
@@ -562,7 +604,7 @@ fn invalid_mode_change_keeps_v1_and_aborted_initial_standard_schedules_cleanup()
     let chain = MemoryKeychain::default();
     let mut broker = legacy_standard(&chain, dir.path());
     assert_eq!(
-        broker.change_mode(Mode::Hardened, Some("short".to_owned().into())),
+        broker.change_mode(Mode::Hardened, Some("short".to_owned().into()), None),
         Err("VAULT_PASSWORD_LENGTH")
     );
     assert_eq!(broker.metadata.version, 1);

@@ -1558,7 +1558,7 @@ export const enUS = {
     keychainUnavailable: 'Could not access the system keychain. Unlock it and try again.',
     keychainCleanup:
       'AnyTerm could not remove the previous vault key from your system keychain. Retry when the keychain is available.',
-    keepPassword: 'Leave blank to keep the saved password',
+    currentPassword: 'Current master password',
     keepPrivateKey: 'Leave blank to keep the saved private key',
     setup: 'Set up your credential vault',
     setupDescription:
@@ -1905,6 +1905,16 @@ export const enUS = {
     pubKey: 'Public key (optional)',
     username: 'Username',
     password: 'Password',
+    savedPassword: 'Saved',
+    changePassword: 'Change password',
+    keepPassword: 'Keep saved password',
+    showPassword: 'Show saved password',
+    hidePassword: 'Hide password',
+    cancelReveal: 'Cancel password verification',
+    incorrectMaster: 'Incorrect master password. Try again.',
+    confirmReveal: 'Show for 15 seconds',
+    revealing: 'Visible for 15 seconds',
+    needsMaster: 'Set a master password in Settings to view saved passwords.',
     verify: 'Verify',
     edit: 'Edit Secret',
     formValidation: {

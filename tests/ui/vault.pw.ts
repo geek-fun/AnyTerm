@@ -11,7 +11,24 @@ test('keychain edits keep the stored credential without a plaintext response or 
     .first()
     .click();
   const dialog = page.getByRole('dialog', { name: 'Edit keychain' });
-  await expect(dialog.getByLabel('Password', { exact: true })).toHaveValue('');
+  const password = dialog.getByLabel('Password', { exact: true });
+  await expect(password).toHaveValue('');
+  await expect(password).toHaveAttribute('placeholder', '••••••••');
+  await expect(password).toHaveAccessibleDescription('Saved');
+  await expect(password).not.toBeEditable();
+  await dialog.getByRole('button', { name: 'Show saved password' }).click();
+  await expect(dialog.getByText(/Set a master password in Settings/)).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'reveal_keychain_password',
+  );
+  const change = dialog.getByRole('button', { name: 'Change password' });
+  await change.press('Enter');
+  await expect(password).toBeFocused();
+  await password.fill('discard this replacement');
+  await dialog.getByRole('button', { name: 'Keep saved password' }).click();
+  await expect(change).toBeFocused();
+  await expect(password).toHaveValue('');
+  await expect(password).not.toBeEditable();
   await dialog.getByLabel('Keychain name').fill('Renamed keychain');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -23,6 +40,115 @@ test('keychain edits keep the stored credential without a plaintext response or 
   expect(saved).not.toHaveProperty('keychain.material');
   expect(await page.evaluate(() => localStorage.getItem('secretStore'))).toBeNull();
   expect(await page.evaluate(() => localStorage.getItem('connectionStore'))).toBeNull();
+});
+
+test('showing a saved password requires a fresh proof and never submits the display', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(installDesktopFixture, { hasVaultPassword: true });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Example keychain/ })
+    .first()
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Edit keychain' });
+  const field = dialog.getByLabel('Password', { exact: true });
+  const show = dialog.getByRole('button', { name: 'Show saved password' });
+  const proof = dialog.getByLabel('Master password');
+  const verify = dialog.getByRole('button', { name: 'Show for 15 seconds' });
+  await show.focus();
+  await show.press('Enter');
+  await expect(proof).toBeFocused();
+  await proof.fill('incorrect fixture');
+  await proof.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText(/Incorrect master password/);
+  await expect(field).toHaveValue('');
+  await expect(proof).toHaveValue('');
+  await expect(proof).toBeFocused();
+  await proof.fill('test fixture passphrase');
+  await page.evaluate(() => window.anytermFixture.defer('reveal_keychain_password'));
+  const bounds = await verify.boundingBox();
+  await verify.click();
+  const pending = dialog.getByRole('button', { name: 'Working…' });
+  await expect(pending).toBeDisabled();
+  expect(await pending.boundingBox()).toEqual(bounds);
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await proof.press('Enter');
+  await page.evaluate(() => window.anytermFixture.settle('reveal_keychain_password'));
+  await expect(field).toHaveValue('fixture saved password');
+  await expect(proof).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.anytermFixture.calls.filter(c => c === 'reveal_keychain_password'),
+    ),
+  ).toHaveLength(2);
+  await page.clock.fastForward(15_001);
+  await expect(field).toHaveValue('');
+  await show.click();
+  await expect(proof).toHaveValue('');
+  await proof.fill('test fixture passphrase');
+  await verify.click();
+  await expect(field).toHaveValue('fixture saved password');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(field).toHaveValue('');
+  await show.click();
+  await proof.fill('test fixture passphrase');
+  await proof.press('Enter');
+  await expect(field).toHaveValue('fixture saved password');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const saved = await page.evaluate(
+    () => window.anytermFixture.arguments.find(([c]) => c === 'save_keychain')?.[1],
+  );
+  expect(saved).not.toHaveProperty('keychain.material');
+  expect(JSON.stringify(saved)).not.toContain('fixture');
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    'fixture saved password',
+  );
+});
+
+test('closing or backgrounding the keychain editor invalidates a pending reveal', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 630 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(installDesktopFixture, { hasVaultPassword: true });
+  await page.goto('/');
+  const opener = page.getByRole('button', { name: /^Example keychain/ }).first();
+  await opener.click();
+  const dialog = page.getByRole('dialog', { name: 'Edit keychain' });
+  const show = dialog.getByRole('button', { name: 'Show saved password' });
+  for (const close of [false, true]) {
+    await show.click();
+    const proof = dialog.getByLabel('Master password');
+    await proof.fill('test fixture passphrase');
+    await page.evaluate(() => window.anytermFixture.defer('reveal_keychain_password'));
+    await proof.press('Enter');
+    await expect(dialog.getByRole('button', { name: 'Working…' })).toBeDisabled();
+    if (close) {
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await opener.click();
+    } else {
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    }
+    await page.evaluate(() => window.anytermFixture.settle('reveal_keychain_password'));
+    await expect(show).toBeVisible();
+    await expect(proof).toHaveCount(0);
+    await expect(dialog.getByLabel('Password', { exact: true })).toHaveValue('');
+  }
+  await dialog.getByRole('button', { name: 'Change password' }).click();
+  await dialog.getByLabel('Password', { exact: true }).fill('replacement');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.find(([c]) => c === 'save_keychain')?.[1],
+    ),
+  ).toMatchObject({
+    keychain: { material: { kind: 'PASSWORD', password: 'replacement' } },
+  });
 });
 
 test('the locked vault exposes a recovery path and serializes unlock attempts', async ({
@@ -360,6 +486,24 @@ test('vault settings separate current state from edits and only report completed
   await editor.getByRole('button', { name: 'Save password' }).click();
   await expect(password.getByText('Set', { exact: true })).toBeVisible();
   await expect(password.getByRole('button', { name: 'Change master password' })).toBeFocused();
+  await password.getByRole('button', { name: 'Change master password' }).click();
+  const current = editor.getByLabel('Current master password');
+  await expect(current).toBeFocused();
+  await editor.getByLabel('New master password').fill('new fixture password');
+  await editor.getByLabel('Confirm password').fill('new fixture password');
+  await editor.getByRole('button', { name: 'Save password' }).click();
+  await expect(current).toHaveAttribute('aria-invalid', 'true');
+  await current.fill('fixture master password');
+  await current.press('Enter');
+  await expect(editor).toBeHidden();
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.filter(([c]) => c === 'vault_change_mode').at(-1)?.[1],
+    ),
+  ).toMatchObject({
+    currentPassphrase: 'fixture master password',
+    passphrase: 'new fixture password',
+  });
   await expect(mode).toContainText('Standard mode');
   const auto = page.getByRole('switch', { name: 'Auto-lock' });
   await auto.click();
