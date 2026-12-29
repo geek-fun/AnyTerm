@@ -269,3 +269,37 @@ test('compact Chinese terminal details expose a long directory and close without
   await expect(detail).toBeFocused();
   expect(await writes(page)).toEqual([]);
 });
+
+test('shrinking a live terminal keeps an approval prompt visible without pulling history to the bottom', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await connect(page);
+  const text = page.locator('.xterm-rows');
+  const rows = page.locator('.xterm-rows > div');
+  const size = await rows.count();
+  await output(
+    page,
+    Array.from({ length: size - 5 }, (_, i) => 'task ' + i + '\r\n').join('') + 'Working',
+  );
+  await expect(text).toContainText('Working');
+  await page.setViewportSize({ width: 1180, height: 410 });
+  await expect.poll(() => rows.count()).toBeLessThan(size - 6);
+  await output(page, '\r\nApprove this command?\r\nPress Enter to confirm');
+  await expect(text).toContainText('Press Enter to confirm');
+  const bounds = await page.locator('.terminal-container').evaluate(container => {
+    const screen = container.querySelector('.xterm-screen')!.getBoundingClientRect();
+    const area = container.getBoundingClientRect();
+    return screen.bottom <= area.bottom - 7.5 && screen.right <= area.right - 9.5;
+  });
+  expect(bounds).toBe(true);
+  const box = await text.boundingBox();
+  if (!box) throw Error('Missing terminal rows');
+  await page.mouse.move(box.x + 30, box.y + 35);
+  await page.mouse.wheel(0, -600);
+  await expect(text).not.toContainText('Press Enter to confirm');
+  await page.setViewportSize({ width: 1000, height: 390 });
+  await output(page, '\r\nWaiting for a decision');
+  await expect(text).toContainText('task ');
+  await expect(text).not.toContainText('Waiting for a decision');
+});
