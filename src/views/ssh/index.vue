@@ -1021,6 +1021,7 @@
 </template>
 
 <script setup lang="ts">
+import { reviewSession } from '@/common/agentTasks';
 import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -1526,6 +1527,17 @@ const paletteActions = inject(terminalPaletteActions);
 const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
 const tool = ref<'assistant' | 'activity'>('assistant');
+watch(
+  [reviewSession, isPageActive, () => sessionStore.activeId],
+  ([id, active, current]) => {
+    if (id && active && id === current) {
+      reviewSession.value = '';
+      dockOpen.value = true;
+      tool.value = 'assistant';
+    }
+  },
+  { flush: 'post', immediate: true },
+);
 const sessionTools = [
   { id: 'assistant', label: 'agents.assistant' },
   { id: 'activity', label: 'agents.activity' },

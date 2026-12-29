@@ -137,3 +137,10 @@ Apply the compact layout on iOS and Android at widths up to 790 px or heights up
 - Keep login and ordered jump hosts on separate tabs in the SSH editor. Open forwarding rules on a child page on phones and a dedicated tab on wider layouts. Make jump order visible in the route preview and support both drag and keyboard-accessible move buttons.
 - Show the host key fingerprint next to connection details. Ask the user to confirm clearing a fingerprint and identify the host and key in the confirmation.
 - Show each host's active forwarding rules in every terminal tab for that host. Indicate which tab owns a running rule and keep the switch and move actions beside its status.
+
+## Agent review and takeover
+
+- Keep one [task timeline](docs/agent-activity.md) in **Agents** and filter it by runtime session in **Session activity**. Review and takeover return to the original pane. A closed pane gets an explicit ended state.
+- Show the caller, account, endpoint, environment, route, operation, effect and deadline before review. Key the entire approval surface by request ID so a pointer or keyboard action cannot carry over to a replacement request.
+- Keep suggestions editable. Insertion never sends Enter. Separate taking over a session, cancelling a job and revoking caller access. Show an unconfirmed outcome with a verification step before retrying.
+- Treat CLI output as untrusted display content. Keep prompts inside the terminal and use structured signals for status. Keep command text, paths and results out of notifications.

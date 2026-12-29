@@ -55,6 +55,7 @@ mod sftp;
 mod shell_integration;
 mod ssh_auth;
 mod storage;
+mod tasks;
 #[cfg(mobile)]
 #[path = "mobile_clipboard.rs"]
 mod terminal_clipboard;
@@ -858,6 +859,7 @@ pub fn run() {
         .manage(account::Runtime::default())
         .manage(agent::Runtime::default())
         .manage(jobs::Jobs::default())
+        .manage(tasks::Tasks::default())
         .manage(mcp_bridge::Runtime::default())
         .manage(terminal_context::CommandPolicy::default())
         .setup(|app| {
@@ -865,6 +867,7 @@ pub fn run() {
             account::listen(app.handle());
             #[cfg(mobile)]
             account::init(app.handle());
+            tasks::restore(app.handle());
             storage::start(app.handle().clone());
             if terminal_context::CommandPolicy::restore(app.handle()).is_err() {
                 log::error!("Could not load custom AnyTerm command rules");
@@ -882,6 +885,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             host_platform,
+            tasks::agent_activity,
+            tasks::control_agent,
             jobs::terminal_jobs,
             jobs::cancel_terminal_job,
             shell_integration::ssh_tmux_sessions,

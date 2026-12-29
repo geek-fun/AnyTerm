@@ -11,6 +11,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { useAppStore, defaultShellSettings, type SshSession, type ShellSettings } from '@/store';
+import AgentActivity from '@/components/assistant/AgentActivity.vue';
 import { jobs, refreshJobs, runningJob, jobsFailed } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { formatBytes } from '@/common/sftp';
@@ -33,7 +34,15 @@ const now = ref(Date.now());
 const error = ref('');
 const preparing = ref<number>();
 const cancelling = ref<string>();
-const runningCount = computed(() => jobs.value.filter(runningJob).length);
+const sessionJobs = computed(() => jobs.value.filter(job => job.session_id === props.session.id));
+const runningCount = computed(() => sessionJobs.value.filter(runningJob).length);
+watch(
+  [() => props.session.id, () => props.session.status],
+  ([, status]) => {
+    if (status === 'connected') void refreshJobs();
+  },
+  { immediate: true },
+);
 const activityLabel = computed(() => {
   const labels = [t('continuity.title')];
   if (runningCount.value) labels.push(t('continuity.runningJobs', { count: runningCount.value }));
@@ -251,12 +260,16 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
           </article>
         </template>
         <template v-if="section === 'jobs'">
+          <p v-if="pane.lastOutputAt" class="subtle">
+            {{ $t('tasks.lastOutput') }} · {{ new Date(pane.lastOutputAt).toLocaleTimeString() }}
+          </p>
+          <AgentActivity v-if="open" :session-id="session.id" @leave="open = false" />
           <p class="subtle">{{ $t('continuity.jobsHint') }}</p>
           <p v-if="jobsFailed" class="text-destructive-text" role="alert">
             {{ $t('continuity.jobsError') }}
           </p>
-          <p v-else-if="!jobs.length">{{ $t('continuity.noJobs') }}</p>
-          <article v-for="job in jobs" :key="job.job_id">
+          <p v-else-if="!sessionJobs.length">{{ $t('continuity.noJobs') }}</p>
+          <article v-for="job in sessionJobs" :key="job.job_id">
             <div class="line">
               <strong>{{ $t('continuity.status.' + job.status) }}</strong>
               <span>{{ job.source === 'mcp' ? 'MCP' : 'AI' }} · {{ job.target }}</span>

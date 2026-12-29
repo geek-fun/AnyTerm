@@ -747,8 +747,10 @@ const handleClose = () => {
       .then(disconnect);
 };
 const startupOutput: (string | null)[] = [];
+const lastOutputAt = ref(0);
 const showOutput = (output: string | null) => {
   if (disposed) return;
+  if (output) lastOutputAt.value = Date.now();
   if (output === null) {
     handleClose();
   } else if (local) {
@@ -1001,6 +1003,7 @@ const insertCommand = (command: string) => {
 };
 
 defineExpose({
+  lastOutputAt,
   sessionId,
   cwd: shell.cwd,
   hostHint: shell.hostHint,

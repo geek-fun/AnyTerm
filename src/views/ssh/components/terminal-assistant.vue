@@ -391,6 +391,7 @@
       <!-- Docked confirmation card -->
       <ToolConfirmationCard
         v-if="pendingConfirmation"
+        :key="pendingConfirmation.requestId ?? pendingConfirmation.toolCallId"
         :request="pendingConfirmation"
         :submitting="confirmSubmitting"
         @decide="handleConfirmationDecision"
@@ -1513,6 +1514,9 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
       if (!existing) turn.toolCalls.push(step);
       if (event.requiresConfirmation) {
         pendingConfirmation.value = {
+          requestId: event.requestId,
+          expiresAt: event.expiresAt,
+          target: event.target,
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           arguments: event.arguments,
@@ -1742,13 +1746,18 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
       return;
     }
     await confirmAssistantToolCall({
+      requestId: req.requestId,
       toolCallId: req.toolCallId,
       threadId: activeThreadId.value,
       toolName: req.toolName,
       riskLevel: req.riskLevel,
       decision,
     });
-    if (pendingConfirmation.value?.toolCallId === req.toolCallId) pendingConfirmation.value = null;
+    if (
+      pendingConfirmation.value?.requestId === req.requestId &&
+      pendingConfirmation.value?.toolCallId === req.toolCallId
+    )
+      pendingConfirmation.value = null;
     const step = turns.value[turns.value.length - 1]?.toolCalls.find(
       tc => tc.toolCallId === req.toolCallId,
     );
@@ -1805,6 +1814,9 @@ const executeDirectCommand = async (
     }
     if (result.status === 'needs_confirmation') {
       pendingConfirmation.value = {
+        requestId: result.confirmationToken ?? undefined,
+        target: result.target,
+        expiresAt: result.expiresAt,
         toolCallId: `direct-${Date.now()}`,
         toolName: 'anyterm__run_command',
         arguments: { command },

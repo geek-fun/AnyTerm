@@ -1141,6 +1141,10 @@ impl Storage {
         Ok(code)
     }
 
+    pub(crate) fn is_locked(&self) -> bool {
+        self.broker.status().locked
+    }
+
     pub(crate) fn require_unlocked(&mut self) -> Result<()> {
         self.broker.require_unlocked()
     }
@@ -1163,7 +1167,7 @@ impl Runtime {
     }
 }
 
-fn app_dir(app: &AppHandle) -> Result<PathBuf> {
+pub(crate) fn app_dir(app: &AppHandle) -> Result<PathBuf> {
     let dir = app.path().app_data_dir().map_err(|_| DB_ERROR)?;
     #[cfg(target_os = "android")]
     let dir = dir.join("no_backup").join("workspace");
@@ -1202,6 +1206,10 @@ fn with_status<T>(
     let result = operation(storage);
     runtime.apply_screen_lock(storage);
     let after = storage.broker.status();
+    drop(state);
+    if !before.locked && after.locked {
+        crate::tasks::invalidate(app);
+    }
     if before != after {
         let _ = app.emit("credential-vault-status", after);
     }
@@ -1320,7 +1328,10 @@ pub(crate) fn start(app: AppHandle) {
             };
             if let Some(storage) = state.as_mut() {
                 if storage.broker.expire(Instant::now()) {
-                    let _ = app.emit("credential-vault-status", storage.broker.status());
+                    let status = storage.broker.status();
+                    drop(state);
+                    crate::tasks::invalidate(&app);
+                    let _ = app.emit("credential-vault-status", status);
                 }
             }
         }
@@ -1340,7 +1351,10 @@ pub(crate) fn lock_on_screen_event(app: &AppHandle) {
         };
         if let Some(storage) = state.as_mut() {
             if runtime.apply_screen_lock(storage) {
-                let _ = app.emit("credential-vault-status", storage.broker.status());
+                let status = storage.broker.status();
+                drop(state);
+                crate::tasks::invalidate(&app);
+                let _ = app.emit("credential-vault-status", status);
             }
         }
     });

@@ -1,6 +1,6 @@
 # Shell integration and session recovery
 
-Open **Session activity** beside Find in an SSH terminal. The Commands view follows the selected pane. Agent jobs shows tasks from all SSH hosts in this app.
+Open **Session activity** beside Find in an SSH terminal. The Commands view follows the selected pane. **Agent jobs** follows the same terminal. Open [Agents](agent-activity.md) for tasks across hosts, review deadlines and takeover controls.
 
 ## Choose how the host reports commands
 

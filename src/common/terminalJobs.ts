@@ -4,6 +4,7 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { toast } from 'vue-sonner';
 import { useAppStore } from '@/store';
 import { lang, useLang } from '@/lang';
+import { quietUntil } from './agentTasks';
 
 export type Job = {
   job_id: string;
@@ -72,6 +73,7 @@ export const useJobEvents = () => {
     const events = await Promise.all([
       listen('terminal-jobs-changed', refreshJobs),
       listen<string>('terminal-job-finished', ({ payload }) => {
+        if (Date.now() < quietUntil.value) return;
         notifyCompletion(t('continuity.jobFinished'), t('continuity.status.' + payload));
       }),
     ]);

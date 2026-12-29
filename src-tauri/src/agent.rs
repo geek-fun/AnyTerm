@@ -5,6 +5,7 @@ use crate::{
     ai_permissions::{self, ApprovalMode, ConfirmationOutcome, LOCAL_CONNECTION_ID},
     hosts, monitoring, port_forwarding, sftp,
     storage::assistant_data::AssistantConfig,
+    tasks::{Phase, Target, Tasks, Ticket},
     terminal_context::{self, AiPermissionPolicy},
     SshSessions,
 };
@@ -65,18 +66,26 @@ Keep responses concise, structured, and actionable. Do not ask for credentials."
 pub(crate) struct Runtime {
     db: OnceCell<AgentDb>,
     cancel: CancelMap,
-    confirm: ConfirmMap,
+
     runs: Mutex<HashMap<String, RunPhase>>,
     /// Maps active terminal session IDs to active thread IDs so disconnecting a tab cancels its run.
     terminal_threads: Mutex<HashMap<String, String>>,
     // The runner emits final results after retries, sometimes without a preceding
     // tool-call event. Keep trusted metadata until that final outcome arrives.
-    calls: Mutex<HashMap<String, AuditLogEntry>>,
+    calls: Mutex<HashMap<(String, String), PendingCall>>,
     // Server-issued single-use tokens for direct code-block/suggestion runs that require review.
     direct_confirmations: Mutex<HashMap<String, DirectConfirmation>>,
 }
 
+struct PendingCall {
+    entry: AuditLogEntry,
+    confirm: ConfirmMap,
+    ticket: Ticket,
+    allow_always: bool,
+}
+
 struct DirectConfirmation {
+    ticket: Ticket,
     thread_id: String,
     host: Option<hosts::HostIdentity>,
     permissions: terminal_context::AiPermissionPolicy,
@@ -275,7 +284,7 @@ pub(crate) fn register(registry: &mut CapabilityRegistry) {
     });
     registry.register(Capability {
         name: RUN_COMMAND,
-        description: "Run one shell command on an isolated execution channel (without altering the interactive terminal). Read-only commands run automatically when permitted; changes require operator confirmation in Ask mode.",
+        description: "Run one shell command on an isolated execution channel (without altering the interactive terminal). Shell execution requires command access. Ask mode requires confirmation for each command.",
         handler: host_handler.clone(),
         input_schema: json!({
             "type": "object",
@@ -362,7 +371,7 @@ pub(crate) fn register(registry: &mut CapabilityRegistry) {
     });
     registry.register(Capability {
         name: SFTP_WRITE,
-        description: "Create or replace a UTF-8 file (64 KiB maximum) on the connected SSH host over SFTP. Requires confirmation in Ask mode.",
+        description: "Create or replace a UTF-8 file (64 KiB maximum) on the connected SSH host over SFTP. Requires confirmation for every write.",
         handler: host_handler.clone(),
         input_schema: json!({
             "type": "object",
@@ -506,6 +515,9 @@ pub(crate) enum AssistantEvent {
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
+        expires_at: Option<u64>,
+        request_id: String,
+        target: Target,
         tool_call_id: String,
         tool_name: String,
         arguments: Value,
@@ -649,10 +661,12 @@ impl OutputEvents<'_> {
 
     async fn finish(&self, error: Option<&str>) {
         let mut unfinished = Vec::new();
-        self.runtime.calls.lock().unwrap().retain(|_, entry| {
+        self.runtime.calls.lock().unwrap().retain(|_, call| {
+            let entry = &call.entry;
             if entry.session_id.as_deref() != Some(self.executor.thread_id.as_str()) {
                 return true;
             }
+            call.ticket.interrupted("interrupted");
             unfinished.push(entry.clone());
             false
         });
@@ -717,22 +731,50 @@ impl EventEmitter for OutputEvents<'_> {
                     .unwrap_or(true);
                 let allow_always_eligible = requires_confirmation
                     && risk_level == "elevated"
+                    && !matches!(tool_name.as_str(), RUN_COMMAND | SFTP_WRITE)
                     && arguments["background"] != true;
                 let decision = if requires_confirmation {
                     "pending"
                 } else {
                     "auto_approved"
                 };
+                // The runner emits this event synchronously after prepare. Keep its
+                // provider ID scoped to this turn. The UI uses our one-use request ID.
+                let Some(ticket) = self.executor.prepared.lock().unwrap().take() else {
+                    let _ = loop_runner::confirm_tool_call(
+                        &tool_call_id,
+                        false,
+                        &self.executor.confirm,
+                    );
+                    return;
+                };
                 self.runtime.calls.lock().unwrap().insert(
-                    tool_call_id.clone(),
-                    self.executor
-                        .audit_entry(&tool_name, &arguments, &risk_level, decision),
+                    (self.executor.thread_id.clone(), tool_call_id.clone()),
+                    PendingCall {
+                        entry: self.executor.audit_entry(
+                            &tool_name,
+                            &arguments,
+                            &risk_level,
+                            decision,
+                        ),
+                        ticket: ticket.clone(),
+                        confirm: self.executor.confirm.clone(),
+                        allow_always: allow_always_eligible,
+                    },
                 );
                 let explanation = arguments
                     .get("explanation")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                let arguments = if tool_name == SFTP_WRITE {
+                    ticket.preview(&arguments)
+                } else {
+                    arguments
+                };
                 let _ = self.channel.send(AssistantEvent::ToolCall {
+                    expires_at: ticket.expires_at(),
+                    request_id: ticket.request.clone(),
+                    target: ticket.target.clone(),
                     tool_call_id: tool_call_id.clone(),
                     tool_name,
                     arguments,
@@ -744,7 +786,7 @@ impl EventEmitter for OutputEvents<'_> {
                 });
                 if !requires_confirmation && !tool_call_id.is_empty() {
                     let _ =
-                        loop_runner::confirm_tool_call(&tool_call_id, true, &self.runtime.confirm);
+                        loop_runner::confirm_tool_call(&tool_call_id, true, &self.executor.confirm);
                 }
             }
             "agent-loop-tool-retry" => {
@@ -783,7 +825,12 @@ impl EventEmitter for OutputEvents<'_> {
                     .calls
                     .lock()
                     .unwrap()
-                    .remove(tool_call_id)
+                    .remove(&(self.executor.thread_id.clone(),tool_call_id.to_owned()))
+                    .map(|call|{
+                        if denied {call.ticket.finish(Phase::Rejected,"denied")}
+                        else if error {call.ticket.interrupted("error")}
+                        call.entry
+                    })
                     .unwrap_or_else(|| {
                         // Some parse and routing failures only include a call ID.
                         let stored_name = if name.is_empty() {
@@ -923,6 +970,10 @@ impl EventEmitter for OutputEvents<'_> {
 }
 
 struct TerminalAgentExecutor<'a> {
+    target: Target,
+    tasks: Tasks,
+    prepared: Mutex<Option<Ticket>>,
+    confirm: ConfirmMap,
     app: Option<AppHandle>,
     channel: Channel<AssistantEvent>,
     connection_id: String,
@@ -1034,6 +1085,9 @@ impl TerminalAgentExecutor<'_> {
         }
         let session_rule = rule;
         if name == SFTP_WRITE {
+            if !self.permissions.allows_risk(RiskLevel::Elevated) {
+                return Err("POLICY_DENIED[host_policy]: File writes require write access.".into());
+            }
             sftp::FileWrite::parse(args)?;
         }
         if name == READ_OUTPUT {
@@ -1087,7 +1141,7 @@ impl TerminalAgentExecutor<'_> {
         };
 
         match outcome {
-            ConfirmationOutcome::AutoApprove => Ok((risk, background)),
+            ConfirmationOutcome::AutoApprove => Ok((risk, background || name == SFTP_WRITE)),
             ConfirmationOutcome::RequireConfirmation { .. } => Ok((risk, true)),
             ConfirmationOutcome::PolicyDenied { reason, source } => {
                 Err(format!("POLICY_DENIED[{source}]: {reason}"))
@@ -1143,9 +1197,22 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 "Tool '{name}' is not available in this terminal context."
             ));
         }
-        let (risk, needs_confirm) = self.evaluate_tool(name, args)?;
+        let ticket = self.tasks.start(
+            crate::jobs::Owner::Assistant(self.thread_id.clone()),
+            self.target.clone(),
+            name,
+            args,
+        )?;
+        let (risk, needs_confirm) = self
+            .evaluate_tool(name, args)
+            .inspect_err(|_| ticket.finish(Phase::Rejected, "denied"))?;
+        if needs_confirm {
+            ticket.waiting(std::time::Duration::from_secs(300))?
+        }
+        let action_id = ticket.id.clone();
+        *self.prepared.lock().unwrap() = Some(ticket);
         Ok(ToolCallPreparation {
-            connection_config: json!({"requiresApproval": needs_confirm}),
+            connection_config: json!({"requiresApproval": needs_confirm,"actionId":action_id}),
             risk_level: Some(risk),
             confirmation_required: Some(needs_confirm),
         })
@@ -1196,6 +1263,20 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
     ) -> Result<ToolEnvelope, ToolExecutionError> {
         let started = Instant::now();
         self.verify_access()?;
+        let ticket = self
+            .tasks
+            .lookup(
+                config["actionId"].as_str().unwrap_or_default(),
+                &self.target,
+                &self.thread_id,
+                name,
+                args,
+            )
+            .ok_or_else(|| ToolExecutionError::Denied("Request expired.".into()))?;
+        let _guard = ticket.guard();
+        if self.app.as_ref().is_some_and(|a| !ticket.valid(a)) {
+            return Err(ToolExecutionError::Denied("Target changed.".into()));
+        }
         let (_, requires_approval) = self
             .evaluate_tool(name, args)
             .map_err(ToolExecutionError::Denied)?;
@@ -1204,6 +1285,10 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
         }
         let is_local = self.connection_id == LOCAL_CONNECTION_ID;
 
+        ticket.dispatch().map_err(ToolExecutionError::Denied)?;
+        if args["background"] != true {
+            ticket.running(None)
+        }
         let exec_res: Result<(String, String), String> = match name {
             SUGGEST => {
                 let full = registry::invoke_capability_inner(name, args.clone(), None).await?;
@@ -1344,6 +1429,12 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                             "duration_ms": duration_ms,
                         })
                         .to_string();
+                        if code.is_none() {
+                            ticket.complete(None);
+                            return Err(ToolExecutionError::Failed(
+                                "Outcome unknown. Inspect the target before retrying.".into(),
+                            ));
+                        }
                         let status_label = code
                             .map(|c| format!("exit {c}"))
                             .unwrap_or_else(|| "finished".into());
@@ -1364,6 +1455,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                         &self.terminal_session_id,
                         self.expected_identity()?.clone(),
                         command,
+                        ticket.clone(),
                         move |app| {
                             ai_permissions::effective_policy_for_target(app, &connection)
                                 .is_ok_and(|(_, _, p)| p == policy)
@@ -1378,8 +1470,11 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     let is_target = |s: &crate::SshSession| {
                         s.connection_id == conn_id && &s.host_identity == expected_identity
                     };
-                    let is_allowed =
-                        || self.policy.validate(command).is_ok() && self.verify_access().is_ok();
+                    let is_allowed = || {
+                        ticket.valid(app)
+                            && self.policy.validate(command).is_ok()
+                            && self.verify_access().is_ok()
+                    };
                     let res = ai_permissions::exec_ssh_command(
                         &sessions,
                         &is_target,
@@ -1393,6 +1488,12 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     .await?;
                     let output = res["output"].as_str().unwrap_or_default();
                     let exit_status = res["exit_status"].as_i64();
+                    if exit_status.is_none() {
+                        ticket.complete(None);
+                        return Err(ToolExecutionError::Failed(
+                            "Outcome unknown. Inspect the target before retrying.".into(),
+                        ));
+                    }
                     let status_label = exit_status
                         .map(|c| format!("exit {c}"))
                         .unwrap_or_else(|| "finished".into());
@@ -1442,11 +1543,12 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     path,
                 )
                 .await?;
-                let text = if self.redact_secrets {
-                    terminal_context::redact(&doc.text)
-                } else {
-                    doc.text
-                };
+                self.verify_access()?;
+                if !ticket.valid(app) {
+                    return Err(ToolExecutionError::Denied("Access changed.".into()));
+                }
+                ticket.remember_read(path, &doc);
+                let text = terminal_context::redact(&doc.text);
                 let full = json!({
                     "path": path,
                     "revision": doc.revision,
@@ -1473,7 +1575,7 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     self.expected_identity()?,
                     &self.terminal_session_id,
                     write,
-                    &|| self.verify_access().is_ok() && !*cancel.borrow(),
+                    &|| ticket.valid(app) && self.verify_access().is_ok() && !*cancel.borrow(),
                 )
                 .await?;
                 let full = json!({
@@ -1529,6 +1631,23 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
         let duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let (summary, full_result) = exec_res?;
         self.verify_access()?;
+        if self.app.as_ref().is_some_and(|a| {
+            !ticket.releasable(a, name == RUN_COMMAND && args["background"] == true)
+        }) {
+            return Err(ToolExecutionError::Denied("Access changed.".into()));
+        }
+        if name != RUN_COMMAND || args["background"] != true {
+            ticket.output();
+            if name == RUN_COMMAND {
+                ticket.complete(
+                    serde_json::from_str::<Value>(&full_result)
+                        .ok()
+                        .and_then(|v| v["exit_status"].as_i64()),
+                )
+            } else {
+                ticket.finish(Phase::Succeeded, "response")
+            }
+        }
         Ok(ToolEnvelope {
             summary,
             full_result,
@@ -1738,6 +1857,14 @@ pub(crate) async fn run_agent_loop(
         return Err("ASSISTANT_INPUT_INVALID".into());
     }
     let _reservation = runtime.reserve(&thread_id, Some(&session_id))?;
+    if !crate::tasks::unlocked(&app)
+        || !app.state::<Tasks>().allowed(
+            &crate::jobs::Owner::Assistant(thread_id.clone()),
+            Some(&session_id),
+        )
+    {
+        return Err("AGENT_ACCESS_REVOKED".into());
+    }
     verify_terminal_output(&app, &connection_id, &session_id).await?;
 
     let is_local = connection_id == LOCAL_CONNECTION_ID;
@@ -2006,6 +2133,7 @@ pub(crate) async fn clear_assistant_history(
     runtime: State<'_, Runtime>,
 ) -> Result<(), String> {
     let db = runtime.database(&app).await?.clone();
+    app.state::<Tasks>().forget(None);
     tokio::task::spawn_blocking(move || {
         let connection = db.0.lock().map_err(|_| "ASSISTANT_HISTORY_UNAVAILABLE")?;
         // Immutable `agent_audit_log` is deliberately never deleted when clearing chat threads.
@@ -2041,7 +2169,23 @@ async fn run_terminal_turn(
     redact_secrets: bool,
     context_lines: usize,
 ) -> Result<(), String> {
+    let (tasks, target) = match &app {
+        Some(handle) => (
+            handle.state::<Tasks>().inner().clone(),
+            Target::capture(
+                handle,
+                connection_id,
+                Some(terminal_session_id),
+                target_label,
+            )?,
+        ),
+        None => (Tasks::default(), Target::default()),
+    };
     let executor = TerminalAgentExecutor {
+        tasks,
+        target,
+        prepared: Mutex::default(),
+        confirm: ConfirmMap::default(),
         app,
         channel: on_event.clone(),
         connection_id: connection_id.to_owned(),
@@ -2078,7 +2222,7 @@ async fn run_terminal_turn(
         &executor,
         HashMap::new(),
         Value::Null,
-        &runtime.confirm,
+        &executor.confirm,
         &runtime.cancel,
         &|_| false,
         &deny_unavailable,
@@ -2135,6 +2279,7 @@ pub(crate) async fn validate_assistant_suggestion(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConfirmToolArgs {
+    request_id: String,
     tool_call_id: String,
     thread_id: String,
     tool_name: String,
@@ -2149,6 +2294,16 @@ pub(crate) async fn confirm_assistant_tool_call(
     args: ConfirmToolArgs,
 ) -> Result<(), String> {
     let db = runtime.database(&app).await?;
+    let ticket = runtime
+        .calls
+        .lock()
+        .unwrap()
+        .get(&(args.thread_id.clone(), args.tool_call_id.clone()))
+        .map(|c| c.ticket.clone())
+        .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
+    if !ticket.valid(&app) {
+        return Err("ASSISTANT_CONFIRMATION_EXPIRED".into());
+    }
     resolve_confirmation(&runtime, db, args).await
 }
 
@@ -2164,10 +2319,17 @@ async fn resolve_confirmation(
         return Err("ASSISTANT_CONFIRMATION_INVALID".into());
     }
     let store = SqliteSessionStore::new(db.clone());
+    let key = (args.thread_id.clone(), args.tool_call_id.clone());
     let mut entry = {
         let mut calls = runtime.calls.lock().unwrap();
         let call = calls
-            .get_mut(&args.tool_call_id)
+            .get_mut(&key)
+            .filter(|c| {
+                c.ticket.request == args.request_id
+                    && c.ticket.active()
+                    && (args.decision != "allow_always" || c.allow_always)
+            })
+            .map(|c| &mut c.entry)
             .filter(|call| {
                 call.session_id.as_deref() == Some(&args.thread_id)
                     && call.tool_name == args.tool_name
@@ -2190,8 +2352,8 @@ async fn resolve_confirmation(
             .set_confirmation_rule(&args.thread_id, &args.tool_name, &args.decision)
             .await
         {
-            if let Some(call) = runtime.calls.lock().unwrap().get_mut(&args.tool_call_id) {
-                call.decision = "pending".into();
+            if let Some(call) = runtime.calls.lock().unwrap().get_mut(&key) {
+                call.entry.decision = "pending".into();
             }
             return Err(err);
         }
@@ -2199,12 +2361,13 @@ async fn resolve_confirmation(
     {
         let mut calls = runtime.calls.lock().unwrap();
         let call = calls
-            .get_mut(&args.tool_call_id)
+            .get_mut(&key)
             .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
-        call.decision = args.decision.clone();
-        loop_runner::confirm_tool_call(&args.tool_call_id, approved, &runtime.confirm)?;
+        call.ticket.decide(&args.request_id, approved)?;
+        call.entry.decision = args.decision.clone();
+        loop_runner::confirm_tool_call(&args.tool_call_id, approved, &call.confirm)?;
         if !approved {
-            calls.remove(&args.tool_call_id);
+            calls.remove(&key);
         }
     }
     if args.decision == "cancel" {
@@ -2212,6 +2375,7 @@ async fn resolve_confirmation(
     }
     if !approved {
         entry.decision = args.decision;
+        entry.error = Some("Operator declined".into());
         ai_permissions::record_audit(db, entry).await;
     }
     Ok(())
@@ -2233,6 +2397,8 @@ pub(crate) struct DirectRunArgs {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DirectRunResult {
+    target: Option<Target>,
+    expires_at: Option<u64>,
     status: String,
     risk_level: String,
     output: Option<String>,
@@ -2302,14 +2468,51 @@ pub(crate) async fn run_assistant_command_direct(
         target_id: Some(args.connection_id.clone()),
         target_label: Some(target_label.clone()),
     };
+    let target = Target::capture(
+        &app,
+        &args.connection_id,
+        Some(&args.session_id),
+        &target_label,
+    )?;
+    let ticket = if let Some(token) = args.confirmation_token.as_deref() {
+        // A stale UI response cannot become an auto-approved fresh invocation.
+        let item = runtime
+            .direct_confirmations
+            .lock()
+            .unwrap()
+            .remove(token)
+            .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
+        if item.connection_id != args.connection_id
+            || item.thread_id != thread
+            || item.host != host_identity
+            || item.permissions != permissions
+            || item.session_id != args.session_id
+            || item.command != args.command
+            || item.risk_level != risk_str
+            || item.ticket.target != target
+            || !item.ticket.active()
+        {
+            item.ticket.interrupted("changed");
+            return Err("ASSISTANT_CONFIRMATION_EXPIRED".into());
+        }
+        item.ticket
+    } else {
+        if args.confirmed.unwrap_or(false) {
+            return Err("ASSISTANT_CONFIRMATION_EXPIRED".into());
+        }
+        app.state::<Tasks>().start(
+            crate::jobs::Owner::Assistant(thread.to_owned()),
+            target,
+            RUN_COMMAND,
+            &json!({"command":args.command}),
+        )?
+    };
     let audit_cmd = terminal_context::redact(&args.command);
     if let Some(decision) = args.declined {
         if !matches!(decision.as_str(), "deny" | "insert_instead" | "cancel") {
             return Err("ASSISTANT_CONFIRMATION_INVALID".into());
         }
-        if let Some(token) = args.confirmation_token.as_deref() {
-            runtime.direct_confirmations.lock().unwrap().remove(token);
-        }
+        ticket.finish(Phase::Rejected, "operator");
         ai_permissions::record_audit(
             &db,
             caller.audit_entry(
@@ -2332,6 +2535,8 @@ pub(crate) async fn run_assistant_command_direct(
             reason: None,
             policy_source: None,
             target_label,
+            target: None,
+            expires_at: None,
             confirmation_token: None,
         });
     }
@@ -2339,39 +2544,22 @@ pub(crate) async fn run_assistant_command_direct(
         ConfirmationOutcome::HardDenied { reason } => Some((reason, "hard_guard")),
         ConfirmationOutcome::PolicyDenied { reason, source } => Some((reason, source)),
         ConfirmationOutcome::RequireConfirmation { .. } => {
-            let valid_token = if args.confirmed.unwrap_or(false) {
-                if let Some(token) = args.confirmation_token.as_deref() {
-                    let mut map = runtime.direct_confirmations.lock().unwrap();
-                    map.retain(|_, item| {
-                        item.created_at.elapsed() < std::time::Duration::from_secs(300)
-                    });
-                    map.remove(token).is_some_and(|item| {
-                        item.connection_id == args.connection_id
-                            && item.thread_id == thread
-                            && item.host == host_identity
-                            && item.permissions == permissions
-                            && item.session_id == args.session_id
-                            && item.command == args.command
-                            && item.risk_level == risk_str
-                    })
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if !valid_token {
-                let token = Uuid::new_v4().to_string();
+            if args.confirmation_token.is_none() {
+                ticket.waiting(std::time::Duration::from_secs(300))?;
+                let token = ticket.request.clone();
                 let mut map = runtime.direct_confirmations.lock().unwrap();
                 map.retain(|_, item| {
-                    item.created_at.elapsed() < std::time::Duration::from_secs(300)
+                    item.ticket.active()
+                        && item.created_at.elapsed() < std::time::Duration::from_secs(300)
                 });
                 if map.len() >= 64 {
+                    ticket.interrupted("interrupted");
                     return Err("ASSISTANT_BUSY".into());
                 }
                 map.insert(
                     token.clone(),
                     DirectConfirmation {
+                        ticket: ticket.clone(),
                         thread_id: thread.to_owned(),
                         host: host_identity.clone(),
                         permissions: permissions.clone(),
@@ -2391,6 +2579,8 @@ pub(crate) async fn run_assistant_command_direct(
                     reason: None,
                     policy_source: None,
                     target_label,
+                    target: Some(ticket.target.clone()),
+                    expires_at: ticket.expires_at(),
                     confirmation_token: Some(token),
                 });
             }
@@ -2399,6 +2589,7 @@ pub(crate) async fn run_assistant_command_direct(
         _ => None,
     };
     if let Some((reason, source)) = denial {
+        ticket.finish(Phase::Rejected, "policy");
         ai_permissions::record_audit(
             &db,
             caller.audit_entry(
@@ -2421,13 +2612,25 @@ pub(crate) async fn run_assistant_command_direct(
             reason: Some(reason),
             policy_source: Some(source.into()),
             target_label,
+            target: None,
+            expires_at: None,
             confirmation_token: None,
         });
     }
+    if let Some(token) = args.confirmation_token.as_deref() {
+        if !args.confirmed.unwrap_or(false) {
+            return Err("ASSISTANT_CONFIRMATION_INVALID".into());
+        }
+        ticket.decide(token, true)?;
+    }
+    let _receipt = ticket.guard();
+    ticket.dispatch()?;
+    ticket.running(None);
     let (_tx, cancel_rx) = watch::channel(false);
     let still_allowed = || {
-        ai_permissions::effective_policy_for_target(&app, &args.connection_id)
-            .is_ok_and(|(_, _, p)| p == permissions)
+        ticket.valid(&app)
+            && ai_permissions::effective_policy_for_target(&app, &args.connection_id)
+                .is_ok_and(|(_, _, p)| p == permissions)
             && policy.validate(&args.command).is_ok()
     };
     let started = Instant::now();
@@ -2473,7 +2676,17 @@ pub(crate) async fn run_assistant_command_direct(
         })
     };
 
+    if !still_allowed() {
+        return Err("AGENT_ACCESS_REVOKED".into());
+    }
     let (status, output, exit_status, duration_ms, reason) = match exec_result {
+        Ok((_, None, ms)) => (
+            "error",
+            None,
+            None,
+            ms,
+            Some("Outcome unknown. Verify before retrying.".to_owned()),
+        ),
         Ok((out, code, ms)) => ("completed", Some(out), code, ms, None),
         Err(err) => (
             "error",
@@ -2483,6 +2696,11 @@ pub(crate) async fn run_assistant_command_direct(
             Some(err),
         ),
     };
+    if output.is_some() {
+        ticket.output()
+    }
+    ticket.complete(exit_status);
+
     let decision = if reason.is_some() || exit_status.is_some_and(|status| status != 0) {
         "failed"
     } else if args.confirmed.unwrap_or(false) {
@@ -2512,6 +2730,8 @@ pub(crate) async fn run_assistant_command_direct(
         reason,
         policy_source: None,
         target_label,
+        target: None,
+        expires_at: None,
         confirmation_token: None,
     })
 }
@@ -2644,6 +2864,7 @@ pub(crate) async fn delete_assistant_session(
     let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
     verify_thread_scope(&store, &thread_id, &scope_id).await?;
     runtime.cancel(&thread_id);
+    app.state::<Tasks>().forget(Some(&thread_id));
     store.delete_session(&thread_id).await
 }
 
@@ -3023,6 +3244,7 @@ mod tests {
                     let runtime = review_runtime.clone();
                     let db = review_db.clone();
                     let args = ConfirmToolArgs {
+                        request_id: event["requestId"].as_str().unwrap().into(),
                         tool_call_id: event["toolCallId"].as_str().unwrap().into(),
                         thread_id: id.into(),
                         tool_name: event["toolName"].as_str().unwrap().into(),
