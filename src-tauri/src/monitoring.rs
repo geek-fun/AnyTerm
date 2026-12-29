@@ -25,9 +25,9 @@ cpu_ticks
 awk '/^MemTotal:/ { total = $2 } /^MemAvailable:/ { available = $2; found = 1 } END { if (total && found) printf "%s %s ", total, available }' /proc/meminfo
 df -Pk / | awk 'NR == 2 { sub(/%$/, "", $5); printf "%s ", $5 }'
 awk '{ printf "%.0f\n", $1 * 1000 }' /proc/uptime
-awk -F: 'NR > 2 { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); if ($1 != "lo") {
-    sub(/^[[:space:]]+/, "", $2); split($2, fields, /[[:space:]]+/); print $1, fields[1], fields[9]
-} }' /proc/net/dev
+# Older mawk versions lack POSIX character classes. Use default field splitting
+# after separating the interface from a potentially unpadded receive counter.
+awk 'NR > 2 { sub(/:/, " "); if ($1 != "lo") print $1, $2, $10 }' /proc/net/dev
 "#;
 
 #[derive(Debug, serde::Serialize)]
@@ -432,6 +432,53 @@ mod tests {
             parse_sample(b"1000 700 1300 850 4000 1000 86 9001000\neth0 8 12\n", 18).unwrap();
         assert_eq!((sample.cpu, sample.memory, sample.disk), (50, 75, 86));
         assert_eq!((sample.uptime_seconds, sample.latency_ms), (9001, 18));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_sampler_handles_padded_and_unpadded_network_counters_on_legacy_awk() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = dir.path().join("proc");
+        std::fs::create_dir(&proc).unwrap();
+        std::fs::create_dir(proc.join("net")).unwrap();
+        std::fs::write(proc.join("stat"), "cpu  20 0 0 80 0 0 0 0\n").unwrap();
+        std::fs::write(
+            proc.join("meminfo"),
+            "MemTotal: 4000 kB\nMemAvailable: 1000 kB\n",
+        )
+        .unwrap();
+        std::fs::write(proc.join("uptime"), "123.45 100.00\n").unwrap();
+        std::fs::write(
+            proc.join("net/dev"),
+            concat!(
+                "Inter-| Receive | Transmit\n face | bytes | bytes\n",
+                "     lo:  8 0 0 0 0 0 0 0 8 0 0 0 0 0 0 0\n",
+                "   eth0:12345678901 1 2 3 4 5 6 7  999 0 0 0 0 0 0 0\n",
+                "  wlan0:\t  17 1 2 3 4 5 6 7  42 0 0 0 0 0 0 0\n",
+            ),
+        )
+        .unwrap();
+        // Modern awk would silently accept a reintroduced character class that mawk 1.3.3 cannot use.
+        assert!(!SAMPLE_SCRIPT.contains("[:space:]"));
+        let script = SAMPLE_SCRIPT.replace("/proc/", "./proc/");
+        let output = std::process::Command::new("sh")
+            .current_dir(dir.path())
+            .arg("-c")
+            .arg(format!(
+                "sleep() {{ echo 'cpu  30 0 0 90 0 0 0 0' > ./proc/stat; }}\n{script}"
+            ))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let (sample, snapshot) = parse_sample(&output.stdout, 0).unwrap();
+        assert_eq!((sample.cpu, sample.memory), (50, 75));
+        assert_eq!(
+            snapshot.interfaces,
+            HashMap::from([
+                ("eth0".into(), (12345678901, 999)),
+                ("wlan0".into(), (17, 42)),
+            ])
+        );
     }
 
     #[test]
