@@ -1,6 +1,6 @@
 import { shallowRef } from 'vue';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { isIOS } from '@/composables/usePlatform';
+import { isIOS, usePlatform } from '@/composables/usePlatform';
 import type { Connection } from '@/store';
 import { vaultErrorKey } from './vault';
 
@@ -103,9 +103,11 @@ export const sshErrorText = (
   const detail = parts.join(': ');
   if (Object.prototype.hasOwnProperty.call(authErrors, code))
     return t(`sshAuth.${authErrors[code]}`);
-  // iOS can report EHOSTUNREACH while the local network prompt is still open.
-  if (isIOS && code === 'SSH_CONNECT_FAILED' && detail.endsWith('(os error 65)'))
-    return t('ssh.iosUnreachable');
+  // Darwin reports EHOSTUNREACH for routing failures and local network privacy blocks.
+  if (code === 'SSH_CONNECT_FAILED' && detail.endsWith('(os error 65)')) {
+    if (isIOS) return t('ssh.iosUnreachable');
+    if (usePlatform().isMac.value) return t('ssh.macUnreachable');
+  }
   switch (code) {
     case 'SSH_JUMP_CYCLE':
       return t('forwarding.jumpCycle');

@@ -1682,6 +1682,8 @@ export const zhCN = {
     },
     unAuthorized: '认证失败，请输入正确的用户名和密码！',
     connectionClosed: '连接已关闭',
+    macUnreachable:
+      '无法访问主机。请检查地址和网络。连接局域网设备时，请在「系统设置 → 隐私与安全性 → 本地网络」中检查 AnyTerm 的权限，然后重试。',
     iosUnreachable:
       '无法访问主机。请检查网络。连接局域网主机时，请允许 AnyTerm 访问本地网络，然后重试。',
     connectTimeout: '连接 {target} 超时',

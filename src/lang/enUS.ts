@@ -1764,6 +1764,8 @@ export const enUS = {
     },
     unAuthorized: 'Authorization failed, ensure your username and password are correct',
     connectionClosed: 'Connection closed',
+    macUnreachable:
+      'Host unreachable. Check the address and network. For local devices, check AnyTerm in System Settings → Privacy & Security → Local Network, then retry.',
     iosUnreachable:
       'Host unreachable. Check your connection. For a local host, allow Local Network access for AnyTerm and try again.',
     connectTimeout: 'Timed out connecting to {target}',

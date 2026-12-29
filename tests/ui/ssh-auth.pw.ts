@@ -153,3 +153,80 @@ test('a compact Simplified Chinese keychain form saves a HOTP setup key without 
   await expect(seed).toHaveValue('');
   await expect(seed).toHaveAttribute('placeholder', '留空以保留已保存的设置密钥');
 });
+
+const unreachableHost = 'SSH_CONNECT_FAILED: No route to host (os error 65)';
+
+test('macOS explains a failed SSH test and keeps authentication errors distinct', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { platform: 'macos' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  const run = editor.getByRole('button', { name: 'Test SSH', exact: true });
+  const alert = editor.getByRole('alert');
+  for (const [error, expected] of [
+    [unreachableHost, 'Privacy & Security'],
+    ['AUTH_FAILED', 'Authorization failed'],
+  ]) {
+    await page.evaluate(() => window.anytermFixture.defer('ssh_test_connection'));
+    await run.click();
+    await expect(editor.getByRole('button', { name: /Testing/ })).toBeDisabled();
+    await page.evaluate(
+      reason => window.anytermFixture.settle('ssh_test_connection', reason),
+      error,
+    );
+    await expect(alert).toContainText(expected);
+    await expect(run).toBeEnabled();
+  }
+  await expect(alert).not.toContainText('Local Network');
+  await run.press('Enter');
+  await expect(editor.getByText('Connection test succeeded.')).toBeVisible();
+  await expect(alert).toHaveCount(0);
+});
+
+test('macOS reports local network guidance in the failed tab and retries only on request', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 920, height: 610 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('lang', 'zhCN'));
+  await page.addInitScript(installDesktopFixture, { platform: 'macos' });
+  await page.goto('/');
+  await page.evaluate(() => window.anytermFixture.defer('ssh_connect'));
+  await page.getByRole('button', { name: '连接 Example host' }).click();
+  const attempts = () =>
+    page.evaluate(() => window.anytermFixture.calls.filter(c => c === 'ssh_connect').length);
+  await expect.poll(attempts).toBe(1);
+  await page.evaluate(
+    reason => window.anytermFixture.settle('ssh_connect', reason),
+    unreachableHost,
+  );
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('本地网络');
+  await expect(alert).not.toContainText('os error');
+  expect(await attempts()).toBe(1);
+  await page.getByRole('button', { name: '重新连接', exact: true }).press('Enter');
+  await expect.poll(attempts).toBe(2);
+  await expect(alert).toHaveCount(0);
+  await expect(page.locator('.session-tab-select')).toHaveCount(1);
+  await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+});
+
+test('non-Apple platforms preserve the native error for the same error number', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { platform: 'linux' });
+  await page.goto('/');
+  await page.evaluate(() => window.anytermFixture.defer('ssh_connect'));
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.anytermFixture.calls.includes('ssh_connect')))
+    .toBe(true);
+  await page.evaluate(
+    reason => window.anytermFixture.settle('ssh_connect', reason),
+    unreachableHost,
+  );
+  await expect(page.getByRole('alert')).toContainText('No route to host (os error 65)');
+});
