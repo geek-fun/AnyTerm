@@ -1545,8 +1545,7 @@ export const enUS = {
       'The system keychain will unlock this vault at startup. Your master password stays available. Automatic locking will turn off.',
     passphrase: 'Master password',
     confirmPassphrase: 'Confirm password',
-    passphraseHelp:
-      'Use at least 12 characters. Letters in any language, numbers, symbols and spaces are allowed.',
+    passphraseHelp: 'At least 12 characters. Letters, numbers, symbols and spaces are allowed.',
     enterNew: 'Enter a new master password',
     enterCurrent: 'Enter your vault master password',
     repeatPassword: 'Enter it again',
