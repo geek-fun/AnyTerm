@@ -754,3 +754,34 @@ test('a destination conflict requires a fresh upload instead of retrying a stale
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Discard partial/ })).toBeEnabled();
 });
+
+test('a hidden live terminal follows an approval after the available height changes', async ({
+  page,
+}) => {
+  await start(page);
+  const screen = page.locator('.terminal-pane[data-focused=true] .xterm-rows');
+  const initial = await screen.locator('> div').count();
+  await newSsh(page);
+  await page.setViewportSize({ width: 1200, height: 380 });
+  await expect.poll(() => screen.locator('> div').count()).toBeLessThan(initial - 5);
+  await page.evaluate(
+    n =>
+      window.anytermFixture.terminalOutput(
+        Array.from({ length: n + 2 }, (_, i) => 'Working ' + i + '\r\n').join('') +
+          'Request pending',
+        0,
+      ),
+    initial,
+  );
+  await expect(page.locator('.xterm-rows').first()).toContainText('Request pending');
+  await tabs(page).first().click();
+  await expect.poll(() => screen.locator('> div').count()).toBeLessThan(initial - 5);
+  await page.evaluate(() =>
+    window.anytermFixture.terminalOutput('\r\nReview this command?\r\nPress Enter to approve', 0),
+  );
+  await expect(screen).toContainText('Press Enter to approve');
+  await tabs(page).last().click();
+  await expect(screen).not.toContainText('Review this command?');
+  expect(await calls(page, 'ssh_write')).toHaveLength(0);
+  expect(await calls(page, 'ssh_disconnect')).toHaveLength(0);
+});

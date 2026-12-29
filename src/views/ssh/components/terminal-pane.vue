@@ -27,7 +27,9 @@
       @pointerdown.capture="handlePointerDown"
       @paste.capture.stop.prevent="pasteFromMenu"
       @copy.capture.stop.prevent="copyFromMenu"
-    ></div>
+    >
+      <div ref="mountPoint" class="h-full w-full"></div>
+    </div>
     <Teleport :to="keySlot ?? 'body'" :disabled="!keySlot" defer>
       <div
         v-show="commandMode || touchTerminal"
@@ -215,6 +217,7 @@ const store = useSessionStore();
 const app = useAppStore();
 const vault = useVaultStore();
 const container = ref<HTMLElement>();
+const mountPoint = ref<HTMLElement>();
 const editor = ref<InstanceType<typeof CommandInput>>();
 const commandMode = ref(touchTerminal && !isIPad);
 const keySlot = computed(() => (commandMode.value ? undefined : props.keyTarget));
@@ -929,13 +932,20 @@ const fit = (focus = false) => {
   fitAddon.fit();
 };
 
+// A newly revealed pane can still have a paused xterm renderer. Resizing it
+// before its first visible paint can move the live viewport into scrollback.
+const scheduleFit = () => {
+  clearTimeout(fitTimeout);
+  fitTimeout = setTimeout(fit, 64);
+};
+
 watch(
   [() => props.active, () => props.focused],
   async ([active], [wasActive]) => {
     if (!active) return;
     await nextTick();
     if (!props.active || !opened) return;
-    if (!wasActive) fit();
+    if (!wasActive) scheduleFit();
     if (props.focused) focusInput();
   },
   { flush: 'post' },
@@ -1073,8 +1083,9 @@ onUnmounted(() => {
 });
 
 onMounted(async () => {
-  if (!container.value) return;
-  terminal.open(container.value);
+  if (!container.value || !mountPoint.value) return;
+  // FitAddon measures its parent as the cell area, excluding our surrounding inset.
+  terminal.open(mountPoint.value);
   if (touchTerminal && terminal.textarea) {
     disposeSelection = bindTouchSelection(container.value, terminal, showSelection);
     keyboard = bindTouchKeyboard(
@@ -1092,11 +1103,7 @@ onMounted(async () => {
   await nextTick();
   if (disposed || !container.value) return;
   fit(props.focused);
-  observer = new ResizeObserver(() => {
-    // Fit after the viewport settles to keep terminal cells steady during sidebar motion.
-    clearTimeout(fitTimeout);
-    fitTimeout = setTimeout(fit, 64);
-  });
+  observer = new ResizeObserver(scheduleFit);
   observer.observe(container.value);
   themeObserver = new MutationObserver(updateTheme);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
