@@ -205,6 +205,7 @@ defineExpose({ verifying, hide });
           <input
             id="reveal-proof"
             ref="proof"
+            :placeholder="$t('vault.enterCurrent')"
             type="password"
             autocomplete="off"
             class="ui-field h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm"
