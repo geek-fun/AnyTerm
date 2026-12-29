@@ -39,7 +39,8 @@ config_pid=$!
 xterm -geometry 80x20+10+10 -T AnyTermTestInput -e sh -c \
   'read -r value && printf "%s" "$value" >"$1"' sh "$root/input" &
 input_pid=$!
-timeout 10 xdotool search --sync --name '^AnyTermTestInput$' windowfocus
+# xterm publishes its title before the window is mapped. X rejects focus until it is viewable.
+timeout 10 xdotool search --sync --onlyvisible --name '^AnyTermTestInput$' windowfocus --sync
 
 # Build before timing the interaction. The input collector accepts one line and exits.
 run_test() {
