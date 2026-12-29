@@ -8,6 +8,7 @@ import { useSessionStore, type DesktopSession, type DesktopWindowMode } from '@/
 import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
 import DesktopSetup from './setup.vue';
+import { sendDesktopInputBatch } from './input';
 import { enqueueDesktopInput, latin1, type InputEvent } from './protocol';
 import {
   terminationFromError,
@@ -116,15 +117,9 @@ const input = async (events: InputEvent[]) => {
   if (sending) return;
   sending = true;
   try {
-    while (id === current && queue.length)
-      await invoke('desktop_input', { id, events: queue.splice(0, 128) });
-  } catch (error) {
-    // A mode change in another window can overtake input already in flight.
-    if (id === current) {
-      queue = [];
-      if ((error instanceof Error ? error.message : String(error)) !== 'DESKTOP_VIEW_ONLY')
-        stop('VNC_CLOSED');
-    }
+    while (id === current && queue.length) await sendDesktopInputBatch(id, queue);
+  } catch {
+    if (id === current) stop('VNC_CLOSED');
   } finally {
     if (id === current) sending = false;
   }
@@ -302,6 +297,7 @@ const receive = async (id: string, data: ArrayBuffer) => {
           if (id === current && props.active && props.focusedPane) screen.value?.focus();
         }
         if (viewOnly.value) {
+          queue = [];
           resources.value.folder = false;
           resources.value.microphone = false;
         }

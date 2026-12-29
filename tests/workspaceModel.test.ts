@@ -328,19 +328,40 @@ test('desktop input coalesces motion without losing button transitions and bound
   const queue: InputEvent[] = [];
   const move = (x: number, mask: number) =>
     enqueueDesktopInput(queue, [{ kind: 'pointer', mask, x, y: 0 }]);
+  move(0, 0);
   move(1, 0);
   move(2, 0);
   move(3, 1);
   move(4, 0);
   expect(queue).toMatchObject([
+    { x: 0, mask: 0 },
     { x: 2, mask: 0 },
     { x: 3, mask: 1 },
     { x: 4, mask: 0 },
   ]);
   const key: InputEvent = { kind: 'key', keysym: 65, down: true };
-  expect(enqueueDesktopInput(queue, Array(1021).fill(key))).toBe(true);
+  expect(enqueueDesktopInput(queue, Array(1020).fill(key))).toBe(true);
   expect(enqueueDesktopInput(queue, [key])).toBe(false);
   expect(queue).toHaveLength(1024);
+});
+
+test('a drag keeps the initial press and release on both sides of a long motion burst', () => {
+  const queue: InputEvent[] = [];
+  const move = (x: number, mask: number) =>
+    enqueueDesktopInput(queue, [{ kind: 'pointer', mask, x, y: 0 }]);
+  for (let x = 0; x < 2000; x++) move(x, 1);
+  move(2000, 5);
+  move(2001, 1);
+  for (let x = 2002; x < 4000; x++) move(x, 0);
+  expect(queue).toMatchObject([
+    { x: 0, mask: 1 },
+    { x: 1, mask: 1 },
+    { x: 1999, mask: 1 },
+    { x: 2000, mask: 5 },
+    { x: 2001, mask: 1 },
+    { x: 2002, mask: 0 },
+    { x: 3999, mask: 0 },
+  ]);
 });
 
 test('saved SSH reuse checks the resolved account, route and jump snapshots', () => {
