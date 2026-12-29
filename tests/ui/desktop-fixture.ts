@@ -41,6 +41,7 @@ declare global {
 export const installDesktopFixture = ({
   failInitialHostLoad = false,
   assistant = false,
+  directReviewTtl = 300000,
   assistantConfig = undefined as
     | {
         kind: 'openai' | 'anthropic' | 'deepseek' | 'ollama';
@@ -2104,6 +2105,7 @@ export const installDesktopFixture = ({
                 reason: null,
                 policySource: null,
                 targetLabel,
+                expiresAt: Date.now() + directReviewTtl,
                 confirmationToken: `tok-${Date.now()}`,
               };
             }

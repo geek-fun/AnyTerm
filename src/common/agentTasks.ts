@@ -66,6 +66,7 @@ export const isActive = (t: AgentTask) =>
   ].includes(t.phase);
 export const needsAttention = (t: AgentTask) =>
   ['waitingInput', 'waitingApproval', 'expired', 'unknown', 'failed'].includes(t.phase);
+export const agentAccessRevision = ref(0);
 export const reviewSession = ref('');
 export const quietUntil = ref(0);
 export const targetRoute = (target: TaskTarget) =>
@@ -129,6 +130,9 @@ export const useAgentActivity = () => {
     try {
       if (action === 'cancel') await invoke('cancel_terminal_job', { jobId: task?.jobId });
       else await invoke('control_agent', { action, id: task?.id });
+      if (action === 'revokeAll' || action === 'revoke' || action === 'takeOver') {
+        agentAccessRevision.value++;
+      }
       await refresh(true);
       return !disposed;
     } catch {
