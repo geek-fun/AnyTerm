@@ -1,5 +1,5 @@
 use super::{AppHandle, ClientConnector, DesktopSize, Error, Result, Target};
-use crate::desktop::Display;
+
 use ironrdp::{
     dvc::DrdynvcClient,
     pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags},
@@ -161,31 +161,6 @@ fn drive(path: PathBuf) -> Result<Rdpdr> {
         "AnyTerm".into(),
     )
     .with_drives(Some(vec![(SHARED_DRIVE, "Shared".into())])))
-}
-
-pub(super) fn displays(monitors: &[Monitor], size: DesktopSize) -> Result<Vec<Display>> {
-    let fail = || Error::other(LAYOUT);
-    let left = monitors.iter().map(|m| m.left).min().ok_or_else(fail)?;
-    let top = monitors.iter().map(|m| m.top).min().ok_or_else(fail)?;
-    let coord =
-        |val: i32, base: i32| u16::try_from(i64::from(val) - i64::from(base)).map_err(|_| fail());
-    monitors
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let item = Display {
-                id: i as u32,
-                x: coord(m.left, left)?,
-                y: coord(m.top, top)?,
-                width: coord(m.right, m.left)?.checked_add(1).ok_or_else(fail)?,
-                height: coord(m.bottom, m.top)?.checked_add(1).ok_or_else(fail)?,
-            };
-            if !item.fits(size.width, size.height) {
-                return Err(fail());
-            }
-            Ok(item)
-        })
-        .collect()
 }
 
 fn layout(app: &AppHandle) -> Result<(ClientMonitorData, DesktopSize)> {
@@ -377,6 +352,7 @@ impl Devices {
 
 #[cfg(test)]
 mod tests {
+    use super::super::displays;
     use super::*;
     #[test]
     fn translates_monitors_left_of_primary_and_rejects_out_of_bounds() {

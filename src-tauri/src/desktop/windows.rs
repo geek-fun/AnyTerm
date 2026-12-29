@@ -32,10 +32,6 @@ pub(crate) struct DesktopWindowEventPayload {
     pub display_id: Option<u32>,
 }
 
-pub(super) fn valid_session_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 pub(crate) fn sanitize_label_part(raw: &str) -> String {
     raw.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
@@ -245,7 +241,7 @@ pub(crate) fn desktop_update_window_mode(
 }
 
 pub(super) fn belongs_to_session(label: &str, session_id: &str) -> bool {
-    if !valid_session_id(session_id) {
+    if !super::valid_session_id(session_id) {
         return false;
     }
     let base = window_label_for(session_id, None);

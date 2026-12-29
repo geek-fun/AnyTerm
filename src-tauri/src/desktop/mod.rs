@@ -6,11 +6,14 @@ mod rdp;
 mod rtt;
 mod security;
 mod tiles;
+#[cfg(desktop)]
 mod windows;
 
 pub(crate) use profiles::*;
+#[cfg(desktop)]
 pub(crate) use rdp::devices::*;
 pub(crate) use rdp::files::*;
+#[cfg(desktop)]
 pub(crate) use windows::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -458,7 +461,7 @@ async fn transport(
         let stream = TcpStream::connect((host.as_str(), port))
             .await
             .map_err(|err| {
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 if matches!(
                     err.raw_os_error(),
                     Some(libc::EHOSTUNREACH | libc::EACCES | libc::EPERM)
@@ -883,6 +886,7 @@ async fn run(
 
 // Some desktop environments expose a file clipboard as a list of local paths
 // in text/plain too. A text-only share must never advertise those paths.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn desktop_read_text(
     state: State<'_, crate::terminal_clipboard::TerminalClipboard>,
@@ -905,6 +909,10 @@ pub(crate) async fn desktop_read_text(
         .map_err(|_| "RDP_CLIPBOARD".into())
 }
 
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 #[tauri::command]
 pub(crate) async fn desktop_open(
     app: AppHandle,
@@ -914,7 +922,7 @@ pub(crate) async fn desktop_open(
     target: Target,
     output: Channel<Response>,
 ) -> std::result::Result<(), String> {
-    if !windows::valid_session_id(&id) {
+    if !valid_session_id(&id) {
         return Err("DESKTOP_WINDOW_INVALID".into());
     }
     let (tx, input) = mpsc::channel(32);
@@ -958,6 +966,14 @@ pub(crate) async fn desktop_open(
     let view_only_for_conn = view_only.clone();
     let connection = async {
         let mut target = target;
+        #[cfg(mobile)]
+        {
+            // Preserve saved desktop preferences without granting peripherals on this device.
+            target.profile.preferences.sound = false;
+            target.profile.preferences.span = false;
+            target.folder = None;
+            target.microphone = false;
+        }
         // Registration must precede the first await so a cancelled opener can close the slot.
         broadcast(
             &views_for_conn,
@@ -1073,6 +1089,15 @@ pub(crate) async fn desktop_input(
     if events.len() > 128 {
         return Err("VNC_LIMIT".into());
     }
+    #[cfg(mobile)]
+    if events.iter().any(|event| {
+        matches!(
+            event,
+            Input::ReceiveFiles | Input::Microphone { enabled: true }
+        )
+    }) {
+        return Err("RDP_PROTOCOL".into());
+    }
     let (tx, is_view_only) = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
         let session = map.get(&id).ok_or(CLOSED)?;
@@ -1124,6 +1149,7 @@ async fn set_view_only(
     Ok(enabled)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn desktop_attach_view(
     window: tauri::WebviewWindow,
@@ -1162,6 +1188,7 @@ pub(crate) async fn desktop_attach_view(
         .map_err(|_| CLOSED.to_owned())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) fn desktop_detach_view(
     sessions: State<'_, Sessions>,
@@ -1191,5 +1218,5 @@ pub(crate) fn desktop_close(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests;

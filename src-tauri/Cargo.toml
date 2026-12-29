@@ -57,29 +57,34 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["serde"] }
 russh-sftp = "4.0.0"
 tauri-plugin-notification = "2"
+aes = "0.9"
+eax = "0.6"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+des = { version = "0.9", features = ["zeroize"] }
+ironrdp = { version = "0.19", features = ["connector", "graphics", "session", "input", "cliprdr", "dvc", "rdpdr", "rdpsnd", "svc"] }
+ironrdp-tokio = "0.14"
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-mobile-account = { path = "plugins/mobile-account" }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-fs = "2.8"
 
+[target.'cfg(target_os = "ios")'.dependencies]
+# IronRDP's authentication stack enables the C zlib backend. Include it in the
+# static library so generated Xcode projects do not need custom linker flags.
+libz-sys = { version = "1", default-features = false, features = ["static"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
-aes = "0.9"
-eax = "0.6"
-rsa = { version = "0.10", features = ["pkcs1v15"] }
 png = "0.18"
-des = { version = "0.9", features = ["zeroize"] }
-ironrdp = { version = "0.19", features = ["connector", "graphics", "session", "input", "cliprdr", "dvc", "rdpdr", "rdpsnd", "svc"] }
-ironrdp-tokio = "0.14"
 ironrdp-rdpdr-native = "0.10"
 ironrdp-rdpsnd-native = { version = "0.10", default-features = false, features = ["capture"] }
 ironrdp-rdpeai = "0.4"
 ironrdp-cliprdr-format = "0.3"
-x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
 tauri-plugin-updater = "2.14"
 tauri-plugin-process = "2"

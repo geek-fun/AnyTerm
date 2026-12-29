@@ -1,6 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import { getCurrentWindow, availableMonitors } from '@tauri-apps/api/window';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
+import { touchTerminal } from '@/composables/usePlatform';
 import { position } from './protocol';
 
 export type Display = { id: number; x: number; y: number; width: number; height: number };
@@ -80,6 +81,10 @@ export const useDisplays = (
     switching.value = true;
     try {
       if (full.value) return await exit();
+      if (touchTerminal) {
+        full.value = active();
+        return;
+      }
       const win = getCurrentWindow();
       if (!(await win.isFullscreen())) {
         if (span() && !crop.value) {

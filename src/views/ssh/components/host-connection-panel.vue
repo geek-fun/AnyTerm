@@ -4,7 +4,12 @@ import { Button } from '@/components/ui/button';
 import { usePhoneLayout } from '@/composables/useMobileNavigation';
 
 defineOptions({ inheritAttrs: false });
-const props = defineProps<{ busy: boolean; target: string; initialFocus?: string }>();
+const props = defineProps<{
+  busy: boolean;
+  protocol: string;
+  target: string;
+  initialFocus?: string;
+}>();
 const emit = defineEmits<{ back: [] }>();
 const phone = usePhoneLayout();
 
@@ -26,7 +31,9 @@ const focusInitialField = (event: Event) => {
       :aria-describedby="undefined"
       @open-auto-focus="focusInitialField"
     >
-      <DialogTitle>{{ $t('home.sshConnection') }}</DialogTitle>
+      <DialogTitle>{{
+        $t('home.protocolConnection', { protocol: protocol.toUpperCase() })
+      }}</DialogTitle>
       <DialogPageAction>
         <Button type="button" :disabled="busy" @click="emit('back')">{{
           $t('common.done')

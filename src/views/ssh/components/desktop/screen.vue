@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { touchTerminal } from '@/composables/usePlatform';
+import { useDesktopTouch } from './touch';
+import RemoteKeyboard from './remote-keyboard.vue';
 import { computed, ref, watch, useTemplateRef } from 'vue';
 import { useElementSize, useEventListener, useWindowFocus } from '@vueuse/core';
 import { invoke } from '@tauri-apps/api/core';
@@ -21,6 +24,7 @@ import {
   PictureInPicture2,
   Plus,
   RotateCcw,
+  ZoomOut,
   Terminal,
   Unplug,
   Volume2,
@@ -120,28 +124,55 @@ const setDisplays = (layout: Display[]) => {
 const isViewOnly = computed(() => Boolean(props.viewOnly));
 const viewWidth = computed(() => crop.value?.width ?? width.value);
 const viewHeight = computed(() => crop.value?.height ?? height.value);
+const keyboard = useTemplateRef<InstanceType<typeof RemoteKeyboard>>('keyboard');
+const typing = ref(false);
+// WKWebView can blur the input between a touch and the resulting click.
+const dismissOnClick = ref(false);
+const toggleKeyboard = (event: MouseEvent) => {
+  const closing = typing.value || (event.detail > 0 && dismissOnClick.value);
+  dismissOnClick.value = false;
+  if (closing) {
+    leavePane();
+    focus();
+    return;
+  }
+  typing.value = true;
+  void nextTick(() => keyboard.value?.focus());
+};
+const sendTouch = (events: InputEvent[]) => {
+  if (props.active && props.connected && !isViewOnly.value && !document.hidden)
+    emit('input', events);
+};
+const fit = computed(() =>
+  Math.min(availableWidth.value / viewWidth.value, availableHeight.value / viewHeight.value),
+);
+const factor = computed<number>(() =>
+  scale.value === 'fit'
+    ? fit.value
+    : scale.value === 'zoom'
+      ? Math.max(fit.value, gestures.zoom.value)
+      : 1,
+);
+const gestures = useDesktopTouch(viewport, canvas, scale, factor, fit, sendTouch);
 const displaySize = computed(() => {
-  const factor =
-    scale.value === 'fit'
-      ? Math.min(availableWidth.value / viewWidth.value, availableHeight.value / viewHeight.value)
-      : 1;
+  const ratio = factor.value;
   return {
     box: {
-      width: Math.floor(viewWidth.value * factor) + 'px',
-      height: Math.floor(viewHeight.value * factor) + 'px',
+      width: Math.floor(viewWidth.value * ratio) + 'px',
+      height: Math.floor(viewHeight.value * ratio) + 'px',
     },
     surface: {
-      left: -(crop.value?.x ?? 0) * factor + 'px',
-      top: -(crop.value?.y ?? 0) * factor + 'px',
-      width: width.value * factor + 'px',
-      height: height.value * factor + 'px',
+      left: -(crop.value?.x ?? 0) * ratio + 'px',
+      top: -(crop.value?.y ?? 0) * ratio + 'px',
+      width: width.value * ratio + 'px',
+      height: height.value * ratio + 'px',
     },
     rectangle: selection.value
       ? {
-          left: selection.value.x * factor + 'px',
-          top: selection.value.y * factor + 'px',
-          width: selection.value.width * factor + 'px',
-          height: selection.value.height * factor + 'px',
+          left: selection.value.x * ratio + 'px',
+          top: selection.value.y * ratio + 'px',
+          width: selection.value.width * ratio + 'px',
+          height: selection.value.height * ratio + 'px',
         }
       : {},
   };
@@ -187,16 +218,29 @@ const release = () => {
   }));
   held.clear();
   inferredControl = undefined;
-  events.push(...endDrag());
+  events.push(...endDrag(), ...gestures.endDrag());
   if (events.length && props.connected && !isViewOnly.value) emit('input', events);
 };
-useEventListener(window, 'blur', release);
+const leavePane = () => {
+  typing.value = false;
+  release();
+};
+useEventListener(window, 'blur', leavePane);
+useEventListener(document, 'visibilitychange', () => {
+  if (document.hidden) leavePane();
+});
+watch(
+  () => props.focusedPane,
+  focused => {
+    if (!focused) leavePane();
+  },
+);
 watch(
   () => props.active && props.connected,
   active => {
     if (!active) {
       canvas.value?.blur();
-      release();
+      leavePane();
     }
   },
 );
@@ -288,7 +332,7 @@ const pointer = (event: PointerEvent) => {
     if (event.isTrusted && !canvas.value.hasPointerCapture(event.pointerId))
       canvas.value.setPointerCapture(event.pointerId);
     if (pan.value) drag = { x: event.clientX + area.scrollLeft, y: event.clientY + area.scrollTop };
-    else canvas.value.focus({ preventScroll: true });
+    else if (!typing.value) canvas.value.focus({ preventScroll: true });
   }
   if (selecting.value) {
     draw(event);
@@ -299,6 +343,7 @@ const pointer = (event: PointerEvent) => {
     if (event.type === 'pointerup') drag = undefined;
     return;
   }
+  if (event.pointerType === 'touch') return gestures.touch(event);
   if (isViewOnly.value) return;
   last = position(canvas.value, event);
   const reported = (event.buttons & 1) | ((event.buttons & 2) << 1) | ((event.buttons & 4) >> 1);
@@ -401,7 +446,9 @@ const readClipboard = async (sendInitial: boolean) => {
   const current = revision;
   readingRevision = current;
   try {
-    const text = await invoke<string | null>('desktop_read_text');
+    const text = await invoke<string | null>(
+      touchTerminal ? 'read_terminal_clipboard' : 'desktop_read_text',
+    );
     if (current !== revision || !canShare.value) return;
     if (text === null) {
       previous = null;
@@ -429,7 +476,9 @@ watch(
     if (props.connected) emit('input', [{ kind: 'sharing', enabled }]);
     if (!enabled) return;
     // Only an explicit opt-in sends existing text. Refocusing establishes a new baseline.
-    void readClipboard(!wasSharing);
+    if (!touchTerminal || !wasSharing) void readClipboard(!wasSharing);
+    // iOS pasteboard reads require a deliberate action. Never poll the device clipboard.
+    if (touchTerminal) return;
     const interval = window.setInterval(() => void readClipboard(false), 600);
     cleanup(() => clearInterval(interval));
   },
@@ -440,6 +489,8 @@ watch(
   blocked => {
     if (!blocked) return;
     // Entering view-only releases all held input and turns off sharing immediately.
+    gestures.cancel();
+    typing.value = false;
     drag = undefined;
     held.clear();
     inferredControl = undefined;
@@ -535,7 +586,7 @@ defineExpose({
     <section
       v-show="connected && !hidden"
       class="desktop"
-      :class="{ full }"
+      :class="{ full, 'touch-desktop': touchTerminal }"
       :data-view-only="isViewOnly"
     >
       <div ref="viewport" class="viewport" tabindex="-1" @dragover.prevent @drop.prevent.stop>
@@ -557,7 +608,12 @@ defineExpose({
             @pointerdown.prevent="pointer"
             @pointermove="pointer"
             @pointerup="pointer"
-            @lostpointercapture="lostCapture"
+            @lostpointercapture="
+              e => {
+                if (e.pointerType === 'touch' && !pan) gestures.lostCapture(e.pointerId);
+                else lostCapture();
+              }
+            "
             @pointercancel="
               release();
               if (selecting) choose('all');
@@ -568,6 +624,13 @@ defineExpose({
           <div v-if="selection" :style="displaySize.rectangle" class="selection" />
         </div>
       </div>
+      <RemoteKeyboard
+        v-if="typing && controlsVisible && !isViewOnly"
+        ref="keyboard"
+        @input="sendTouch"
+        @hardware="key"
+        @close="leavePane"
+      />
       <div
         v-if="controlsVisible"
         class="desktop-actions"
@@ -675,6 +738,25 @@ defineExpose({
           </PopoverContent>
         </Popover>
         <Button
+          v-if="touchTerminal && scale === 'zoom'"
+          size="icon-sm"
+          variant="ghost"
+          :aria-label="$t('desktop.resetZoom')"
+          @click="scale = 'fit'"
+          ><ZoomOut :size="17"
+        /></Button>
+        <Button
+          v-if="touchTerminal && !isViewOnly"
+          size="icon-sm"
+          variant="ghost"
+          :aria-label="$t(typing ? 'desktop.hideKeyboard' : 'desktop.remoteKeyboard')"
+          @pointerdown.prevent="dismissOnClick = typing"
+          @pointercancel="dismissOnClick = false"
+          @mousedown.prevent
+          @click="toggleKeyboard"
+          ><Keyboard :size="17"
+        /></Button>
+        <Button
           variant="ghost"
           size="icon-sm"
           :disabled="switching"
@@ -777,7 +859,7 @@ defineExpose({
                 <Clipboard :size="14" aria-hidden="true" /> {{ $t('desktop.clipboard') }}
               </Button>
               <TransferControls
-                v-if="rdp && connected"
+                v-if="rdp && connected && !touchTerminal"
                 :key="session"
                 :session="session"
                 :active="active"
@@ -838,7 +920,7 @@ defineExpose({
               </Button>
             </div>
             <div class="control-group">
-              <DropdownMenu v-if="!isDetachedWindow">
+              <DropdownMenu v-if="!touchTerminal && !isDetachedWindow">
                 <DropdownMenuTrigger as-child>
                   <Button
                     type="button"
@@ -879,7 +961,7 @@ defineExpose({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <template v-else>
+              <template v-else-if="isDetachedWindow">
                 <Button
                   type="button"
                   size="sm"
@@ -909,7 +991,9 @@ defineExpose({
                 <Unplug :size="15" aria-hidden="true" /> {{ $t('desktop.disconnect') }}
               </Button>
             </div>
-            <p class="px-2 pt-2 text-xs text-muted-foreground">{{ $t('desktop.release') }}</p>
+            <p class="px-2 pt-2 text-xs text-muted-foreground">
+              {{ $t(touchTerminal ? 'desktop.gestures' : 'desktop.release') }}
+            </p>
           </PopoverContent>
         </Popover>
       </div>
@@ -1146,5 +1230,29 @@ canvas.pan {
 }
 canvas.pan:active {
   cursor: grabbing;
+}
+.touch-desktop .desktop-actions {
+  height: 44px;
+  padding-inline: 6px;
+  gap: 0;
+}
+.touch-desktop .desktop-actions > .ui-button {
+  min-width: 44px;
+  height: 44px;
+}
+.touch-desktop .viewport {
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.touch-desktop.full {
+  top: var(--visual-top, 0);
+  bottom: auto;
+  height: min(100dvh, var(--visual-height, 100dvh));
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+.touch-desktop.full .desktop-actions {
+  top: calc(env(safe-area-inset-top) + 4px);
 }
 </style>

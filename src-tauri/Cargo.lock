@@ -213,6 +213,7 @@ dependencies = [
  "ironrdp-tokio",
  "keyring",
  "libc",
+ "libz-sys",
  "log",
  "objc2",
  "objc2-app-kit",

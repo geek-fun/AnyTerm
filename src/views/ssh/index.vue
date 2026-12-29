@@ -443,7 +443,6 @@
                     {{ $t('sessions.openFilesAlongside') }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    v-if="!touchTerminal"
                     :disabled="!canSplit('side')"
                     @select="openDesktopAlongside(activeSession.id)"
                   >

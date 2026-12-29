@@ -35,7 +35,7 @@ const special = new Map(
   }),
 );
 
-export const keysym = (event: KeyboardEvent) => {
+export const keysym = (event: Pick<KeyboardEvent, 'key' | 'location'>) => {
   const { key, location } = event;
   const named = special.get(key);
   if (named)
@@ -46,7 +46,10 @@ export const keysym = (event: KeyboardEvent) => {
   return point <= 255 ? point : 0x01000000 | point;
 };
 
-export const position = (canvas: HTMLCanvasElement, event: MouseEvent) => {
+export const position = (
+  canvas: HTMLCanvasElement,
+  event: Pick<MouseEvent, 'clientX' | 'clientY'>,
+) => {
   const rect = canvas.getBoundingClientRect();
   const coordinate = (offset: number, displayed: number, actual: number) =>
     Math.max(0, Math.min(actual - 1, Math.floor((offset * actual) / displayed)));

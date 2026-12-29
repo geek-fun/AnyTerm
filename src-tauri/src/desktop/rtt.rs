@@ -10,9 +10,9 @@ pub(super) fn observe(socket: &tokio::net::TcpStream) -> Option<TcpStream> {
     handle.try_clone_to_owned().ok().map(TcpStream::from)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(super) fn milliseconds(socket: &TcpStream) -> Option<u32> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     use libc::{tcp_connection_info as Info, TCP_CONNECTION_INFO as OPTION};
     #[cfg(target_os = "linux")]
     use libc::{tcp_info as Info, TCP_INFO as OPTION};
@@ -36,7 +36,7 @@ pub(super) fn milliseconds(socket: &TcpStream) -> Option<u32> {
     }
     // SAFETY: Both platform structs contain plain integer fields only.
     let info = unsafe { info.assume_init() };
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let ms = info.tcpi_srtt;
     #[cfg(target_os = "linux")]
     let ms = info.tcpi_rtt.div_ceil(1000);
@@ -70,7 +70,7 @@ pub(super) fn milliseconds(socket: &TcpStream) -> Option<u32> {
         .then(|| info.RttUs.div_ceil(1000))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
 pub(super) fn milliseconds(_: &TcpStream) -> Option<u32> {
     None
 }

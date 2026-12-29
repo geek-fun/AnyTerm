@@ -204,19 +204,24 @@ if (touchTerminal && mobileViewport) {
   // WKWebView shrinks and may pan the visual viewport when the software keyboard opens.
   const fitViewport = () => {
     if (!shellElement.value || mobileViewport.scale !== 1) return;
-    document.documentElement.style.setProperty('--visual-height', mobileViewport.height + 'px');
-    document.documentElement.style.setProperty('--visual-top', mobileViewport.offsetTop + 'px');
-    shellElement.value.toggleAttribute('data-keyboard-compact', mobileViewport.height < 430);
-    shellElement.value.toggleAttribute('data-short', mobileViewport.height < 245);
-    shellElement.value.style.height = `${mobileViewport.height}px`;
-    shellElement.value.style.top = `${mobileViewport.offsetTop}px`;
+    // After dismissing the keyboard during rotation WebKit can still report
+    // the portrait visual height in a landscape window.
+    const height = Math.min(window.innerHeight, mobileViewport.height);
+    const top = Math.max(0, Math.min(mobileViewport.offsetTop, window.innerHeight - height));
+    document.documentElement.style.setProperty('--visual-height', height + 'px');
+    document.documentElement.style.setProperty('--visual-top', top + 'px');
+    shellElement.value.toggleAttribute('data-keyboard-compact', height < 430);
+    shellElement.value.toggleAttribute('data-short', height < 245);
+    shellElement.value.style.top = top + 'px';
   };
   onMounted(() => {
     fitViewport();
+    window.addEventListener('resize', fitViewport);
     mobileViewport.addEventListener('resize', fitViewport);
     mobileViewport.addEventListener('scroll', fitViewport);
   });
   onUnmounted(() => {
+    window.removeEventListener('resize', fitViewport);
     mobileViewport.removeEventListener('resize', fitViewport);
     mobileViewport.removeEventListener('scroll', fitViewport);
   });
@@ -430,14 +435,10 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => workspace.selectPane(tab.focusedId),
   })),
   ...terminalActions.value,
+  { id: 'desktop', label: t('desktop.open'), run: () => workspace.openQuickDesktop() },
   ...(touchTerminal
     ? []
     : [
-        {
-          id: 'desktop',
-          label: t('desktop.open'),
-          run: () => workspace.openQuickDesktop(),
-        },
         {
           id: 'new-local-terminal',
           label: t('localTerminal.openDefault'),

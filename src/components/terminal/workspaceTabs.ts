@@ -18,7 +18,6 @@ import { mcpState } from '@/common/mcp';
 import { sftpError } from '@/common/sftp';
 import { localShellName } from '@/common/localShells';
 import { formatEndpoint, buildTargetSummary } from '@/common/hosts';
-import { touchTerminal } from '@/composables/usePlatform';
 import { blank as blankDesktopProfile } from '@/views/ssh/components/desktop/profiles';
 import {
   useSessionStore,
@@ -163,34 +162,27 @@ const createWorkspaceTabs = () => {
 
   const allSavedEntries = computed(() =>
     hostStore.hostRecords.flatMap(host =>
-      host.connections
-        .filter(conn => !touchTerminal || conn.protocol === 'ssh')
-        .map(conn => {
-          const summary = buildTargetSummary(
-            host,
-            conn,
-            hostStore.hostRecords,
-            secretStore.secrets,
-          );
-          const suffix = conn.label.trim() || summary.account;
-          return {
-            host,
-            conn,
-            title: suffix ? `${host.name} · ${suffix}` : host.name,
-            searchText: [
-              host.name,
-              host.address,
-              host.environment ?? '',
-              conn.label,
-              conn.protocol,
-              summary.account,
-              summary.effectiveEndpoint,
-              summary.routeSummary,
-            ]
-              .join(' ')
-              .toLowerCase(),
-          };
-        }),
+      host.connections.map(conn => {
+        const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
+        const suffix = conn.label.trim() || summary.account;
+        return {
+          host,
+          conn,
+          title: suffix ? `${host.name} · ${suffix}` : host.name,
+          searchText: [
+            host.name,
+            host.address,
+            host.environment ?? '',
+            conn.label,
+            conn.protocol,
+            summary.account,
+            summary.effectiveEndpoint,
+            summary.routeSummary,
+          ]
+            .join(' ')
+            .toLowerCase(),
+        };
+      }),
     ),
   );
   const openQuickDesktop = (splitAnchorId?: string) => {
