@@ -458,13 +458,23 @@ test('free Standard setup supports a custom password in compact Chinese dark mod
   const dialog = page.getByRole('dialog');
   const field = dialog.getByLabel('主密码', { exact: true });
   await expect(field).toBeVisible();
-  await expect(field).toHaveAccessibleDescription(/至少 12 个字符.*1,024 字节/);
+  await expect(field).toHaveAccessibleDescription(/至少 12 个字符.*中文.*英文.*数字.*符号.*空格/);
   await expect(dialog.getByText(/至少 12 个字符/)).toBeInViewport({ ratio: 1 });
   await expect(dialog.getByRole('button', { name: '生成主密码' })).toBeVisible();
   await expect(dialog.getByLabel('确认密码')).toHaveCount(0);
   await expect(dialog).not.toContainText('从备份恢复');
+  await expect(dialog).not.toContainText('字节');
+  await field.fill('测试中文');
+  await field.press('Tab');
+  await expect(dialog.getByLabel('确认密码')).toBeFocused();
+  await expect(dialog.getByRole('alert')).toHaveText('还需输入 8 个字符');
+  await field.fill(' '.repeat(12));
+  await expect(dialog.getByRole('alert')).toHaveText('不能全为空格');
+  await field.fill('测'.repeat(341) + '😀');
+  await expect(dialog.getByRole('alert')).toHaveText('请删除末尾 1 个字符');
   const phrase = '测'.repeat(12);
   await field.fill(phrase);
+  await expect(dialog.getByText('符合要求')).toBeVisible();
   await dialog.getByLabel('确认密码').fill(phrase);
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await dialog.evaluate(el => getComputedStyle(el).animationName)).toBe('none');
@@ -515,7 +525,13 @@ test('vault settings separate current state from edits and only report completed
   await expect(backup).toHaveCount(0);
   await password.getByRole('button', { name: 'Set master password' }).click();
   const editor = page.getByRole('dialog');
-  await editor.getByLabel('New master password').fill('fixture master password');
+  const fresh = editor.getByLabel('New master password');
+  await expect(fresh).toHaveAttribute('placeholder', 'Enter a new master password');
+  await fresh.fill('short');
+  await editor.getByLabel('Confirm password').click();
+  await expect(editor.getByRole('alert')).toHaveText('Add 7 more characters.');
+  await expect(editor.getByLabel('Confirm password')).toBeFocused();
+  await fresh.fill('fixture master password');
   await editor.getByLabel('Confirm password').fill('fixture master password');
   await editor.getByRole('button', { name: 'Save password' }).click();
   await expect(password.getByText('Set', { exact: true })).toBeVisible();
@@ -808,9 +824,7 @@ test('recovery dialog keeps unique error ids, setup lock avoids duplicates, and 
   const newPassword = dialog.getByLabel('New master password');
   await newPassword.fill('short');
   await newPassword.press('Enter');
-  await expect(newPassword).toHaveAccessibleDescription(
-    'Use at least 12 characters and at most 1,024 bytes. Include a non-space character.',
-  );
+  await expect(newPassword).toHaveAccessibleDescription(/Add 7 more characters/);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   // Unlock and verify keychain cleanup retry restores focus after the cleanup button unmounts.

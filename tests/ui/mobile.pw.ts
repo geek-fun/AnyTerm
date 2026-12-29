@@ -217,14 +217,24 @@ test.describe('tablet', () => {
     const field = setup.getByLabel('Master password', { exact: true });
     const requirements = setup.getByText(/at least 12 characters/i);
     await expect(requirements).toBeInViewport({ ratio: 1 });
-    await expect(field).toHaveAccessibleDescription(/at least 12 characters.*1,024 bytes/i);
+    await expect(field).toHaveAccessibleDescription(
+      /at least 12 characters.*letters.*numbers.*symbols.*spaces/i,
+    );
     await expect(field).toHaveAttribute('placeholder', /Leave blank/);
     await field.tap();
+    await field.fill('a'.repeat(11));
+    const confirmation = setup.getByLabel('Confirm password');
+    await confirmation.tap();
+    await expect(confirmation).toBeFocused();
+    await expect(setup.getByRole('alert')).toHaveText('Add 1 more character.');
+    await expect(setup).not.toContainText(/bytes/i);
+    await field.fill('a'.repeat(12));
+    await expect(setup.getByText('Meets requirements')).toBeVisible();
     await field.fill('a'.repeat(11));
     await field.press('Enter');
     await expect(field).toBeFocused();
     await expect(requirements).toHaveCount(1);
-    await expect(setup.getByRole('alert')).toHaveText(/at least 12 characters/i);
+    await expect(setup.getByRole('alert')).toHaveText('Add 1 more character.');
     await expect(field).toHaveAttribute('aria-invalid', 'true');
     await field.clear();
     await expect(setup.getByRole('button', { name: 'Generate master password' })).toBeVisible();
