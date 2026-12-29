@@ -559,6 +559,15 @@ const paint = (buffer: ArrayBuffer) => {
   height.value = surface.height;
 };
 const focus = () => canvas.value?.focus({ preventScroll: true });
+const onControlsOpened = (event: Event) => {
+  if (!touchTerminal) return;
+  // WKWebView opens a native picker when Radix autofocuses the first select.
+  event.preventDefault();
+  if (event.target instanceof HTMLElement) {
+    const menu = event.target.querySelector<HTMLElement>('.desktop-menu') ?? event.target;
+    menu.focus({ preventScroll: true });
+  }
+};
 const onControlsClosed = (event: Event) => {
   if (
     document.activeElement === canvas.value ||
@@ -783,6 +792,9 @@ defineExpose({
             :side="full ? 'bottom' : 'top'"
             :aria-label="$t('desktop.toolbar')"
             class="desktop-menu"
+            :class="{ 'touch-menu': touchTerminal }"
+            tabindex="-1"
+            @open-auto-focus="onControlsOpened"
             @close-auto-focus="onControlsClosed"
           >
             <div class="control-group">
@@ -1135,6 +1147,14 @@ defineExpose({
   flex-wrap: wrap;
   gap: 4px;
 }
+.touch-menu .control-group :deep(button),
+.touch-menu .display {
+  min-width: 44px;
+  min-height: 44px;
+}
+.touch-menu .control-group :deep(.segmented) {
+  height: auto;
+}
 .control-group :deep(.ui-button) {
   gap: 7px;
 }
@@ -1232,7 +1252,8 @@ canvas.pan:active {
   cursor: grabbing;
 }
 .touch-desktop .desktop-actions {
-  height: 44px;
+  /* 44px touch target plus the top divider. */
+  height: 45px;
   padding-inline: 6px;
   gap: 0;
 }

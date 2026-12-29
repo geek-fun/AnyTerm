@@ -991,6 +991,12 @@ test.describe('iPad remote workspace', () => {
         await expect(page.locator('.desktop.full')).toHaveCSS('height', '820px');
         await page.getByRole('button', { name: 'Exit full screen' }).tap();
         await controls(page);
+        // Focusing the first select opens the native iPad picker and consumes the next tap.
+        await expect(page.locator('.desktop-menu')).toBeFocused();
+        await expect(page.getByRole('button', { name: 'Switch to view only' })).toHaveCSS(
+          'min-height',
+          '44px',
+        );
         await expect(page.getByRole('button', { name: 'Move to window' })).toHaveCount(0);
         await page.getByRole('button', { name: 'Switch to view only' }).tap();
         await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
