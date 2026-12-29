@@ -873,6 +873,22 @@ impl Storage {
             .ok_or("SSH_CREDENTIAL_MISSING")
     }
 
+    fn reveal_keychain_password(
+        &mut self,
+        id: &str,
+        expected_secret_id: Uuid,
+        passphrase: Zeroizing<String>,
+    ) -> Result<Zeroizing<String>> {
+        self.broker.verify_password(&passphrase)?;
+        drop(passphrase);
+        let keychain = self.keychain(id)?;
+        // Resolve only a current password linked to this exact editor snapshot.
+        if keychain.kind != SecretKind::Password || keychain.secret_ref.id != expected_secret_id {
+            return Err(secrets::MISSING);
+        }
+        self.broker.read_text(&keychain.secret_ref)
+    }
+
     fn save_keychain(&mut self, mut input: SaveKeychain) -> Result<Keychain> {
         if input.kind == SecretKind::Password {
             input.username = input.username.trim().to_owned();
@@ -1504,9 +1520,12 @@ pub(crate) async fn vault_change_mode(
     app: AppHandle,
     mode: Mode,
     passphrase: Option<Zeroizing<String>>,
+    current_passphrase: Option<Zeroizing<String>>,
 ) -> std::result::Result<Status, String> {
     vault_action(app, move |storage| {
-        storage.broker.change_mode(mode, passphrase)?;
+        storage
+            .broker
+            .change_mode(mode, passphrase, current_passphrase)?;
         Ok(())
     })
     .await
@@ -1656,6 +1675,23 @@ pub(crate) async fn save_keychain(
 }
 
 #[tauri::command]
+pub(crate) async fn reveal_keychain_password(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+    expected_secret_id: Uuid,
+    passphrase: Zeroizing<String>,
+) -> std::result::Result<Zeroizing<String>, String> {
+    if window.label() != "main" {
+        return Err(secrets::UNAVAILABLE.into());
+    }
+    vault_value(app, move |storage| {
+        storage.reveal_keychain_password(&id, expected_secret_id, passphrase)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn remove_keychain(app: AppHandle, id: String) -> std::result::Result<(), String> {
     blocking(app, move |storage| storage.remove_keychain(&id)).await
 }
@@ -1726,6 +1762,84 @@ mod tests {
             .unwrap();
         let prefs: unified::DesktopPreferences = serde_json::from_str(&json).unwrap();
         assert!(!prefs.span && !prefs.sound && prefs.rsa == unified::DesktopRsaMode::Off);
+    }
+
+    #[test]
+    fn revealing_a_saved_password_requires_fresh_proof_and_the_current_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage {
+            db: open_db(&dir.path().join(DB_FILENAME)).unwrap(),
+            broker: MemoryKeychain::default().open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+        let input = |id: &str, material: SecretInput| SaveKeychain {
+            #[cfg(mobile)]
+            import_file: false,
+            id: id.into(),
+            name: "Example".into(),
+            username: "example".into(),
+            kind: material.kind(),
+            material: Some(material),
+            passphrase: None,
+            clear_passphrase: None,
+            otp: None,
+            clear_otp: None,
+        };
+        let save = || {
+            input(
+                "login",
+                SecretInput::Password {
+                    password: FIXTURE.to_owned().into(),
+                },
+            )
+        };
+        let first = storage.save_keychain(save()).unwrap().secret_ref.id;
+        let proof = || Zeroizing::new(PASSPHRASE.to_owned());
+        assert_eq!(
+            storage
+                .reveal_keychain_password("login", first, proof())
+                .unwrap()
+                .as_str(),
+            FIXTURE
+        );
+        assert_eq!(
+            storage
+                .reveal_keychain_password("login", first, "wrong".to_owned().into())
+                .err(),
+            Some("VAULT_INVALID_PASSPHRASE")
+        );
+        let next = storage.save_keychain(save()).unwrap().secret_ref.id;
+        assert!(storage
+            .reveal_keychain_password("login", first, proof())
+            .is_err());
+        let other = storage
+            .save_keychain(input(
+                "other",
+                SecretInput::KeyPassphrase {
+                    passphrase: FIXTURE.to_owned().into(),
+                },
+            ))
+            .unwrap()
+            .secret_ref
+            .id;
+        assert!(storage
+            .reveal_keychain_password("other", other, proof())
+            .is_err());
+        assert!(storage
+            .reveal_keychain_password("login", other, proof())
+            .is_err());
+        storage
+            .broker
+            .change_mode(Mode::Hardened, Some(proof()), None)
+            .unwrap();
+        assert!(storage.broker.lock());
+        assert_eq!(
+            storage
+                .reveal_keychain_password("login", next, proof())
+                .err(),
+            Some(secrets::LOCKED)
+        );
+        assert!(storage.broker.status().locked);
     }
 
     #[test]
@@ -2454,7 +2568,7 @@ mod tests {
             .unwrap();
         storage
             .broker
-            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
             .unwrap();
         assert!(storage.broker.lock());
 
@@ -2598,7 +2712,7 @@ mod tests {
         storage2.broker.auto_unlock().unwrap();
         storage2
             .broker
-            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
             .unwrap();
         assert!(storage2.broker.lock());
 
@@ -2657,7 +2771,7 @@ mod tests {
         storage3.broker.auto_unlock().unwrap();
         storage3
             .broker
-            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
             .unwrap();
         assert!(storage3.broker.lock());
         assert!(storage3

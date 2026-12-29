@@ -1280,6 +1280,16 @@ export const installDesktopFixture = ({
             return;
           case 'list_keychains':
             return Array.from(keychains.values());
+          case 'reveal_keychain_password':
+            if (
+              args.id !== 'key-1' ||
+              args.expectedSecretId !== 'vault-password-1' ||
+              args.passphrase !== 'test fixture passphrase' ||
+              vault.locked
+            ) {
+              throw new Error('VAULT_INVALID_PASSPHRASE');
+            }
+            return 'fixture saved password';
           case 'save_keychain': {
             if (!args.keychain) return;
             const {

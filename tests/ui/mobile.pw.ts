@@ -175,6 +175,34 @@ test.describe('tablet', () => {
     viewport: { width: 834, height: 1050 },
     userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
   });
+  test('iPad masks saved passwords when leaving the app and requires verification again', async ({
+    page,
+  }) => {
+    await page.addInitScript(installDesktopFixture, { hasVaultPassword: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Example keychain/ })
+      .first()
+      .tap();
+    const editor = page.locator('#keychain-editor-form');
+    const show = editor.getByRole('button', { name: 'Show saved password' });
+    const field = editor.getByLabel('Password', { exact: true });
+    await expect(field).toHaveAccessibleDescription('Saved');
+    expect((await show.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    await show.tap();
+    await editor.getByLabel('Master password').fill('test fixture passphrase');
+    await editor.getByRole('button', { name: 'Show for 15 seconds' }).tap();
+    await expect(field).toHaveValue('fixture saved password');
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect(field).toHaveValue('');
+    await show.tap();
+    await expect(editor.getByLabel('Master password')).toHaveValue('');
+    await editor.getByRole('button', { name: 'Cancel password verification' }).tap();
+    await expect(show).toBeVisible();
+    await expect(field).toHaveValue('');
+    expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_keychain');
+  });
+
   test('iPad shows master password requirements before typing and after clearing', async ({
     page,
   }) => {

@@ -52,6 +52,7 @@ const needsPassword = computed(() => {
 const existingPassword = computed(
   () => props.action === 'unlock' || (props.action === 'mode' && vault.status?.hasPassphrase),
 );
+const replacing = computed(() => props.action === 'password' && vault.status?.hasPassphrase);
 const ruleError = computed(() => !existingPassword.value && error.value === 'vault.passphraseHelp');
 const actions = computed(() => ({
   setup: hasInput.value ? 'vault.create' : 'vault.generate',
@@ -75,7 +76,7 @@ const clear = () => {
 watch(mode, clear);
 onMounted(() => {
   if (props.action !== 'setup' && props.action !== 'mode')
-    void focus(needsPassword.value ? 'passphrase' : '');
+    void focus(replacing.value ? 'currentPassphrase' : needsPassword.value ? 'passphrase' : '');
 });
 
 const submit = async () => {
@@ -84,6 +85,12 @@ const submit = async () => {
   const fields = new FormData(form.value);
   const password = String(fields.get('passphrase') ?? '');
   const { action } = props;
+  const current = String(fields.get('currentPassphrase') ?? '');
+  if (replacing.value && !current) {
+    invalid.value = 'currentPassphrase';
+    error.value = 'vault.passphraseRequired';
+    return focus(invalid.value);
+  }
   if (action === 'setup') {
     if (!password && !fields.get('confirmation')) {
       emit('generate', mode.value);
@@ -115,14 +122,19 @@ const submit = async () => {
       if (action === 'recover') return recoverVault(password);
       if (action === 'unlock') return unlockVault(password);
       const target = action === 'password' ? vault.status!.mode : mode.value;
-      return changeVaultMode(target, password || undefined);
+      return changeVaultMode(target, password || undefined, current || undefined);
     });
     if (!ok) return focus('');
     form.value?.reset();
     emit('done');
   } catch (cause) {
     error.value = vaultErrorKey(cause, 'vault.unavailable');
-    if (error.value === 'vault.invalidPassphrase' || error.value === 'vault.passphraseHelp') {
+    if (replacing.value && error.value === 'vault.invalidPassphrase') {
+      invalid.value = 'currentPassphrase';
+    } else if (
+      error.value === 'vault.invalidPassphrase' ||
+      error.value === 'vault.passphraseHelp'
+    ) {
       invalid.value = 'passphrase';
     }
     await focus(invalid.value);
@@ -175,6 +187,19 @@ const submit = async () => {
         )
       }}
     </p>
+    <div v-if="replacing" class="vault-field">
+      <Label for="vault-current">{{ $t('vault.currentPassword') }}</Label>
+      <input
+        id="vault-current"
+        name="currentPassphrase"
+        type="password"
+        class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+        autocomplete="off"
+        :disabled="vault.busy"
+        :aria-invalid="invalid === 'currentPassphrase' || undefined"
+        :aria-describedby="invalid === 'currentPassphrase' ? errorId : undefined"
+      />
+    </div>
     <template v-if="needsPassword">
       <div class="vault-field">
         <Label :for="passwordId">{{
