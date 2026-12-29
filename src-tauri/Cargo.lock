@@ -206,6 +206,7 @@ dependencies = [
  "iota_stronghold",
  "ironrdp",
  "ironrdp-cliprdr-format",
+ "ironrdp-egfx",
  "ironrdp-rdpdr-native",
  "ironrdp-rdpeai",
  "ironrdp-rdpsnd-native",

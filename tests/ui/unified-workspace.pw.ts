@@ -274,6 +274,11 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await expect(row.locator('button[data-protocol="ssh"]')).toContainText('SSH (2)');
   await expect(row.locator('button[data-protocol="rdp"]')).toBeVisible();
   await expect(row.locator('button[data-protocol="vnc"]')).toBeVisible();
+  // Protocols keep the same distinct silhouettes in the editor, cards and tabs.
+  const rdp = row.locator('[data-protocol="rdp"] .protocol-symbol');
+  await expect(rdp.locator('svg[fill="currentColor"]')).toBeVisible();
+  await expect(rdp.locator('.proto-dot')).toBeVisible();
+  await expect(row.locator('[data-protocol="vnc"] .lucide-screen-share')).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
 
   await row.locator('button[data-protocol="ssh"]').click();

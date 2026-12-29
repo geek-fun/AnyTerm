@@ -1,7 +1,6 @@
 use super::{AppHandle, ClientConnector, DesktopSize, Error, Result, Target};
 
 use ironrdp::{
-    dvc::DrdynvcClient,
     pdu::gcc::{ClientMonitorData, Monitor, MonitorFlags},
     rdpdr::{NoopRdpdrBackend, Rdpdr},
     rdpsnd::client::{Rdpsnd, RdpsndDvcState, DVC_CHANNEL_NAME, LOSSY_DVC_CHANNEL_NAME},
@@ -304,7 +303,7 @@ impl Devices {
             connector = connector
                 .with_static_channel(Rdpdr::new(Box::new(NoopRdpdrBackend), "AnyTerm".into()));
         }
-        let mut dvc = DrdynvcClient::new();
+        let mut dvc = super::graphics_channels();
         if sound {
             connector = connector.with_static_channel(Rdpsnd::new(Box::new(RdpsndBackend::new())));
             let playback = RdpsndDvcState::new(Box::new(RdpsndBackend::new()));
@@ -332,10 +331,7 @@ impl Devices {
                 )
             });
         }
-        if target.microphone || sound {
-            connector = connector.with_static_channel(dvc)
-        }
-        Ok(connector)
+        Ok(connector.with_static_channel(dvc))
     }
     pub fn consume(&self, token: Option<String>) -> Result<()> {
         if let (Some(app), Some(token)) = (&self.app, token) {

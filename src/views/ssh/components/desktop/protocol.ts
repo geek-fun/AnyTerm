@@ -71,6 +71,10 @@ export const drawFrame = (canvas: HTMLCanvasElement, buffer: ArrayBuffer) => {
   const view = new DataView(buffer);
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('VNC_SIZE');
+  let left = canvas.width;
+  let top = canvas.height;
+  let right = 0;
+  let bottom = 0;
   let at = 1;
   const word = () => {
     const value = view.getUint16(at);
@@ -86,6 +90,9 @@ export const drawFrame = (canvas: HTMLCanvasElement, buffer: ArrayBuffer) => {
     if (op === 2) {
       canvas.width = w;
       canvas.height = h;
+      left = top = 0;
+      right = w;
+      bottom = h;
     } else if (op === 1) {
       ctx.drawImage(canvas, word(), word(), w, h, x, y, w, h);
     } else {
@@ -93,7 +100,59 @@ export const drawFrame = (canvas: HTMLCanvasElement, buffer: ArrayBuffer) => {
       ctx.putImageData(new ImageData(pixels, w, h), x, y);
       at += pixels.length;
     }
+    if (op !== 2) {
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x + w);
+      bottom = Math.max(bottom, y + h);
+    }
   }
+  return { left, top, right, bottom };
+};
+
+// RFB CopyRect can read pixels from earlier updates, including ones that have
+// not reached the display yet. Keep a single ordered surface, never a packet queue.
+export const createVncPresenter = (canvas: HTMLCanvasElement) => {
+  const back = document.createElement('canvas');
+  back.width = canvas.width;
+  back.height = canvas.height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('VNC_SIZE');
+  let pending: ReturnType<typeof drawFrame> | undefined;
+  let request: number | undefined;
+  const present = () => {
+    request = undefined;
+    if (!pending) return;
+    const { left, top, right, bottom } = pending;
+    pending = undefined;
+    const w = right - left;
+    const h = bottom - top;
+    ctx.drawImage(back, left, top, w, h, left, top, w, h);
+  };
+  const paint = (buffer: ArrayBuffer) => {
+    const dirty = drawFrame(back, buffer);
+    if (canvas.width !== back.width || canvas.height !== back.height) {
+      canvas.width = back.width;
+      canvas.height = back.height;
+      pending = undefined;
+    }
+    if (!dirty.right || !dirty.bottom) return;
+    pending = pending
+      ? {
+          left: Math.min(pending.left, dirty.left),
+          top: Math.min(pending.top, dirty.top),
+          right: Math.max(pending.right, dirty.right),
+          bottom: Math.max(pending.bottom, dirty.bottom),
+        }
+      : dirty;
+    request ??= requestAnimationFrame(present);
+  };
+  const dispose = () => {
+    if (request !== undefined) cancelAnimationFrame(request);
+    pending = undefined;
+    back.width = back.height = 0;
+  };
+  return { paint, dispose };
 };
 
 // Windows Set 1 scan codes, including extended non-printing keys.
