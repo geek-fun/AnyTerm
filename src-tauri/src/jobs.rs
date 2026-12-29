@@ -42,7 +42,7 @@ pub(crate) fn validate_action(args: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
     Assistant(String),
     Mcp(String, String),
@@ -67,6 +67,7 @@ struct Job {
     label: String,
     command: String,
     started: Instant,
+    ticket: Option<crate::tasks::Ticket>,
     cancel: watch::Sender<bool>,
     disconnected: bool,
     state: JobState,
@@ -90,6 +91,16 @@ impl Job {
     }
     fn stop(&mut self, disconnected: bool) {
         if self.running() && !*self.cancel.borrow() {
+            if let Some(ref ticket) = self.ticket {
+                ticket.finish(
+                    crate::tasks::Phase::CancelRequested,
+                    if disconnected {
+                        "disconnected"
+                    } else {
+                        "operator"
+                    },
+                )
+            }
             self.disconnected = disconnected;
             self.cancel.send_replace(true);
         }
@@ -161,7 +172,12 @@ impl Jobs {
         let mut jobs = self.lock();
         let job = jobs
             .iter_mut()
-            .find(|j| j.id == id && j.session == session && &j.owner == owner)
+            .find(|j| {
+                j.id == id
+                    && j.session == session
+                    && &j.owner == owner
+                    && j.ticket.as_ref().is_none_or(|t| t.can_release())
+            })
             .ok_or(NOT_FOUND)?;
         if args["action"] == "cancel" {
             job.stop(false);
@@ -200,7 +216,7 @@ fn outcome(
         (Some(0), _) => ("completed", None),
         (Some(_), _) => ("failed", None),
         _ if disconnected || error == Some(ai_permissions::DISCONNECTED) => ("disconnected", None),
-        (_, Some("cancelled")) => ("cancelled", None),
+        (_, Some("cancelled")) => ("unknown", None),
         (_, Some(ai_permissions::REVOKED)) => ("revoked", None),
         (_, Some(message)) if message.contains("timed out") => ("timeout", None),
         (_, Some(message)) => ("failed", Some(terminal_context::redact(message))),
@@ -215,6 +231,7 @@ pub(crate) async fn start(
     session: &str,
     target: crate::hosts::HostIdentity,
     command: &str,
+    ticket: crate::tasks::Ticket,
     allowed: impl Fn(&AppHandle) -> bool + Send + Sync + 'static,
 ) -> Result<Value, String> {
     let label = target.label();
@@ -228,8 +245,10 @@ pub(crate) async fn start(
         let connection = connection.clone();
         let command = command.clone();
         let target = target.clone();
+        let receipt = ticket.clone();
         let validate = Arc::new(move || {
-            allowed(&app)
+            receipt.valid(&app)
+                && allowed(&app)
                 && app
                     .state::<terminal_context::CommandPolicy>()
                     .validate(&command)
@@ -275,6 +294,7 @@ pub(crate) async fn start(
             }
         }
         let job = Job {
+            ticket: Some(ticket.clone()),
             id: id.clone(),
             session: session.into(),
             owner: owner.clone(),
@@ -286,6 +306,7 @@ pub(crate) async fn start(
             disconnected: false,
         };
         let view = job.view();
+        ticket.running(Some(&id));
         list.push_front(job);
         view
     };
@@ -307,6 +328,9 @@ pub(crate) async fn start(
         )
         .await;
         let code = res.as_ref().ok().and_then(|v| v["exit_status"].as_i64());
+        if progress.bytes.load(Ordering::Relaxed) > 0 {
+            ticket.output()
+        }
         let output = progress.output.excerpt();
         let (duration, status) = {
             let jobs = app.state::<Jobs>();
@@ -321,6 +345,7 @@ pub(crate) async fn start(
             );
             let ms = job.started.elapsed().as_millis() as u64;
             let bytes = progress.bytes.load(Ordering::Relaxed);
+            ticket.complete(code);
             job.state = JobState::Finished {
                 status,
                 error,
@@ -393,7 +418,7 @@ mod tests {
             outcome(false, None, Some(ai_permissions::REVOKED)).0,
             "revoked"
         );
-        assert_eq!(outcome(false, None, Some("cancelled")).0, "cancelled");
+        assert_eq!(outcome(false, None, Some("cancelled")).0, "unknown");
         assert_eq!(
             outcome(false, None, Some("The host declined the command.")),
             ("failed", Some("The host declined the command.".into()))
@@ -410,6 +435,7 @@ mod tests {
         progress.output.append(b"API_TOKEN=test\n");
         progress.add(15);
         jobs.lock().push_back(Job {
+            ticket: None,
             id: "ticket".into(),
             session: "tab".into(),
             owner: owner.clone(),

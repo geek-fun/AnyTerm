@@ -1,4 +1,6 @@
 type Fixture = {
+  setTasks: (_tasks: unknown[]) => void;
+  setReview: (_items: unknown[]) => void;
   androidBack: () => void;
   calls: string[];
   updateChecks: boolean[];
@@ -619,6 +621,9 @@ export const installDesktopFixture = ({
   let access = { enabled: false, hosts: {} };
   let revision = 0;
   let requests: unknown[] = [];
+  let tracked: unknown[] | undefined;
+  let paused = false;
+  let blocked: string[] = [];
   const audit: unknown[] = [];
   const aiAuditLog: Record<string, unknown>[] = [];
   const assistantSessions = new Map<
@@ -748,6 +753,13 @@ export const installDesktopFixture = ({
     lockVault: () => {
       vault = { ...vault, locked: true };
       announceVault();
+    },
+    setTasks: items => {
+      tracked = items;
+    },
+    setReview: items => {
+      requests = items;
+      announceMcp();
     },
     requestCommand: fileWrite => {
       requests = [
@@ -1455,6 +1467,7 @@ export const installDesktopFixture = ({
               ? [
                   {
                     job_id: 'job1',
+                    session_id: sshTabs.keys().next().value,
                     target: 'Example host',
                     command: 'make test',
                     status: 'running',
@@ -2194,6 +2207,32 @@ export const installDesktopFixture = ({
             return [];
           case 'delete_assistant_confirmation_rule':
             return;
+          case 'agent_activity':
+            return tracked
+              ? {
+                  version: 1,
+                  generatedAt: Date.now(),
+                  restricted: blocked,
+                  taken: [],
+                  entries: tracked,
+                  paused,
+                  blocked,
+                  temporary: {},
+                }
+              : null;
+          case 'control_agent': {
+            const op = args as { action?: string; id?: string };
+            const item = (tracked as { id: string; callerId: string }[] | undefined)?.find(
+              t => t.id === op.id,
+            );
+            if (op.action === 'revokeAll') paused = true;
+            if (op.action === 'resumeAll') paused = false;
+            if (item && ['revoke', 'takeOver'].includes(op.action ?? ''))
+              blocked = [...blocked, item.callerId];
+            if (item && op.action === 'resume')
+              blocked = blocked.filter(id => id !== item.callerId);
+            return;
+          }
           case 'list_ai_audit_log':
             return aiAuditLog.map(row => ({ ...row }));
           case 'export_ai_audit_log':
