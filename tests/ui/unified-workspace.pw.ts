@@ -571,6 +571,9 @@ test('regression 3: view-only desktop beside terminal blocks all remote input, c
   });
   await page.goto('/');
 
+  // Both connections share a credential on one logical host.
+  await expect(page.getByRole('button', { name: /^Example keychain/ })).toContainText('1 host');
+
   // Open view-only RDP desktop, then open SSH alongside it.
   await page.evaluate(() => window.anytermFixture.defer('desktop_open'));
   await page.locator('button[data-protocol="rdp"]').click();

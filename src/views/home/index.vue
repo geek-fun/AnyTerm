@@ -550,7 +550,7 @@
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
                       {{ $t(keychainTypeLabels[secret.type]) }}
-                      · {{ $t('home.linkedHosts', linkedConnections(secret).length) }}
+                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
                     </small>
                   </span>
                 </button>
@@ -640,7 +640,7 @@
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
                       {{ $t(keychainTypeLabels[secret.type]) }}
-                      · {{ $t('home.linkedHosts', linkedConnections(secret).length) }}
+                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
                     </small>
                   </span>
                 </button>
@@ -1395,13 +1395,13 @@ const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
   target?.focus();
 };
 
-const linkedConnections = (secret: Secret) =>
-  hostRecords.value.flatMap(host => host.connections.filter(c => c.secretId === secret.id));
+const linkedHosts = (secret: Secret) =>
+  hostRecords.value.filter(host => host.connections.some(c => c.secretId === secret.id));
 
 let removalRevision = 0;
 const removalReady = ref(false);
 const requestRemoval = async (opener: string, target: Removal) => {
-  if ('key' in target && linkedConnections(target.key).length) {
+  if ('key' in target && linkedHosts(target.key).length) {
     toast.error(t('home.keychainInUse', { name: target.key.name }));
     return;
   }
