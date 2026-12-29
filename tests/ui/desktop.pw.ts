@@ -62,6 +62,69 @@ for (const protocol of ['VNC', 'RDP']) {
   });
 }
 
+const pendingVncInput = async (page: Page) => {
+  await standalone(page);
+  await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await packet(page, [1, 5, 0, 3, 32]);
+  const canvas = page.locator('canvas[data-desktop-input]');
+  await expect(canvas).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('desktop_input'));
+  await page.keyboard.press('a');
+  return canvas;
+};
+
+test('a pending VNC write preserves drag origin and release before later motion', async ({
+  page,
+}) => {
+  const canvas = await pendingVncInput(page);
+  const box = (await canvas.boundingBox())!;
+  const move = async (part: number) =>
+    page.mouse.move(box.x + part * box.width, box.y + box.height / 2);
+  await move(0.1);
+  await page.mouse.down();
+  await move(0.2);
+  await move(0.4);
+  await move(0.6);
+  await page.mouse.up();
+  await move(0.9);
+  await page.evaluate(() => window.anytermFixture.settle('desktop_input'));
+  const points = (await events(page)).filter((e: any) => e.kind === 'pointer') as {
+    x: number;
+    mask: number;
+  }[];
+  expect(points.map(p => [p.mask, Math.round(p.x / 128)])).toEqual([
+    [0, 1],
+    [1, 1],
+    [1, 2],
+    [1, 6],
+    [0, 6],
+    [0, 9],
+  ]);
+});
+
+for (const failure of [undefined, 'DESKTOP_VIEW_ONLY']) {
+  test(`a pending VNC write cannot replay queued keys after takeover (${failure ?? 'sent'})`, async ({
+    page,
+  }) => {
+    const canvas = await pendingVncInput(page);
+    await page.keyboard.press('b');
+    await controls(page);
+    await page.getByRole('button', { name: 'Switch to view only' }).click();
+    await page.getByTestId('desktop-view-only-badge').click();
+    await expect(canvas).toBeFocused();
+    await page.keyboard.press('z');
+    await page.evaluate(error => window.anytermFixture.settle('desktop_input', error), failure);
+    const keys = (await events(page)).filter((e: any) => e.kind === 'key' && e.down) as {
+      keysym: number;
+    }[];
+    expect(keys.map(k => k.keysym)).toEqual([97, 122]);
+  });
+}
+
 test('signing out leaves an open desktop connected without a subscription', async ({ page }) => {
   await page.addInitScript(installDesktopFixture, { signedIn: true, ultimate: false });
   await page.goto('/');

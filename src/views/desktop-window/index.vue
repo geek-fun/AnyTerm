@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ulid } from 'ulidx';
 import { useLang } from '@/lang';
 import { Button } from '@/components/ui/button';
+import { sendDesktopInputBatch } from '@/views/ssh/components/desktop/input';
 import DesktopScreen from '@/views/ssh/components/desktop/screen.vue';
 import {
   enqueueDesktopInput,
@@ -137,13 +138,10 @@ const sendInput = async (events: InputEvent[]) => {
   if (sending) return;
   sending = true;
   try {
-    while (queue.length) {
-      await invoke('desktop_input', { id: sessionId.value, events: queue.splice(0, 128) });
-    }
-  } catch (error) {
+    while (queue.length) await sendDesktopInputBatch(sessionId.value, queue);
+  } catch {
     queue = [];
-    if ((error instanceof Error ? error.message : String(error)) !== 'DESKTOP_VIEW_ONLY')
-      connected.value = false;
+    connected.value = false;
   } finally {
     sending = false;
   }

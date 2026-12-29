@@ -129,15 +129,19 @@ row(0xe05b, 'MetaLeft MetaRight ContextMenu');
 export const scanCode = (code: string) => scans.get(code);
 
 export const enqueueDesktopInput = (queue: InputEvent[], events: InputEvent[]) => {
-  const last = queue[queue.length - 1];
   const first = events[0];
-  if (
-    events.length === 1 &&
-    last?.kind === 'pointer' &&
-    first.kind === 'pointer' &&
-    last.mask === first.mask
-  )
-    queue.pop();
+  if (events.length === 1 && first.kind === 'pointer') {
+    // A run can start with a press or release, even when the preceding batch is in flight.
+    // Keep that edge, the first held movement that starts the drag, and the latest position.
+    const keep = first.mask & 7 ? 3 : 2;
+    let count = 0;
+    for (let i = queue.length - 1; i >= 0 && count < keep; i--) {
+      const event = queue[i];
+      if (event.kind !== 'pointer' || event.mask !== first.mask) break;
+      count++;
+    }
+    if (count === keep) queue.pop();
+  }
   if (queue.length + events.length > 1024) return false;
   queue.push(...events);
   return true;
