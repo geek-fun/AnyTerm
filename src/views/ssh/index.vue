@@ -973,7 +973,9 @@
             class="picker-option ui-pressable"
             @click="chooseSshForDesktopAction(conn)"
           >
-            <div class="font-medium">{{ conn.label || conn.username || 'SSH' }}</div>
+            <div class="font-medium">
+              {{ conn.label || connectionAccount(conn, secretStore.secrets) || 'SSH' }}
+            </div>
             <div class="text-xs text-muted-foreground">
               {{
                 buildTargetSummary(sshPicker.host, conn, hostStore.hostRecords, secretStore.secrets)
@@ -1022,7 +1024,7 @@
 
 <script setup lang="ts">
 import { reviewSession } from '@/common/agentTasks';
-import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
+import { connectionAccount, savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Activity,

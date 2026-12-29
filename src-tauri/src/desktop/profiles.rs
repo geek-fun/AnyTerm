@@ -64,10 +64,11 @@ fn list_profiles(db: &Connection) -> rusqlite::Result<Vec<Profile>> {
                 CASE WHEN trim(c.label) != '' THEN h.name || ' (' || trim(c.label) || ')' ELSE h.name END,
                 c.protocol,
                 COALESCE(NULLIF(trim(c.host_override), ''), h.address),
-                c.port, c.username, c.desktop_tls, c.desktop_ssh_connection_id,
+                c.port, coalesce(k.username, c.username), c.desktop_tls, c.desktop_ssh_connection_id,
                 c.secret_id, c.desktop_resolution, c.desktop_preferences
          FROM connections c
          JOIN host_records h ON h.id = c.host_id
+         LEFT JOIN keychains k ON k.id = c.secret_id AND k.kind = 'PASSWORD'
          WHERE c.protocol IN ('rdp', 'vnc')
          ORDER BY h.name COLLATE NOCASE, c.label COLLATE NOCASE, c.id",
     )?;
@@ -103,8 +104,7 @@ pub(crate) async fn desktop_profiles(app: AppHandle) -> Result<Vec<Profile>, Str
     .await
 }
 
-fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
-    profile.validate().map_err(|_| "DESKTOP_INVALID")?;
+fn save_profile(db: &Connection, mut profile: Profile) -> Result<(), &'static str> {
     if profile.name.trim().is_empty()
         || profile.name.len() > 256
         || profile.name.chars().any(char::is_control)
@@ -126,27 +126,23 @@ fn save_profile(db: &Connection, profile: Profile) -> Result<(), &'static str> {
         }
     }
     if let Some(id) = &profile.keychain_id {
-        let is_password: bool = db
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM keychains WHERE id = ?1 AND kind = 'PASSWORD')",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(|_| storage::DB_ERROR)?;
-        if !is_password {
-            return Err("SSH_CREDENTIAL_MISSING");
-        }
+        profile.username = storage::password_account(db, id, &profile.username)?;
     }
-    let owner: Option<(String, String)> = db
+    profile.validate().map_err(|_| "DESKTOP_INVALID")?;
+    if profile.keychain_id.is_some() {
+        profile.username.clear();
+    }
+    let owner: Option<(String, String, Option<String>)> = db
         .query_row(
-            "SELECT host_id,protocol FROM connections WHERE id=?1",
+            "SELECT host_id,protocol,repair_issue FROM connections WHERE id=?1",
             [&profile.id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(|_| storage::DB_ERROR)?;
     let host_id = match owner {
-        Some((id, protocol)) if profile.protocol.name() == protocol => id,
+        Some((_, _, Some(_))) => return Err("CONNECTION_NEEDS_REPAIR"),
+        Some((id, protocol, None)) if profile.protocol.name() == protocol => id,
         Some(_) => return Err("DESKTOP_INVALID"),
         None => storage::unified::deterministic_id("host-from-desktop", &profile.id),
     };
@@ -343,7 +339,25 @@ mod tests {
         let mut collision = profile("pw");
         collision.id = "ssh".into();
         assert_eq!(save_profile(&db, collision), Err("DESKTOP_INVALID"));
-        save_profile(&db, profile("pw")).unwrap();
+        let mut linked = profile("pw");
+        linked.username.clear();
+        save_profile(&db, linked).unwrap();
+        let mut stale = profile("pw");
+        stale.username = "old".into();
+        assert_eq!(save_profile(&db, stale), Err("CREDENTIAL_ACCOUNT_CHANGED"));
+        assert_eq!(
+            db.query_row(
+                "SELECT username FROM connections WHERE id='id'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            ""
+        );
+        assert_eq!(list_profiles(&db).unwrap()[0].username, "user");
+        db.execute("UPDATE keychains SET username='new' WHERE id='pw'", [])
+            .unwrap();
+        assert_eq!(list_profiles(&db).unwrap()[0].username, "new");
         let mut invalid_tunnel = profile("pw");
         invalid_tunnel.ssh_host_id = Some("id".into());
         assert_eq!(save_profile(&db, invalid_tunnel), Err("VNC_SSH"));

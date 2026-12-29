@@ -349,6 +349,59 @@ test('empty previews cannot be imported and closing clears the selected source',
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('import_hosts');
 });
 
+test('VNC shares one password account, carries a typed username into creation and returns to prompt mode', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {});
+  await page.goto('/');
+  await page.locator('#home-add-item').click();
+  await page.getByRole('menuitem', { name: 'Add host' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add host' });
+  await editor.getByLabel('Display name').fill('Studio');
+  await editor.getByLabel('Host address').fill('studio.example');
+  await editor.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByRole('menuitem', { name: /VNC/ }).click();
+  const user = editor.getByLabel('VNC username');
+  await expect(user).toHaveCount(0);
+  await editor.getByRole('combobox', { name: 'VNC security' }).click();
+  await page.getByRole('option', { name: /RSA-AES.*Encrypted/ }).click();
+  await user.fill('developer');
+  const link = editor.getByRole('button', { name: 'Use keychain' });
+  await link.hover();
+  await page.mouse.down();
+  await expect.poll(() => link.evaluate(el => getComputedStyle(el, '::after').content)).toBe('""');
+  await page.mouse.up();
+  await expect(user).toHaveCount(0);
+  const select = editor.getByRole('combobox', { name: 'Keychain' });
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(select).toBeFocused();
+  await editor.getByRole('button', { name: 'Add keychain' }).click();
+  const create = page.getByRole('dialog', { name: 'Add keychain' });
+  await expect(create.getByLabel('Username')).toHaveValue('developer');
+  await expect(create.getByLabel('Keychain name')).toHaveAttribute(
+    'placeholder',
+    'developer@studio.example',
+  );
+  await create.getByLabel('Password', { exact: true }).fill('only-for-fixture');
+  await create.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(select).toHaveText('developer@studio.example · developer');
+  await editor.getByRole('button', { name: 'Ask when connecting' }).press('Space');
+  await expect(user).toHaveValue('developer');
+  await link.press('Enter');
+  await select.click();
+  await page.getByRole('option', { name: /Example keychain/ }).click();
+  await expect(select).toHaveText('Example keychain · example');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor).toBeHidden();
+  const args = await page.evaluate(
+    () => window.anytermFixture.arguments.find(([cmd]) => cmd === 'save_host_record')?.[1],
+  );
+  expect(args).toMatchObject({
+    host: { connections: [{ protocol: 'vnc', username: '', secretId: 'key-1' }] },
+  });
+  expect(JSON.stringify(args)).not.toContain('only-for-fixture');
+});
+
 test('adding RDP keeps the form short and works without sign-in or an upgrade', async ({
   page,
 }) => {
@@ -379,9 +432,11 @@ test('adding RDP keeps the form short and works without sign-in or an upgrade', 
   await expect(editor).not.toContainText(/Ultimate|Sign in with GEEKFUN/);
   await expect(editor.getByLabel('Windows account')).toBeFocused();
   await expect(editor.getByLabel('Port', { exact: true })).toHaveValue('3389');
-  await expect(editor.getByRole('combobox', { name: 'Password' })).toHaveText(
-    'Ask when connecting',
+  await expect(editor.getByRole('button', { name: 'Ask when connecting' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
   );
+  await expect(editor.getByRole('combobox', { name: 'Keychain' })).toHaveCount(0);
   await expect(editor).not.toContainText(
     /account\.open|—:3389|Inherit host address|Effective destination/,
   );

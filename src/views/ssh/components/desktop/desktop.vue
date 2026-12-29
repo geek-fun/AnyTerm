@@ -326,6 +326,7 @@ const connect = (target: Target, label: string) => {
   const nextViewOnly = Boolean(target.viewOnly ?? target.preferences.viewOnly ?? viewOnly.value);
   viewOnly.value = nextViewOnly;
   if (props.sessionRecord) {
+    sessionStore.setDesktopLogin(props.sessionRecord.id, target.username, target.keychainId);
     sessionStore.setDesktopViewOnly(props.sessionRecord.id, nextViewOnly);
   }
   resources.value = {

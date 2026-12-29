@@ -28,12 +28,15 @@
             <Input
               id="secret-name"
               v-model="formData.name"
+              :placeholder="
+                suggestedName || (loginContext ? $t('home.defaultCredentialName') : undefined)
+              "
               :disabled="saveLoading"
               :aria-invalid="invalidField === 'name' || undefined"
               :aria-describedby="invalidField === 'name' ? 'secret-error' : undefined"
             />
           </div>
-          <div class="grid gap-1.5">
+          <div v-if="!loginContext" class="grid gap-1.5">
             <Label for="secret-type">{{ $t('secret.type') }}</Label>
             <Select v-model="formData.type" :disabled="saveLoading" @update:open="focusTypeTrigger">
               <SelectTrigger id="secret-type" class="text-left">
@@ -267,6 +270,7 @@ import {
 } from '@/components/ui/select';
 import { keychainTypeLabels, SecretType, useSecretStore } from '@/store';
 import type { KeychainInput, OtpKind, Secret } from '@/store';
+import { useConnectionStore } from '@/store';
 import { touchTerminal } from '@/composables/usePlatform';
 import { saveKeychain } from '@/dataSource/secretDataSource';
 import { vaultErrorKey } from '@/common/vault';
@@ -346,7 +350,16 @@ watch(
   },
 );
 
-const open = (secret?: Secret, type = SecretType.PASSWORD) => {
+type LoginContext = { username: string; host: string };
+const connections = useConnectionStore();
+const loginContext = ref<LoginContext>();
+const suggestedName = computed(() => {
+  if (!loginContext.value || !formData.value.username.trim()) return '';
+  const host = loginContext.value.host.trim();
+  return formData.value.username.trim() + (host ? '@' + host : '');
+});
+const open = (secret?: Secret, type = SecretType.PASSWORD, login?: LoginContext) => {
+  loginContext.value = login;
   importFile.value = false;
   invalidField.value = undefined;
   error.value = '';
@@ -360,7 +373,7 @@ const open = (secret?: Secret, type = SecretType.PASSWORD) => {
   clearPassphrase.value = false;
   formData.value = secret
     ? { id: secret.id, name: secret.name, type: secret.type, username: secret.username }
-    : { ...defaultFormData(), type };
+    : { ...defaultFormData(), type, username: login?.username.trim() ?? '' };
   modalTitle.value = secret ? t('home.editKeychain') : t('home.addKeychain');
   showModal.value = true;
 };
@@ -385,7 +398,10 @@ const submitSaveSecret = async () => {
   if (saveLoading.value || !form.value) return;
   error.value = '';
   const fields = new FormData(form.value);
-  const keychain: KeychainInput = { ...formData.value, name: formData.value.name.trim() };
+  const keychain: KeychainInput = {
+    ...formData.value,
+    name: formData.value.name.trim() || suggestedName.value,
+  };
   const password = String(fields.get('password') ?? '');
   const privateKey = String(fields.get('privateKey') ?? '');
   const publicKey = String(fields.get('publicKey') ?? '');
@@ -437,7 +453,11 @@ const submitSaveSecret = async () => {
   saveLoading.value = true;
   try {
     const saved = await saveKeychain(keychain);
+    const previous = secretStore.secrets.find(entry => entry.id === saved.id);
     secretStore.upsertSecret(saved);
+    if (previous && previous.username !== saved.username) {
+      await connections.fetchConnections().catch(() => {});
+    }
     emit('saved', saved.id);
     form.value.reset();
     showModal.value = false;

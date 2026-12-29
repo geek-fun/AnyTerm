@@ -153,7 +153,11 @@ test('a detached RDP window accepts the initial size and view-only state during 
     expect.objectContaining({ events: [{ kind: 'ack' }] }),
   );
 });
-const openSavedDesktop = async (page: Page, secretId: string | null = null) => {
+const openSavedDesktop = async (
+  page: Page,
+  secretId: string | null = null,
+  repairIssue: string | null = null,
+) => {
   await page.addInitScript(installDesktopFixture, {
     ultimate: true,
     initialHostRecords: [
@@ -179,7 +183,7 @@ const openSavedDesktop = async (page: Page, secretId: string | null = null) => {
             hostOverride: null,
             effectiveHost: 'studio.example',
             port: 3389,
-            username: 'artist',
+            username: secretId && !repairIssue ? '' : 'artist',
             secretId,
             authMethod: 'password',
             routeHops: [],
@@ -189,7 +193,7 @@ const openSavedDesktop = async (page: Page, secretId: string | null = null) => {
             desktopResolution: '1920x1080',
             desktopSshConnectionId: null,
             desktopPreferences: { rsa: 'off', sound: false, span: false, viewOnly: false },
-            repairIssue: null,
+            repairIssue,
             revision: 1,
             updatedAt: 1,
           },
@@ -202,6 +206,31 @@ const openSavedDesktop = async (page: Page, secretId: string | null = null) => {
   await page.evaluate(() => window.anytermFixture.defer('desktop_open'));
   return page.locator('button[data-protocol="rdp"]');
 };
+
+test('conflicting desktop accounts require confirmation and can retain the previous username', async ({
+  page,
+}) => {
+  await openSavedDesktop(page, 'key-1', 'credential_account');
+  await page.getByRole('button', { name: 'Open details for Studio Display' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await expect(editor.getByText(/connection lists.*artist.*keychain lists.*example/)).toBeVisible();
+  await editor.getByRole('button', { name: 'Ask when connecting' }).click();
+  await expect(editor.getByLabel('Windows account')).toHaveValue('artist');
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  expect(await calls(page, 'save_host_record')).toHaveLength(0);
+  await editor.locator('input[id^=repair-]').check();
+  await save.click();
+  await expect
+    .poll(() => calls(page, 'save_host_record'))
+    .toMatchObject([
+      {
+        host: { connections: [{ secretId: null, username: 'artist' }] },
+        confirmedRepairs: ['conn-studio-rdp'],
+      },
+    ]);
+  expect(await calls(page, 'desktop_open')).toHaveLength(0);
+});
 
 for (const code of ['RDP_AUTH', 'RDP_INTERRUPTED', 'VNC_CONNECT', 'DESKTOP_NETWORK_PERMISSION']) {
   test('saved desktop has a usable retry target after ' + code, async ({ page }) => {
@@ -226,18 +255,28 @@ test('a matching keychain still requires explicit selection for an unlinked desk
 }) => {
   await (await openSavedDesktop(page)).click();
   const key = page.getByRole('combobox', { name: 'Keychain', exact: true });
-  await expect(key).toBeVisible();
+  await expect(key).toHaveCount(0);
   const connect = page.getByRole('button', { name: 'Connect', exact: true });
   await connect.click();
   await expect(page.getByRole('alert')).toContainText('Windows password');
   expect(await calls(page, 'desktop_open')).toHaveLength(0);
-  await key.selectOption({ index: 1 });
+  await page.getByRole('button', { name: 'Use keychain' }).click();
+  await expect(connect).toBeDisabled();
+  await key.click();
+  await page.getByRole('option', { name: /Example keychain/ }).click();
+  await expect(page.getByLabel('Windows account', { exact: true })).toHaveCount(0);
   await connect.click();
   await expect
     .poll(() => calls(page, 'desktop_open'))
-    .toMatchObject([{ target: { keychainId: 'key-1' } }]);
+    .toMatchObject([{ target: { keychainId: 'key-1', username: 'example', password: '' } }]);
   expect(await calls(page, 'save_host_record')).toHaveLength(0);
   expect(await calls(page, 'save_desktop_profile')).toHaveLength(0);
+  // The pending session now belongs to another account. Opening the saved host
+  // must keep the original prompt and must not reuse the pending login.
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await page.locator('button[data-protocol="rdp"]').click();
+  await expect(page.locator('.session-tab-close')).toHaveCount(2);
+  await expect(page.locator('.setup:visible').getByLabel('Windows account')).toHaveValue('artist');
 });
 
 test('closing a desktop during setup allows a fresh launch', async ({ page }) => {

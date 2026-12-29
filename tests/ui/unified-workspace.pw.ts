@@ -190,7 +190,7 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   // Verify no implicit ~/.ssh/config read occurred on startup.
   expect(await calls(page, 'preview_host_import')).toHaveLength(0);
 
-  // Step 1: Create Design workstation with SSH (ops:22) + RDP (designer:3389) in the same form.
+  // Step 1: Create Design workstation with SSH (ops:22) + RDP (keychain:3389) in the same form.
   await page.getByRole('button', { name: 'Add or transfer hosts' }).click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const editor = page.getByRole('dialog', { name: 'Add host' });
@@ -204,7 +204,9 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await editor.getByRole('button', { name: 'Add connection' }).click();
   await page.getByRole('menuitem', { name: /RDP/ }).click();
   await editor.getByLabel('Windows account', { exact: true }).fill('designer');
-  await editor.getByRole('combobox', { name: 'Password' }).click();
+  await editor.getByRole('button', { name: 'Use keychain' }).click();
+  await expect(editor.getByLabel('Windows account')).toHaveCount(0);
+  await editor.getByRole('combobox', { name: 'Keychain' }).click();
   await page.getByRole('option', { name: 'Example keychain' }).click();
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor).toBeHidden();

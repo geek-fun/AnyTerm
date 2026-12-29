@@ -371,6 +371,24 @@ fn append_issue(issues: &mut Vec<String>, issue: String) {
     }
 }
 
+pub(super) fn normalize_password_links(tx: &Transaction<'_>) -> Result<()> {
+    // Preserve conflicting values until the operator confirms the account in the host editor.
+    // Never reinterpret a key passphrase or an OTP reference as a password login.
+    tx.execute_batch(
+        "UPDATE connections AS c
+         SET username = CASE WHEN trim(c.username) = trim(k.username) THEN '' ELSE c.username END,
+             repair_issue = CASE WHEN trim(c.username) <> trim(k.username)
+                THEN coalesce(c.repair_issue || ', ', '') || 'credential_account'
+                ELSE c.repair_issue END,
+             revision = c.revision + 1, updated_at = unixepoch()
+         FROM keychains AS k
+         WHERE c.secret_id = k.id AND k.kind = 'PASSWORD'
+           AND (c.protocol <> 'ssh' OR c.auth_method = 'password')
+           AND c.username <> '' AND instr(coalesce(c.repair_issue, ''), 'credential_account') = 0;",
+    )
+    .map_err(|_| DB_ERROR)
+}
+
 /// Transactional v12 -> v13 migration.
 /// Runs inside `open_db`'s IMMEDIATE transaction with foreign keys OFF; verifies exact
 /// record counts and `pragma_foreign_key_check` before dropping legacy tables and committing.
@@ -1156,7 +1174,7 @@ fn validate_desktop_connection(
         || (conn.desktop_preferences.rsa == DesktopRsaMode::LoginOnly
             && conn.desktop_ssh_connection_id.is_none())
         || (conn.protocol == ConnectionProtocol::Rdp
-            && (!conn.desktop_tls || conn.username.trim().is_empty()))
+            && (!conn.desktop_tls || (conn.secret_id.is_none() && conn.username.trim().is_empty())))
         || !matches!(
             conn.desktop_resolution.as_str(),
             "1280x720" | "1600x900" | "1920x1080" | "2560x1440"
@@ -1182,16 +1200,7 @@ fn validate_desktop_connection(
         }
     }
     if let Some(keychain_id) = conn.secret_id.as_deref() {
-        let is_password: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM keychains WHERE id = ?1 AND kind = 'PASSWORD')",
-                [keychain_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| DB_ERROR)?;
-        if !is_password {
-            return Err("SSH_CREDENTIAL_MISSING");
-        }
+        super::password_account(db, keychain_id, "")?;
     }
     Ok(())
 }
@@ -1546,7 +1555,16 @@ impl Storage {
                             connection_id: conn.id.clone(),
                             label: conn.label.clone(),
                             protocol: conn.protocol,
-                            account: conn.username.clone(),
+                            account: match &conn.secret_id {
+                                Some(key)
+                                    if (conn.protocol != ConnectionProtocol::Ssh
+                                        || conn.auth_method == AuthMethod::Password)
+                                        && conn.repair_issue.is_none() =>
+                                {
+                                    super::password_account(&self.db, key, "")?
+                                }
+                                _ => conn.username.clone(),
+                            },
                             inherits_host_address: true,
                             previous_host: conn.effective_host.clone(),
                             next_host: next.address.trim().to_owned(),
@@ -1801,6 +1819,13 @@ impl Storage {
                 if owner != host.id || protocol != conn.protocol.as_str() {
                     return Err("SSH_HOST_INVALID");
                 }
+                if issue
+                    .as_deref()
+                    .is_some_and(|i| i.contains("credential_account"))
+                    && !confirmed_repairs.contains(&conn.id)
+                {
+                    return Err("CONNECTION_NEEDS_REPAIR");
+                }
                 if confirmed_repairs.contains(&conn.id) {
                     if issue.is_none() || issue != conn.repair_issue || revision != conn.revision {
                         return Err("CONNECTION_NEEDS_REPAIR");
@@ -1869,6 +1894,9 @@ impl Storage {
                         )
                         .map_err(|_| "SSH_HOST_INVALID")?;
                     }
+                    if target.auth_method == AuthMethod::Password && target.secret_id.is_some() {
+                        conn.username.clear();
+                    }
                     conn.secret_id = target.secret_id;
                     conn.identity_file = target.identity_file;
                     conn.agent_socket = target.agent_socket;
@@ -1876,6 +1904,12 @@ impl Storage {
                 }
                 ConnectionProtocol::Rdp | ConnectionProtocol::Vnc => {
                     validate_desktop_connection(tx, conn, &eff, batch_ssh_ids)?;
+                    if let Some(id) = &conn.secret_id {
+                        if !conn.username.is_empty() {
+                            super::password_account(tx, id, &conn.username)?;
+                        }
+                        conn.username.clear();
+                    }
                 }
             }
         }
@@ -2962,6 +2996,58 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(read_map(&db1), read_map(&db2));
+    }
+
+    #[test]
+    fn password_links_are_converted_once_and_conflicts_need_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = MemoryKeychain::default();
+        let storage = make_storage(&dir, &keychain);
+        storage.db.execute_batch(
+            "INSERT INTO keychains (id, name, username, kind) VALUES ('p','Shared','ops','PASSWORD');
+             INSERT INTO secret_refs VALUES ('22222222-2222-4222-8222-222222222222','p','PASSWORD',100,NULL);
+             INSERT INTO host_records (id,name,address) VALUES ('h','Studio','studio.example');
+             INSERT INTO connections (id,host_id,protocol,port,username,secret_id,auth_method,desktop_tls)
+             VALUES ('s','h','ssh',22,'ops','p','password',0),
+                    ('v','h','vnc',5900,'ops','p','password',0),
+                    ('r','h','rdp',3389,'designer','p','password',1),
+                    ('i','h','ssh',22,'other','p','keyboardInteractive',0),
+                    ('m','h','ssh',22,'manual',NULL,'password',0);"
+        ).unwrap();
+        drop(storage);
+        let storage = make_storage(&dir, &keychain);
+        for id in ["s", "v"] {
+            let conn = storage.connection_record(id).unwrap();
+            assert!(conn.username.is_empty());
+            assert_eq!(conn.secret_id.as_deref(), Some("p"));
+            assert!(conn.repair_issue.is_none());
+        }
+        assert_eq!(storage.connection_record("i").unwrap().username, "other");
+        assert_eq!(storage.connection_record("m").unwrap().username, "manual");
+        let conflict = storage.connection_record("r").unwrap();
+        assert_eq!(conflict.username, "designer");
+        assert_eq!(conflict.repair_issue.as_deref(), Some("credential_account"));
+        drop(storage);
+        let mut storage = make_storage(&dir, &keychain);
+        assert_eq!(
+            storage.connection_record("r").unwrap().revision,
+            conflict.revision
+        );
+        let mut host = storage.host_record("h").unwrap();
+        let row = host.connections.iter_mut().find(|c| c.id == "r").unwrap();
+        row.username.clear();
+        assert_eq!(
+            storage.save_host_record(host.clone(), &[]).unwrap_err(),
+            "CONNECTION_NEEDS_REPAIR"
+        );
+        let saved = storage.save_host_record(host, &["r".into()]).unwrap();
+        let repaired = saved.connections.iter().find(|c| c.id == "r").unwrap();
+        assert!(repaired.username.is_empty() && repaired.repair_issue.is_none());
+        assert_eq!(
+            super::super::password_account(&storage.db, "p", "").unwrap(),
+            "ops"
+        );
+        crate::host_transfer::check_roundtrip(&storage).unwrap();
     }
 
     #[test]
