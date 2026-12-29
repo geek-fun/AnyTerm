@@ -627,6 +627,7 @@ import {
   ToolPermissionReview,
   type PendingToolConfirmation,
 } from '@/components/assistant';
+import { agentAccessRevision, type ActivitySnapshot } from '@/common/agentTasks';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -844,6 +845,34 @@ const permissionReview = ref<{
 const stoppedBanner = ref<{ message: string; canContinue: boolean } | null>(null);
 
 const connected = computed(() => props.visible && props.session.status === 'connected');
+
+watch([pendingConfirmation, connected, agentAccessRevision], ([request, visible], _, cleanup) => {
+  if (!request?.direct || !request.requestId) return;
+  const dismiss = () => {
+    if (pendingConfirmation.value?.requestId !== request.requestId) return;
+    pendingConfirmation.value = null;
+    error.value = 'mcp.reviewFailed';
+  };
+  // A direct review has no streaming tool-result event to close its card.
+  let stale = false;
+  const timer = request.expiresAt
+    ? setTimeout(dismiss, Math.max(0, request.expiresAt - Date.now()))
+    : undefined;
+  cleanup(() => {
+    stale = true;
+    clearTimeout(timer);
+  });
+  if (!visible) return;
+  void invoke<ActivitySnapshot>('agent_activity')
+    .then(snapshot => {
+      if (stale || !snapshot) return;
+      const entry = snapshot.entries.find(item => item.requestId === request.requestId);
+      if (snapshot.paused || entry?.phase !== 'waitingApproval') dismiss();
+    })
+    .catch(() => {
+      // The command boundary still checks the original request on every decision.
+    });
+});
 
 const errorMessage = computed(() => {
   if (!error.value) return '';
@@ -1724,9 +1753,6 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
   if (!req || confirmSubmitting.value) return;
   confirmSubmitting.value = true;
   try {
-    if (decision === 'insert_instead' && typeof req.arguments.command === 'string') {
-      await insert(req.arguments.command);
-    }
     if (req.direct) {
       pendingConfirmation.value = null;
       const declined =
@@ -1753,6 +1779,9 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
       riskLevel: req.riskLevel,
       decision,
     });
+    if (decision === 'insert_instead' && typeof req.arguments.command === 'string') {
+      await insert(req.arguments.command);
+    }
     if (
       pendingConfirmation.value?.requestId === req.requestId &&
       pendingConfirmation.value?.toolCallId === req.toolCallId
@@ -1808,7 +1837,7 @@ const executeDirectCommand = async (
       confirmationToken,
       declined,
     });
-    if (threadId !== activeThreadId.value || !turns.value.includes(origin) || declined) {
+    if (threadId !== activeThreadId.value || !turns.value.includes(origin)) {
       status.value = '';
       return;
     }
@@ -1832,6 +1861,11 @@ const executeDirectCommand = async (
       return;
     }
     if (result.status === 'denied') {
+      if (declined) {
+        status.value = '';
+        if (declined === 'insert_instead') await insert(command);
+        return;
+      }
       permissionReview.value = {
         toolName: 'anyterm__run_command',
         reason: result.reason ?? t('assistant.commandBlocked'),

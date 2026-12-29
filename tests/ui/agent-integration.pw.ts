@@ -598,6 +598,77 @@ test('live regenerate rewinds exactly once and retains attachments across reopen
   await expect(panel.locator('.assistant-turn')).toHaveCount(0);
 });
 
+const startReviewedCodeBlock = async (page: import('@playwright/test').Page, ttl = 300000) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true, directReviewTtl: ttl });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({
+      markdown: '```bash\nsystemctl reload nginx\n```',
+    }),
+  );
+  const panel = page.getByRole('region', { name: 'Assistant' });
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  await input.fill('Show the command');
+  await input.press('Enter');
+  await panel.getByRole('button', { name: 'Run command from code block' }).click();
+  const review = panel.getByRole('region', { name: 'Approval required' });
+  await expect(review).toBeVisible();
+  return { review, input };
+};
+
+test('an expired direct approval releases the composer without submitting the command', async ({
+  page,
+}) => {
+  const { review, input } = await startReviewedCodeBlock(page, 1100);
+  await expect(input).toBeDisabled();
+  await expect(review).toBeHidden();
+  await expect(input).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      window.anytermFixture.calls.filter(c => c === 'run_assistant_command_direct'),
+    ),
+  ).toHaveLength(1);
+});
+
+test('revoking while reviewing elsewhere dismisses the old direct approval on return', async ({
+  page,
+}) => {
+  const { review, input } = await startReviewedCodeBlock(page);
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.evaluate(() => window.anytermFixture.setTasks([]));
+  await page.getByRole('button', { name: 'Revoke all access' }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.anytermFixture.calls.includes('control_agent')))
+    .toBe(true);
+  await page.locator('.session-tab-select').click();
+  await expect(input).toBeEnabled();
+  await expect(review).toBeHidden();
+  expect(
+    await page.evaluate(() =>
+      window.anytermFixture.calls.filter(c => c === 'run_assistant_command_direct'),
+    ),
+  ).toHaveLength(1);
+});
+
+test('insert instead waits for the original decision and never pastes after revocation', async ({
+  page,
+}) => {
+  const { review, input } = await startReviewedCodeBlock(page);
+  await page.evaluate(() => window.anytermFixture.defer('run_assistant_command_direct'));
+  const writes = () =>
+    page.evaluate(() => window.anytermFixture.arguments.filter(([key]) => key === 'ssh_write'));
+  const before = await writes();
+  await review.getByRole('button', { name: 'Insert instead' }).press('Enter');
+  await expect(input).toBeDisabled();
+  expect(await writes()).toEqual(before);
+  await page.evaluate(() =>
+    window.anytermFixture.settle('run_assistant_command_direct', 'ASSISTANT_CONFIRMATION_EXPIRED'),
+  );
+  await expect(input).toBeEnabled();
+  expect(await writes()).toEqual(before);
+});
+
 test('direct command stays on the originating turn and blocks duplicate requests until settled', async ({
   page,
 }) => {

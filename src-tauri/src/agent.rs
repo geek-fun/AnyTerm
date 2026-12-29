@@ -122,18 +122,52 @@ impl Drop for RunGuard<'_> {
 
 impl Runtime {
     pub(crate) fn cancel_all(&self) {
-        self.direct_confirmations.lock().unwrap().clear();
+        self.cancel_direct(None);
         let sessions: Vec<_> = self.runs.lock().unwrap().keys().cloned().collect();
         for id in sessions {
             self.cancel(&id);
         }
     }
 
+    fn cancel_direct(&self, id: Option<&str>) {
+        self.direct_confirmations.lock().unwrap().retain(|_, item| {
+            if id.is_some_and(|id| item.session_id != id && item.thread_id != id) {
+                return true;
+            }
+            item.ticket.interrupted("interrupted");
+            false
+        });
+    }
+
+    fn take_direct(
+        &self,
+        token: &str,
+        thread: &str,
+        args: &DirectRunArgs,
+    ) -> Result<DirectConfirmation, String> {
+        let mut pending = self.direct_confirmations.lock().unwrap();
+        // Match the response under the same lock as consumption. A different pane cannot
+        // invalidate a legitimate pending review by presenting its request ID.
+        pending
+            .get(token)
+            .filter(|item| {
+                item.connection_id == args.connection_id
+                    && item.thread_id == thread
+                    && item.session_id == args.session_id
+                    && item.command == args.command
+            })
+            .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
+        match (args.confirmed.unwrap_or(false), args.declined.as_deref()) {
+            (true, None) | (false, Some("deny" | "insert_instead" | "cancel")) => {}
+            _ => return Err("ASSISTANT_CONFIRMATION_INVALID".into()),
+        }
+        pending
+            .remove(token)
+            .ok_or_else(|| "ASSISTANT_CONFIRMATION_EXPIRED".into())
+    }
+
     pub(crate) fn cancel(&self, id: &str) {
-        self.direct_confirmations
-            .lock()
-            .unwrap()
-            .retain(|_, item| item.session_id != id && item.thread_id != id);
+        self.cancel_direct(Some(id));
         let resolved_thread = self
             .terminal_threads
             .lock()
@@ -2476,18 +2510,9 @@ pub(crate) async fn run_assistant_command_direct(
     )?;
     let ticket = if let Some(token) = args.confirmation_token.as_deref() {
         // A stale UI response cannot become an auto-approved fresh invocation.
-        let item = runtime
-            .direct_confirmations
-            .lock()
-            .unwrap()
-            .remove(token)
-            .ok_or("ASSISTANT_CONFIRMATION_EXPIRED")?;
-        if item.connection_id != args.connection_id
-            || item.thread_id != thread
-            || item.host != host_identity
+        let item = runtime.take_direct(token, thread, &args)?;
+        if item.host != host_identity
             || item.permissions != permissions
-            || item.session_id != args.session_id
-            || item.command != args.command
             || item.risk_level != risk_str
             || item.ticket.target != target
             || !item.ticket.active()
@@ -2497,7 +2522,7 @@ pub(crate) async fn run_assistant_command_direct(
         }
         item.ticket
     } else {
-        if args.confirmed.unwrap_or(false) {
+        if args.confirmed.unwrap_or(false) || args.declined.is_some() {
             return Err("ASSISTANT_CONFIRMATION_EXPIRED".into());
         }
         app.state::<Tasks>().start(
@@ -2509,9 +2534,6 @@ pub(crate) async fn run_assistant_command_direct(
     };
     let audit_cmd = terminal_context::redact(&args.command);
     if let Some(decision) = args.declined {
-        if !matches!(decision.as_str(), "deny" | "insert_instead" | "cancel") {
-            return Err("ASSISTANT_CONFIRMATION_INVALID".into());
-        }
         ticket.finish(Phase::Rejected, "operator");
         ai_permissions::record_audit(
             &db,
@@ -2618,9 +2640,6 @@ pub(crate) async fn run_assistant_command_direct(
         });
     }
     if let Some(token) = args.confirmation_token.as_deref() {
-        if !args.confirmed.unwrap_or(false) {
-            return Err("ASSISTANT_CONFIRMATION_INVALID".into());
-        }
         ticket.decide(token, true)?;
     }
     let _receipt = ticket.guard();
@@ -3060,6 +3079,87 @@ mod tests {
     use axum::{http::header, routing::post, Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tauri::ipc::InvokeResponseBody;
+
+    fn pending_direct(runtime: &Runtime, thread: &str, session: &str) -> (Ticket, DirectRunArgs) {
+        let ticket = Tasks::default()
+            .start(
+                crate::jobs::Owner::Assistant(thread.into()),
+                Target::default(),
+                RUN_COMMAND,
+                &json!({"command":"pwd"}),
+            )
+            .unwrap();
+        ticket.waiting(std::time::Duration::from_secs(60)).unwrap();
+        runtime.direct_confirmations.lock().unwrap().insert(
+            ticket.request.clone(),
+            DirectConfirmation {
+                ticket: ticket.clone(),
+                thread_id: thread.into(),
+                host: None,
+                permissions: Default::default(),
+                connection_id: "host".into(),
+                session_id: session.into(),
+                command: "pwd".into(),
+                risk_level: "safe".into(),
+                created_at: Instant::now(),
+            },
+        );
+        let args = DirectRunArgs {
+            connection_id: "host".into(),
+            session_id: session.into(),
+            thread_id: Some(thread.into()),
+            command: "pwd".into(),
+            approval_mode: None,
+            confirmed: Some(true),
+            confirmation_token: Some(ticket.request.clone()),
+            declined: None,
+        };
+        (ticket, args)
+    }
+
+    #[test]
+    fn direct_review_is_consumed_once_only_by_its_original_pane_and_command() {
+        let runtime = Runtime::default();
+        let (ticket, mut args) = pending_direct(&runtime, "chat", "left");
+        let take =
+            |thread: &str, args: &DirectRunArgs| runtime.take_direct(&ticket.request, thread, args);
+        assert!(take("other", &args).is_err());
+        args.session_id = "right".into();
+        assert!(take("chat", &args).is_err());
+        args.session_id = "left".into();
+        args.connection_id = "other".into();
+        assert!(take("chat", &args).is_err());
+        args.connection_id = "host".into();
+        args.command = "whoami".into();
+        assert!(take("chat", &args).is_err());
+        args.command = "pwd".into();
+        args.declined = Some("deny".into());
+        assert!(take("chat", &args).is_err());
+        args.declined = None;
+        args.confirmed = None;
+        assert!(take("chat", &args).is_err());
+        args.confirmed = Some(true);
+        let original = take("chat", &args).unwrap();
+        original.ticket.decide(&ticket.request, true).unwrap();
+        assert!(take("chat", &args).is_err());
+    }
+
+    #[test]
+    fn cancelling_a_direct_review_ends_its_receipt_and_preserves_other_panes() {
+        let runtime = Runtime::default();
+        let (a, _) = pending_direct(&runtime, "first", "left");
+        let (b, _) = pending_direct(&runtime, "second", "right");
+        let (c, _) = pending_direct(&runtime, "third", "bottom");
+        runtime.cancel("left");
+        assert!(!a.active());
+        assert!(b.active());
+        runtime.cancel("second");
+        assert!(!b.active());
+        assert!(c.active());
+        runtime.cancel_all();
+        assert!(!c.active());
+        assert!(runtime.direct_confirmations.lock().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn upgrading_scoped_history_preserves_audit_and_never_resumes_a_command() {
