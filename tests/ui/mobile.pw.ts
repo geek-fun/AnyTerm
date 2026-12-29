@@ -175,6 +175,31 @@ test.describe('tablet', () => {
     viewport: { width: 834, height: 1050 },
     userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
   });
+  test('iPad shows master password requirements before typing and after clearing', async ({
+    page,
+  }) => {
+    await page.addInitScript(installDesktopFixture, { freshVault: true });
+    await page.goto('/');
+    const setup = page.locator('.vault-setup');
+    const field = setup.getByLabel('Master password', { exact: true });
+    const requirements = setup.getByText(/at least 12 characters/i);
+    await expect(requirements).toBeInViewport({ ratio: 1 });
+    await expect(field).toHaveAccessibleDescription(/at least 12 characters.*1,024 bytes/i);
+    await expect(field).toHaveAttribute('placeholder', /Leave blank/);
+    await field.tap();
+    await field.fill('a'.repeat(11));
+    await field.press('Enter');
+    await expect(field).toBeFocused();
+    await expect(requirements).toHaveCount(1);
+    await expect(setup.getByRole('alert')).toHaveText(/at least 12 characters/i);
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await field.clear();
+    await expect(setup.getByRole('button', { name: 'Generate master password' })).toBeVisible();
+    await expect(requirements).toBeInViewport({ ratio: 1 });
+    await expect(setup.getByRole('alert')).toHaveCount(0);
+    expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_setup');
+  });
+
   test('iPad joins the selected tab to the session and keeps compact connection feedback', async ({
     page,
   }) => {

@@ -1545,7 +1545,8 @@ export const enUS = {
       'The system keychain will unlock this vault at startup. Your master password stays available. Automatic locking will turn off.',
     passphrase: 'Master password',
     confirmPassphrase: 'Confirm password',
-    passphraseHelp: 'Use at least 12 characters and at most 1,024 bytes.',
+    passphraseHelp:
+      'Use at least 12 characters and at most 1,024 bytes. Include a non-space character.',
     passphraseRequired: 'Enter your master password.',
     passphraseMismatch: 'The passwords do not match.',
     invalidPassphrase: 'Could not unlock the vault with this password.',
@@ -1564,7 +1565,6 @@ export const enUS = {
       'Choose how to unlock saved passwords, SSH keys and assistant API keys on this device.',
     method: 'Unlock method',
     generateHint: 'Leave blank to generate a password',
-    setupPasswordHelp: 'Choose your own password or save a generated one in the next step.',
     generate: 'Generate master password',
     generatedTitle: 'Save your master password',
     generatedDescription:
