@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
-import { installFileFixture } from './sftp-fixture';
+import { installFileFixture, replaceRemoteEditorText } from './sftp-fixture';
 
 const calls = (page: Page, name: string) =>
   page.evaluate(
@@ -600,7 +600,7 @@ test('tmux reconnect preserves the SFTP draft through a failed attachment and re
   await page.getByRole('button', { name: 'Open SFTP', exact: true }).click();
   await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
   const input = page.getByRole('textbox', { name: 'Remote file editor' });
-  await input.fill('preserve this change');
+  await replaceRemoteEditorText(input, 'preserve this change');
   await defer(page, 'sftp_attach');
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
@@ -618,7 +618,9 @@ test('tmux reconnect preserves the SFTP draft through a failed attachment and re
   await expect(input).toHaveText('preserve this change');
   expect(await calls(page, 'sftp_save_text')).toHaveLength(0);
   await save.click();
-  await expect.poll(() => calls(page, 'sftp_save_text')).toHaveLength(1);
+  await expect
+    .poll(() => calls(page, 'sftp_save_text'))
+    .toEqual([expect.objectContaining({ text: 'preserve this change', revision: 'original' })]);
 });
 test('a new split uses the edited address and the first pane keeps its original address', async ({
   page,
@@ -683,7 +685,7 @@ test.describe('tablet', () => {
     await page.getByRole('menuitem', { name: 'Open SFTP', exact: true }).tap();
     await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
     const input = page.getByRole('textbox', { name: 'Remote file editor' });
-    await input.fill('synthetic content');
+    await replaceRemoteEditorText(input, 'synthetic content');
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
     await page.evaluate(() => {
       const vis = (v: boolean) => {
