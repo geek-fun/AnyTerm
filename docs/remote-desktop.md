@@ -6,8 +6,10 @@ Use VNC and RDP without a GEEKFUN account or subscription. Authenticate to the r
 
 1. Add **RDP · Remote desktop** or **VNC · Screen sharing** directly on a machine in **Hosts** (alongside any SSH connections on the same host), or open a one-off quick connection from **New session → Remote desktop**.
 2. Direct connections use the host or overridden address. To reach a loopback service, bind the desktop connection's **Route** to a specific SSH connection ID. If that SSH account is not connected yet, AnyTerm offers to connect it first or cancel — an unavailable SSH route never falls back to a direct connection.
-3. Enter a password at connection time or select a password keychain. On a quick connection, choose **Save to Hosts** to store the connection in local SQLite (passwords entered manually are never saved).
+3. Choose **Ask when connecting** to enter a password for this session only. With **Use keychain**, select a saved credential or choose **New credential**. AnyTerm uses the linked username wherever the server requires one. Changing that username applies to future logins for every connection using the credential. **Save to Hosts** stores the link without copying the password.
 4. Select **Connect**. For TLS, compare the complete SHA-256 fingerprint with one obtained from the administrator through a trusted channel. Only choose **Trust and connect** if they match.
+
+If a saved connection and its keychain have different usernames, open the host editor and review both accounts. Confirm the linked account or switch to **Ask when connecting** to keep the previous username.
 
 | Protocol | Default port | Server requirements |
 | --- | --- | --- |

@@ -270,7 +270,9 @@ for (const compact of [false, true]) {
       await page.getByRole('menuitem', { name: compact ? '远程桌面' : 'Remote desktop' }).click();
       const setup = page.locator('.setup');
       await expect(setup.getByLabel(compact ? '主机' : 'Host', { exact: true })).toBeDisabled();
-      await setup.getByRole('combobox').last().selectOption({ label: 'Example keychain' });
+      await setup.getByRole('button', { name: compact ? '使用钥匙串' : 'Use keychain' }).click();
+      await setup.getByRole('combobox', { name: compact ? '钥匙串' : 'Keychain' }).click();
+      await page.getByRole('option', { name: /Example keychain/ }).click();
       await defer(page);
       await setup.getByRole('button', { name: compact ? '连接' : 'Connect', exact: true }).click();
       await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);

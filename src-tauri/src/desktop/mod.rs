@@ -988,15 +988,18 @@ pub(crate) async fn desktop_open(
                 return Err(Error::other("CONNECTION_NEEDS_REPAIR"));
             }
         }
+        if let Some(id) = target.profile.keychain_id.clone() {
+            let (username, password) =
+                storage::desktop_credentials(app.clone(), id, target.profile.username.clone())
+                    .await
+                    .map_err(Error::other)?;
+            target.profile.username = username;
+            target.password = password;
+        }
         target
             .profile
             .validate()
             .map_err(|_| Error::other("DESKTOP_INVALID"))?;
-        if let Some(keychain) = target.profile.keychain_id.clone() {
-            target.password = storage::desktop_password(app.clone(), keychain)
-                .await
-                .map_err(Error::other)?;
-        }
         let (stream, endpoint, observer) = timeout(CONNECT_TIMEOUT, transport(&app, &ssh, &target))
             .await
             .map_err(|_| Error::other("VNC_TIMEOUT"))??;

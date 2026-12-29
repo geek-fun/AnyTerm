@@ -461,7 +461,9 @@ test('a quick desktop follows the selected SSH route instead of the tab it was l
   await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
   const setup = page.locator('.setup:visible');
   await setup.getByRole('combobox').first().selectOption(selected);
-  await setup.getByRole('combobox').last().selectOption({ label: 'Example keychain' });
+  await setup.getByRole('button', { name: 'Use keychain' }).click();
+  await setup.getByRole('combobox', { name: 'Keychain' }).click();
+  await page.getByRole('option', { name: /Example keychain/ }).click();
   await defer(page, 'desktop_open');
   await setup.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect

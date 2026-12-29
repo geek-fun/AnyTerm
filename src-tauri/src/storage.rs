@@ -426,6 +426,9 @@ fn open_db(path: &Path) -> Result<Connection> {
                 .map_err(|_| DB_ERROR)?;
         }
     }
+    // Older writers stored both accounts. Keep this data-only repair idempotent so
+    // a database shared with a v14 build never silently changes the login identity.
+    unified::normalize_password_links(&tx)?;
     // Some v14 databases were initialized without the history connection column.
     tx.execute_batch(terminal_data::SCHEMA)
         .map_err(|_| DB_ERROR)?;
@@ -540,7 +543,10 @@ impl Storage {
     }
 
     fn write_host(tx: &rusqlite::Transaction<'_>, host: Host) -> Result<()> {
-        let target = host.target;
+        let mut target = host.target;
+        if target.auth_method == AuthMethod::Password && target.secret_id.is_some() {
+            target.username.clear();
+        }
         let details = host.details;
         if host.id.is_empty()
             || host.name.trim().is_empty()
@@ -867,7 +873,13 @@ impl Storage {
             .ok_or("SSH_CREDENTIAL_MISSING")
     }
 
-    fn save_keychain(&mut self, input: SaveKeychain) -> Result<Keychain> {
+    fn save_keychain(&mut self, mut input: SaveKeychain) -> Result<Keychain> {
+        if input.kind == SecretKind::Password {
+            input.username = input.username.trim().to_owned();
+            if !unified::valid_metadata(&input.username, 256) {
+                return Err(secrets::INVALID_SECRET);
+            }
+        }
         if input.id.is_empty()
             || input.name.trim().is_empty()
             || !matches!(
@@ -890,6 +902,19 @@ impl Storage {
         let same_kind = previous.as_ref().is_some_and(|old| old.kind == input.kind);
         if !same_kind && previous.is_some() && self.desktop_uses_keychain(&input.id)? {
             return Err("DESKTOP_KEYCHAIN_IN_USE");
+        }
+        if !same_kind
+            && previous.is_some()
+            && self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM connections WHERE secret_id = ?1)",
+                    [&input.id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|_| DB_ERROR)?
+        {
+            return Err("SSH_KEYCHAIN_IN_USE");
         }
         let otp = input.otp.map(crate::otp::Input::prepare).transpose()?;
         if (otp.is_some() || input.clear_otp == Some(true))
@@ -927,6 +952,18 @@ impl Storage {
             ON CONFLICT (id) DO UPDATE SET name = excluded.name, username = excluded.username, kind = excluded.kind,
             revision = keychains.revision + 1, updated_at = unixepoch()",
             params![input.id, input.name, input.username, kind_name(input.kind)]).map_err(|_| DB_ERROR)?;
+        if previous
+            .as_ref()
+            .is_some_and(|old| old.username != input.username)
+        {
+            // Invalidate pending launches and jumps when the referenced login changes.
+            tx.execute(
+                "UPDATE connections SET revision = revision + 1, updated_at = unixepoch()
+                        WHERE secret_id = ?1",
+                [&input.id],
+            )
+            .map_err(|_| DB_ERROR)?;
+        }
         if !same_kind {
             tx.execute(
                 "DELETE FROM secret_refs WHERE keychain_id = ?1",
@@ -1075,9 +1112,14 @@ impl Storage {
         if !valid {
             return Err("SSH_CREDENTIAL_MISSING");
         }
-        let username =
-            Self::effective_username(target, credential.as_ref().map(|key| key.username.as_str()))
-                .to_owned();
+        let username = match (&target.auth_method, &credential) {
+            (AuthMethod::Password, Some(key)) => validate_password_account(&key.username, "")?,
+            _ => Self::effective_username(
+                target,
+                credential.as_ref().map(|key| key.username.as_str()),
+            )
+            .to_owned(),
+        };
         if username.is_empty() {
             return Err("SSH_USERNAME_REQUIRED");
         }
@@ -1244,18 +1286,44 @@ async fn vault_action(
         .map(|(_, status)| status)
 }
 
-pub(crate) async fn desktop_password(
+pub(crate) async fn desktop_credentials(
     app: AppHandle,
     id: String,
-) -> std::result::Result<Zeroizing<String>, String> {
+    expected_username: String,
+) -> std::result::Result<(String, Zeroizing<String>), String> {
     vault_value(app, move |storage| {
         let keychain = storage.keychain(&id)?;
         if keychain.kind != SecretKind::Password {
             return Err(secrets::MISSING);
         }
-        storage.broker.read_text(&keychain.secret_ref)
+        let account = validate_password_account(&keychain.username, &expected_username)?;
+        Ok((account, storage.broker.read_text(&keychain.secret_ref)?))
     })
     .await
+}
+
+pub(crate) fn validate_password_account(username: &str, expected: &str) -> Result<String> {
+    let user = username.trim();
+    if user.is_empty() || !unified::valid_metadata(user, 256) {
+        return Err("SSH_CREDENTIAL_MISSING");
+    }
+    if !expected.trim().is_empty() && expected.trim() != user {
+        return Err("CREDENTIAL_ACCOUNT_CHANGED");
+    }
+    Ok(user.to_owned())
+}
+
+pub(crate) fn password_account(db: &Connection, id: &str, expected: &str) -> Result<String> {
+    let username: String = db
+        .query_row(
+            "SELECT username FROM keychains WHERE id = ?1 AND kind = 'PASSWORD'",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| DB_ERROR)?
+        .ok_or("SSH_CREDENTIAL_MISSING")?;
+    validate_password_account(&username, expected)
 }
 
 pub(crate) async fn read_secret(
@@ -1723,6 +1791,20 @@ mod tests {
         );
         let mut storage = storage;
         storage.save_host(host).unwrap();
+        let saved = storage.host("host").unwrap();
+        assert_eq!(saved.target.username, "");
+        let revision = storage.connection_record("host").unwrap().revision;
+        let mut changed = input("Renamed", None);
+        changed.username = "renamed".into();
+        storage.save_keychain(changed).unwrap();
+        assert_eq!(
+            storage.ssh_credentials(&saved.target).unwrap().username,
+            "renamed"
+        );
+        assert_eq!(
+            crate::hosts::verify_revisions(&storage, "host", &[], &[revision]),
+            Err("SSH_TARGET_CHANGED")
+        );
         assert_eq!(
             storage.remove_keychain("keychain"),
             Err("SSH_KEYCHAIN_IN_USE")

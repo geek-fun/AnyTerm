@@ -509,7 +509,7 @@ export const useSessionStore = defineStore('terminalSessions', {
             account: summary.account,
             effectiveEndpoint: summary.effectiveEndpoint,
             routeSummary: summary.routeSummary,
-            profile: connectionToDesktopProfile(found.host, found.conn),
+            profile: connectionToDesktopProfile(found.host, found.conn, secrets),
             parentSshSessionId: parentSsh,
             viewOnly: Boolean(pane.viewOnly || found.conn.desktopPreferences?.viewOnly),
             windowMode: 'embedded',
@@ -921,6 +921,18 @@ export const useSessionStore = defineStore('terminalSessions', {
           item.created === current.created,
       );
       if (match) session.tmux = match;
+    },
+    setDesktopLogin(id: string, username: string, keychainId: string | null) {
+      const session = this.sessions.find(entry => entry.id === id);
+      if (!isDesktopSession(session)) return;
+      // A retry may use a different account. Keep only identity metadata in the live tab.
+      session.profile.username = username;
+      session.profile.keychainId = keychainId;
+      session.account = username;
+      if (!session.quickConnect) {
+        const address = formatEndpoint(session.profile.host, session.profile.port);
+        session.effectiveEndpoint = username ? username + '@' + address : address;
+      }
     },
     setDesktopViewOnly(id: string, viewOnly: boolean) {
       const session = this.sessions.find(entry => entry.id === id);

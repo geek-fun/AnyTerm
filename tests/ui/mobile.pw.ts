@@ -1048,6 +1048,7 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   await host.getByRole('button', { name: 'Add SSH' }).tap();
   const ssh = page.getByRole('region', { name: 'SSH connection' });
   await ssh.getByLabel('Username').fill('ops');
+  await ssh.getByRole('button', { name: 'Use keychain' }).tap();
   await ssh.getByRole('combobox', { name: 'Keychain' }).tap();
   const picker = page.getByRole('listbox');
   await expect(picker).toHaveAttribute('data-mobile-surface', 'sheet');
@@ -1056,12 +1057,13 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   });
   await androidBack(page);
   await expect(picker).toBeHidden();
-  await expect(ssh.getByLabel('Username')).toHaveValue('ops');
+  await expect(ssh.getByLabel('Username')).toHaveCount(0);
   await ssh.getByRole('button', { name: 'Add keychain' }).tap();
   const key = page.getByRole('region', { name: 'Add keychain' });
   await expectFrontPage(page, 'Add keychain');
   await key.getByLabel('Keychain name').fill('Build SSH');
-  await key.getByLabel('Username').fill('ops');
+  await expect(key.getByLabel('Username')).toHaveValue('ops');
+  await expect(key.getByLabel('Credential type')).toHaveCount(0);
   await key.getByLabel('Password', { exact: true }).fill('fixture-only');
   await page.setViewportSize({ width: 844, height: 320 });
   const saveKey = key.getByRole('button', { name: 'Save', exact: true });
@@ -1077,7 +1079,7 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   await expect(key.getByLabel('Keychain name')).toHaveValue('Build SSH');
   await page.setViewportSize({ width: 390, height: 844 });
   await saveKey.tap();
-  await expect(ssh.getByRole('combobox', { name: 'Keychain' })).toHaveText('Build SSH');
+  await expect(ssh.getByRole('combobox', { name: 'Keychain' })).toHaveText('Build SSH · ops');
   await expectFrontPage(page, 'SSH connection');
   await expect(ssh.getByRole('button', { name: 'Add keychain' })).toBeFocused();
   await androidBack(page);
@@ -1095,7 +1097,7 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   );
   expect(args).toHaveLength(1);
   expect(args[0][1]).toMatchObject({
-    host: { name: 'Build', connections: [{ username: 'ops', secretId: expect.any(String) }] },
+    host: { name: 'Build', connections: [{ username: '', secretId: expect.any(String) }] },
   });
 });
 

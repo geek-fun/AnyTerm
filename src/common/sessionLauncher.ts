@@ -56,7 +56,7 @@ export const launchSavedConnection = (
     conn.protocol === 'ssh'
       ? savedSshTarget(host, conn, options.allHosts, options.secrets)
       : undefined;
-  const profile = connectionToDesktopProfile(host, conn);
+  const profile = connectionToDesktopProfile(host, conn, options.secrets);
   let sshHost: HostRecord | undefined;
   let sshConnection: ConnectionRecord | undefined;
   if (conn.desktopSshConnectionId) {

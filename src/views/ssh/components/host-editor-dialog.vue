@@ -247,14 +247,26 @@
                 @input="clearFeedback"
               >
                 <p v-if="conn.repairIssue" class="text-xs text-destructive-text" role="alert">
-                  {{ $t('home.repairHelp', { issue: conn.repairIssue }) }}
+                  {{
+                    conn.repairIssue.includes('credential_account')
+                      ? $t('home.accountConflict', {
+                          previous: originalConnection(conn).username,
+                          account:
+                            linkedKeychain(originalConnection(conn))?.username ||
+                            $t('desktop.missing'),
+                        })
+                      : $t('home.repairHelp', { issue: conn.repairIssue })
+                  }}
                 </p>
                 <label v-if="conn.repairIssue" class="flex items-start gap-2 text-xs">
                   <input
+                    :id="'repair-' + conn.id"
                     v-model="confirmedRepairs"
                     type="checkbox"
                     :value="conn.id"
                     :disabled="busy"
+                    @input.stop
+                    @change="clearFeedback"
                   />
                   {{ $t('home.confirmRepair') }}
                 </label>
@@ -281,14 +293,25 @@
                     <TabsContent value="login" class="grid gap-3">
                       <div class="account-row">
                         <div class="grid gap-1">
-                          <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
-                          <Input
-                            :id="`conn-user-${conn.id}`"
-                            v-model="conn.username"
+                          <Label for="conn-method">{{ $t('sshAuth.method') }}</Label>
+                          <Select
+                            :model-value="conn.authMethod"
                             :disabled="busy"
-                            :placeholder="linkedKeychain(conn)?.username || ''"
-                            spellcheck="false"
-                          />
+                            @update:model-value="val => changeSshMethod(conn, val as SshAuthMethod)"
+                          >
+                            <SelectTrigger id="conn-method"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem
+                                v-if="isUnsupportedMobileAuth(conn)"
+                                :value="conn.authMethod"
+                                disabled
+                                >{{ $t(`sshAuth.${conn.authMethod}`) }}</SelectItem
+                              >
+                              <SelectItem v-for="m in availableSshMethods" :key="m" :value="m">{{
+                                $t(`sshAuth.${m}`)
+                              }}</SelectItem>
+                            </SelectContent>
+                          </Select>
                         </div>
                         <div class="grid gap-1">
                           <Label :for="`conn-port-${conn.id}`">{{ $t('ssh.port') }}</Label>
@@ -303,30 +326,28 @@
                           />
                         </div>
                       </div>
-                      <div class="grid gap-3 sm:grid-cols-2">
+                      <PasswordCredential
+                        v-if="conn.authMethod === 'password'"
+                        :key="conn.id"
+                        v-model:username="conn.username"
+                        v-model:credential="conn.secretId"
+                        :field-id="conn.id"
+                        :host="effectiveHostAddress(draft.address, conn)"
+                        protocol="ssh"
+                        :disabled="busy"
+                        needs-username
+                        @update:credential="clearFeedback"
+                      />
+                      <div v-else class="grid gap-3 sm:grid-cols-2">
                         <div class="grid gap-1">
-                          <Label for="conn-method">{{ $t('sshAuth.method') }}</Label>
-                          <Select
-                            :model-value="conn.authMethod"
+                          <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
+                          <Input
+                            :id="`conn-user-${conn.id}`"
+                            v-model="conn.username"
                             :disabled="busy"
-                            @update:model-value="val => changeSshMethod(conn, val as SshAuthMethod)"
-                          >
-                            <SelectTrigger id="conn-method">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem
-                                v-if="isUnsupportedMobileAuth(conn)"
-                                :value="conn.authMethod"
-                                disabled
-                              >
-                                {{ $t(`sshAuth.${conn.authMethod}`) }}
-                              </SelectItem>
-                              <SelectItem v-for="m in availableSshMethods" :key="m" :value="m">
-                                {{ $t(`sshAuth.${m}`) }}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
+                            :placeholder="linkedKeychain(conn)?.username || ''"
+                            spellcheck="false"
+                          />
                         </div>
                         <div
                           v-if="!isUnsupportedMobileAuth(conn) && conn.authMethod !== 'agent'"
@@ -359,13 +380,7 @@
                                   v-if="conn.authMethod !== 'savedKey'"
                                   value="__prompt__"
                                 >
-                                  {{
-                                    $t(
-                                      conn.authMethod === 'password'
-                                        ? 'home.askOnConnect'
-                                        : 'sshAuth.none',
-                                    )
-                                  }}
+                                  {{ $t('sshAuth.none') }}
                                 </SelectItem>
                                 <SelectItem
                                   v-for="secret in matchingKeychainsFor(conn)"
@@ -693,21 +708,8 @@
                   </Tabs>
                 </template>
                 <template v-else>
-                  <div class="account-row">
-                    <template v-if="conn.protocol === 'rdp'">
-                      <div class="grid gap-1">
-                        <Label :for="`conn-user-${conn.id}`">{{ $t('desktop.username') }}</Label>
-                        <Input
-                          :id="`conn-user-${conn.id}`"
-                          v-model="conn.username"
-                          :disabled="busy"
-                          :placeholder="$t('home.windowsUserHint')"
-                          spellcheck="false"
-                          required
-                        />
-                      </div>
-                    </template>
-                    <template v-else>
+                  <div :class="conn.protocol === 'vnc' ? 'account-row' : 'grid grid-cols-1'">
+                    <template v-if="conn.protocol === 'vnc'">
                       <div class="grid gap-1">
                         <Label :for="`conn-vnc-sec-${conn.id}`">{{
                           $t('desktop.authMethod')
@@ -746,56 +748,19 @@
                       />
                     </div>
                   </div>
-                  <div
-                    v-if="conn.protocol === 'vnc' && conn.desktopPreferences.rsa !== 'off'"
-                    class="grid gap-1"
-                  >
-                    <Label :for="`conn-user-${conn.id}`">{{ $t('secret.username') }}</Label>
-                    <Input
-                      :id="`conn-user-${conn.id}`"
-                      v-model="conn.username"
-                      :disabled="busy"
-                      spellcheck="false"
-                    />
-                  </div>
-                  <div class="grid gap-1">
-                    <Label :for="`conn-keychain-${conn.id}`">{{ $t('desktop.password') }}</Label>
-                    <div class="flex items-center gap-2">
-                      <Select
-                        :model-value="conn.secretId || '__prompt__'"
-                        :disabled="busy"
-                        @update:model-value="
-                          val => (conn.secretId = val === '__prompt__' ? null : String(val))
-                        "
-                      >
-                        <SelectTrigger :id="`conn-keychain-${conn.id}`" class="min-w-0 flex-1">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__prompt__">{{ $t('home.askOnConnect') }}</SelectItem>
-                          <SelectItem
-                            v-for="secret in passwordKeychains"
-                            :key="secret.id"
-                            :value="secret.id"
-                          >
-                            {{ secret.name }}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        class="gap-1.5 px-2"
-                        :aria-label="$t('home.addKeychain')"
-                        :disabled="busy"
-                        @click="requestAddKeychain(conn)"
-                      >
-                        <Plus :size="15" aria-hidden="true" />
-                        <span class="hidden sm:inline">{{ $t('home.addKeychain') }}</span>
-                        <span class="sm:hidden">{{ $t('home.addMethod') }}</span>
-                      </Button>
-                    </div>
-                  </div>
+                  <PasswordCredential
+                    :key="conn.id"
+                    v-model:username="conn.username"
+                    v-model:credential="conn.secretId"
+                    :field-id="conn.id"
+                    :host="effectiveHostAddress(draft.address, conn)"
+                    :protocol="conn.protocol"
+                    :disabled="busy"
+                    :needs-username="
+                      conn.protocol === 'rdp' || conn.desktopPreferences.rsa !== 'off'
+                    "
+                    @update:credential="clearFeedback"
+                  />
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <label class="flex items-center gap-2 text-sm">
                       <input
@@ -1100,6 +1065,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { usePhoneLayout } from '@/composables/useMobileNavigation';
+import PasswordCredential from './password-credential.vue';
+import { usesPasswordLogin } from '@/common/hosts';
 import KeychainDialog from '@/views/secret/components/new-key-dialog.vue';
 import HostConnectionPanel from './host-connection-panel.vue';
 import HostConnectionOptions from './host-connection-options.vue';
@@ -1259,7 +1226,7 @@ const allSshPool = computed(() => {
   const draftSsh = draft.value.connections.filter(c => c.protocol === 'ssh');
   for (const conn of draftSsh) {
     seen.add(conn.id);
-    const label = conn.label.trim() || conn.username.trim();
+    const label = conn.label.trim() || connectionAccount(conn, secretStore.secrets);
     const base = draft.value.name.trim() || t('home.thisHost');
     const display = draftSsh.length > 1 || conn.label.trim() ? `${base} · ${label || 'SSH'}` : base;
     items.push({ id: conn.id, display });
@@ -1324,6 +1291,8 @@ const connectionSummary = (conn: ConnectionRecord) => {
     .join(' · ');
 };
 
+const originalConnection = (conn: ConnectionRecord) =>
+  originalHost.value?.connections.find(c => c.id === conn.id) ?? conn;
 const linkedKeychain = (conn: ConnectionRecord) =>
   conn.secretId ? secretStore.secrets.find(s => s.id === conn.secretId) : undefined;
 
@@ -1380,6 +1349,11 @@ const setDesktopRoute = (conn: ConnectionRecord, val: string) => {
 };
 
 const changeSshMethod = (conn: ConnectionRecord, next: SshAuthMethod) => {
+  const account = connectionAccount(conn, secretStore.secrets);
+  if (next !== conn.authMethod && (next === 'password' || conn.authMethod === 'password')) {
+    conn.username = account || conn.username;
+    conn.secretId = null;
+  }
   conn.authMethod = next;
   if (!matchingKeychainsFor(conn).some(key => key.id === conn.secretId)) conn.secretId = null;
   clearFeedback();
@@ -1445,7 +1419,13 @@ const revealConnection = (id: string | null, field?: string) => {
 };
 
 const focusConnection = (conn: ConnectionRecord) =>
-  focusField((conn.protocol === 'vnc' ? 'conn-vnc-sec-' : 'conn-user-') + conn.id);
+  focusField(
+    (usesPasswordLogin(conn) && conn.secretId !== null
+      ? 'conn-keychain-'
+      : conn.protocol === 'vnc'
+        ? 'conn-vnc-sec-'
+        : 'conn-user-') + conn.id,
+  );
 
 const addSsh = () => {
   const conn = addConnection('ssh');
@@ -1621,6 +1601,7 @@ const testSshConn = async (conn: ConnectionRecord) => {
   if (busy.value) return;
   testStatus.value = '';
   saveError.value = '';
+  if (!validateCredential(conn)) return;
   testingConnId.value = conn.id;
   const returnFocus = document.getElementById('host-editor-cancel') ?? undefined;
   const auth = createSshAuthentication(returnFocus);
@@ -1661,6 +1642,14 @@ const invalidConnection = (
   if (!phone.value) void focusField(field);
   return false;
 };
+const validateCredential = (conn: ConnectionRecord) => {
+  if (!usesPasswordLogin(conn)) return true;
+  if (conn.secretId !== null && !connectionAccount(conn, secretStore.secrets))
+    return invalidConnection(conn, t('home.chooseCredential'), 'conn-keychain-' + conn.id);
+  if (conn.protocol === 'rdp' && !connectionAccount(conn, secretStore.secrets))
+    return invalidConnection(conn, t('home.windowsUserRequired'), 'conn-user-' + conn.id);
+  return true;
+};
 const validateDraft = (): boolean => {
   fieldErrors.name = undefined;
   fieldErrors.address = undefined;
@@ -1684,8 +1673,12 @@ const validateDraft = (): boolean => {
   for (const conn of visibleConnections.value) {
     if (!Number.isInteger(conn.port) || conn.port < 1 || conn.port > 65535)
       return invalidConnection(conn, t('home.invalidPort'), 'conn-port-' + conn.id);
-    if (conn.protocol === 'rdp' && !conn.username.trim())
-      return invalidConnection(conn, t('home.windowsUserRequired'), 'conn-user-' + conn.id);
+    if (!validateCredential(conn)) return false;
+    if (
+      conn.repairIssue?.includes('credential_account') &&
+      !confirmedRepairs.value.includes(conn.id)
+    )
+      return invalidConnection(conn, t('home.confirmRepair'), 'repair-' + conn.id);
     if (conn.protocol !== 'ssh') continue;
     if (!connectionAccount(conn, secretStore.secrets))
       return invalidConnection(conn, t('home.usernameRequired'), 'conn-user-' + conn.id);
@@ -1727,6 +1720,7 @@ const buildPayload = (): HostRecord => {
       color: colorInput.value === 'default' ? null : colorInput.value || null,
       connections: draft.value.connections.map(c => ({
         ...c,
+        username: usesPasswordLogin(c) && c.secretId ? '' : c.username.trim(),
         hostId: id,
         effectiveHost:
           c.protocol !== 'ssh' && c.desktopSshConnectionId
