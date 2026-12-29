@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core';
-import { Eye, EyeOff } from 'lucide-vue-next';
+import { Eye, EyeOff, Pencil, Undo2, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { vaultErrorKey } from '@/common/vault';
 import { revealKeychainPassword } from '@/dataSource/secretDataSource';
 import type { Secret } from '@/store';
@@ -19,6 +20,16 @@ const verifying = ref(false);
 const visible = ref(false);
 const pending = ref(false);
 const error = ref('');
+const revealLabel = computed(() =>
+  visible.value
+    ? 'secret.hidePassword'
+    : verifying.value
+      ? 'secret.cancelReveal'
+      : 'secret.showPassword',
+);
+const changeLabel = computed(() =>
+  replacing.value ? 'secret.keepPassword' : 'secret.changePassword',
+);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let request = 0;
 
@@ -136,42 +147,59 @@ defineExpose({ verifying, hide });
           placeholder="••••••••"
           class="ui-field h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm"
         />
-        <Button
-          ref="eye"
-          type="button"
-          variant="ghost"
-          size="icon"
-          class="shrink-0 min-w-8"
-          :aria-label="
-            $t(
-              visible
-                ? 'secret.hidePassword'
-                : verifying
-                  ? 'secret.cancelReveal'
-                  : 'secret.showPassword',
-            )
-          "
-          :aria-expanded="verifying || visible"
-          :disabled="disabled"
-          @click="toggleReveal"
-        >
-          <EyeOff v-if="visible || verifying" :size="16" aria-hidden="true" />
-          <Eye v-else :size="16" aria-hidden="true" />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              ref="eye"
+              type="button"
+              variant="ghost"
+              size="icon"
+              class="password-action shrink-0"
+              :aria-label="$t(revealLabel)"
+              :aria-expanded="verifying || visible"
+              :disabled="disabled"
+              @click="toggleReveal"
+            >
+              <component
+                :is="visible ? EyeOff : verifying ? X : Eye"
+                :size="16"
+                aria-hidden="true"
+              />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{{ $t(revealLabel) }}</TooltipContent>
+        </Tooltip>
       </template>
-      <Button
-        ref="change"
-        type="button"
-        variant="outline"
-        size="sm"
-        :disabled="disabled"
-        @click="toggleChange"
-      >
-        {{ $t(replacing ? 'secret.keepPassword' : 'secret.changePassword') }}
-      </Button>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button
+            ref="change"
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="password-action shrink-0"
+            :aria-label="$t(changeLabel)"
+            :disabled="disabled"
+            @click="toggleChange"
+          >
+            <component :is="replacing ? Undo2 : Pencil" :size="16" aria-hidden="true" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ $t(changeLabel) }}</TooltipContent>
+      </Tooltip>
     </div>
     <div v-if="verifying" class="grid min-w-0 gap-1.5 pt-2" @keydown.esc.stop.prevent="dismiss">
-      <template v-if="vault.status?.hasPassphrase">
+      <p
+        v-if="vault.error || vault.status?.locked"
+        class="text-sm text-destructive-text"
+        role="alert"
+      >
+        {{ $t(vault.status?.locked ? 'vault.lockedHelp' : 'vault.unavailable') }}
+      </p>
+      <p v-else-if="!vault.status" class="text-sm text-muted-foreground" role="status">
+        {{ $t('common.loading') }}
+      </p>
+      <template v-else-if="vault.status.hasPassphrase">
         <Label for="reveal-proof">{{ $t('vault.passphrase') }}</Label>
         <div class="flex flex-wrap items-center gap-2">
           <input

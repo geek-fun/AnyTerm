@@ -1914,7 +1914,7 @@ export const enUS = {
     incorrectMaster: 'Incorrect master password. Try again.',
     confirmReveal: 'Show for 15 seconds',
     revealing: 'Visible for 15 seconds',
-    needsMaster: 'Set a master password in Settings to view saved passwords.',
+    needsMaster: 'Set a master password in Settings → Credential vault to view saved passwords.',
     verify: 'Verify',
     edit: 'Edit Secret',
     formValidation: {

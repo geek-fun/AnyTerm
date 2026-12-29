@@ -494,7 +494,7 @@ defineExpose({ open });
 </script>
 
 <style scoped>
-.touch-form :deep(#secret-password + button) {
+.touch-form :deep(.password-action) {
   min-width: 44px;
   min-height: 44px;
 }

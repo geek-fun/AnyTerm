@@ -22,6 +22,17 @@ test('keychain edits keep the stored credential without a plaintext response or 
     'reveal_keychain_password',
   );
   const change = dialog.getByRole('button', { name: 'Change password' });
+  await expect(change).toHaveText('');
+  await expect(change.locator('svg')).toBeVisible();
+  await change.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Change password');
+  const press = () => change.evaluate(el => getComputedStyle(el, '::after').opacity);
+  const before = await press();
+  await page.mouse.down();
+  await expect.poll(press).not.toBe(before);
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await expect(password).not.toBeEditable();
   await change.press('Enter');
   await expect(password).toBeFocused();
   await password.fill('discard this replacement');
@@ -40,6 +51,29 @@ test('keychain edits keep the stored credential without a plaintext response or 
   expect(saved).not.toHaveProperty('keychain.material');
   expect(await page.evaluate(() => localStorage.getItem('secretStore'))).toBeNull();
   expect(await page.evaluate(() => localStorage.getItem('connectionStore'))).toBeNull();
+});
+
+test('a pending system keychain prompt does not imply that the vault has no master password', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, {
+    hasVaultPassword: true,
+    deferVaultStatus: true,
+  });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Example keychain/ })
+    .first()
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Edit keychain' });
+  await dialog.getByRole('button', { name: 'Show saved password' }).click();
+  await expect(dialog.getByText('Loading…')).toBeVisible();
+  await expect(dialog.getByText(/Set a master password in Settings/)).toHaveCount(0);
+  await page.evaluate(() => window.anytermFixture.settle('vault_status'));
+  await expect(dialog.getByLabel('Master password')).toBeVisible();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'reveal_keychain_password',
+  );
 });
 
 test('showing a saved password requires a fresh proof and never submits the display', async ({
