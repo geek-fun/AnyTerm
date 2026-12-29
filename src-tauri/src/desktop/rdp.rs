@@ -9,6 +9,7 @@ mod loopback;
 #[cfg(desktop)]
 mod microphone;
 mod platform;
+mod presentation;
 use super::{approve, security, Display, Input, Stream, Target};
 #[cfg(desktop)]
 use devices::Devices;
@@ -28,6 +29,7 @@ use ironrdp::{
     },
     session::{image::DecodedImage, ActiveStageBuilder, ActiveStageOutput},
 };
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_tokio::{Framed, FramedWrite, NetworkClient, StreamWrapper, TokioFramed, TokioStream};
 use std::{
     io::{Error, Result},
@@ -99,6 +101,18 @@ impl NetworkClient for LocalAuth {
             "External authentication services are disabled"
         ))
     }
+}
+
+// ActiveStage composites completed graphics frames into DecodedImage. With
+// no external video decoder IronRDP only advertises codecs it can decode.
+struct Graphics;
+impl GraphicsPipelineHandler for Graphics {}
+
+fn graphics_channels() -> ironrdp::dvc::DrdynvcClient {
+    ironrdp::dvc::DrdynvcClient::new()
+        .with_dynamic_channel_factory(ironrdp_egfx::CHANNEL_NAME, || {
+            GraphicsPipelineClient::new(Box::new(Graphics), None)
+        })
 }
 
 #[allow(deprecated)]
@@ -174,7 +188,7 @@ fn config(target: &Target) -> Result<connector::Config> {
         dynamic_time_zone: None,
         compression_type: None,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
+        support_dyn_vc_gfx_protocol: true,
     })
 }
 
@@ -225,6 +239,8 @@ async fn connect(
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
         CliprdrClient::new(Box::new(clipboard::Clipboard::new(destination))),
     );
+    #[cfg(mobile)]
+    let connector = connector.with_static_channel(graphics_channels());
     #[cfg(desktop)]
     let connector = devices.attach(connector, &target)?;
     let mut connector = connector;
@@ -280,7 +296,7 @@ async fn connect(
     Ok((framed, connected, pin, handshake.system))
 }
 
-fn image(size: DesktopSize) -> Result<DecodedImage> {
+fn check_size(size: DesktopSize) -> Result<()> {
     if size.width == 0
         || size.height == 0
         || size.width > 8192
@@ -289,6 +305,11 @@ fn image(size: DesktopSize) -> Result<DecodedImage> {
     {
         return Err(Error::other("VNC_SIZE"));
     }
+    Ok(())
+}
+
+fn image(size: DesktopSize) -> Result<DecodedImage> {
+    check_size(size)?;
     Ok(DecodedImage::new(
         PixelFormat::RgbA32,
         size.width,
@@ -460,6 +481,18 @@ fn revoke_view_only_channels(
     }
 }
 
+async fn notify_resize(
+    views: &Arc<std::sync::Mutex<super::ViewHub>>,
+    ack: &Notify,
+    (width, height): (u16, u16),
+) -> Result<()> {
+    let mut resize = vec![0, 2, 0, 0, 0, 0];
+    resize.extend(width.to_be_bytes());
+    resize.extend(height.to_be_bytes());
+    super::broadcast_resize(views, resize, width, height)?;
+    super::await_consumer(ack).await
+}
+
 async fn drive(
     mut framed: TokioFramed<Stream>,
     session: connector::ConnectionResult,
@@ -473,6 +506,7 @@ async fn drive(
 ) -> Result<()> {
     use std::sync::atomic::Ordering;
     let mut pixels = image(session.desktop_size)?;
+    let mut viewport = (pixels.width(), pixels.height());
     let mut stage = ActiveStageBuilder {
         static_channels: session.static_channels,
         user_channel_id: session.user_channel_id,
@@ -518,8 +552,15 @@ async fn drive(
     let mut mic_status = 0;
     let mut diag = super::DiagnosticsTracker::new();
     let mut tick = super::DiagnosticsTracker::timer();
+    let mut video = presentation::Presentation::default();
     loop {
         let results = tokio::select! {
+            ready = video.ready(&ack) => {
+                ready?;
+                send(video.take(&pixels))?;
+                diag.record_frame();
+                continue;
+            }
             pdu = framed.read_pdu() => {
                 let (action, data) = pdu?;
                 // The native switch may arrive while the decoder is waiting on the socket.
@@ -533,6 +574,7 @@ async fn drive(
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
             _ = tick.tick() => {
+                video.drain(&ack).await?;
                 send(super::packet(9, &diag.sample(observer.as_ref()))?)?;
                 super::await_consumer(&ack).await?;
                 Ok(Vec::new())
@@ -565,20 +607,7 @@ async fn drive(
                             }
                             send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?)?;
                         }
-                        Input::RefreshFrame => {
-                            let w = pixels.width();
-                            let h = pixels.height();
-                            let mut full = vec![0, 0];
-                            for value in [0u16, 0u16, w, h] {
-                                full.extend(value.to_be_bytes());
-                            }
-                            for row in 0..h {
-                                let start = usize::from(row) * pixels.stride();
-                                full.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
-                            }
-                            send(full)?;
-                            super::await_consumer(&ack).await?;
-                        }
+                        Input::RefreshFrame => video.refresh(&pixels)?,
                         other if locked && other.blocked_in_view_only() => continue,
                         #[cfg(desktop)]
                         Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
@@ -594,32 +623,19 @@ async fn drive(
             }
         }
         .map_err(|_| protocol_error())?;
+        if let Some((width, height)) = stage.take_graphics_output_reset() {
+            check_size(DesktopSize { width, height })?;
+            video.drain(&ack).await?;
+            video = presentation::Presentation::default();
+            if viewport != (width, height) {
+                viewport = (width, height);
+                notify_resize(&views, &ack, viewport).await?;
+            }
+        }
         for result in results {
             match result {
                 ActiveStageOutput::ResponseFrame(bytes) => framed.write_all(&bytes).await?,
-                ActiveStageOutput::GraphicsUpdate(rect) => {
-                    if rect.right >= pixels.width()
-                        || rect.bottom >= pixels.height()
-                        || rect.right < rect.left
-                        || rect.bottom < rect.top
-                    {
-                        return Err(protocol_error());
-                    }
-                    let w = rect.right - rect.left + 1;
-                    let h = rect.bottom - rect.top + 1;
-                    let mut bytes = vec![0, 0];
-                    for value in [rect.left, rect.top, w, h] {
-                        bytes.extend(value.to_be_bytes());
-                    }
-                    for row in rect.top..=rect.bottom {
-                        let start = usize::from(row) * pixels.stride() + usize::from(rect.left) * 4;
-                        bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
-                    }
-                    // The encoded PDU was already counted. RGBA is local rendering traffic.
-                    diag.record_frame();
-                    send(bytes)?;
-                    super::await_consumer(&ack).await?;
-                }
+                ActiveStageOutput::GraphicsUpdate(rect) => video.damage(&pixels, rect)?,
                 ActiveStageOutput::DeactivateAll => {
                     let mut sequence = session.activation_factory.create();
                     let mut buffer = WriteBuf::new();
@@ -650,17 +666,11 @@ async fn drive(
                             ) {
                                 return Err(protocol_error());
                             }
+                            video.drain(&ack).await?;
+                            video = presentation::Presentation::default();
                             pixels = image(desktop_size)?;
-                            let mut resize = vec![0, 2, 0, 0, 0, 0];
-                            resize.extend(pixels.width().to_be_bytes());
-                            resize.extend(pixels.height().to_be_bytes());
-                            super::broadcast_resize(
-                                &views,
-                                resize,
-                                pixels.width(),
-                                pixels.height(),
-                            )?;
-                            super::await_consumer(&ack).await?;
+                            viewport = (pixels.width(), pixels.height());
+                            notify_resize(&views, &ack, viewport).await?;
                             if let Some(displays) = sequence
                                 .monitor_layout()
                                 .and_then(|layout| displays(&layout.monitors, desktop_size).ok())
@@ -687,6 +697,7 @@ async fn drive(
         #[cfg(desktop)]
         if mic_status != devices.forwarding.status() {
             mic_status = devices.forwarding.status();
+            video.drain(&ack).await?;
             send(vec![7, mic_status])?;
             super::await_consumer(&ack).await?;
         }
@@ -695,6 +706,7 @@ async fn drive(
         }
         let updates = clipboard::drain(&mut stage, devices.app.as_ref())?;
         if let Some(status) = updates.status {
+            video.drain(&ack).await?;
             send(super::packet(6, &status)?)?;
             super::await_consumer(&ack).await?;
         }
@@ -702,12 +714,14 @@ async fn drive(
             framed.write_all(&message).await?;
         }
         if let Some(available) = updates.availability {
+            video.drain(&ack).await?;
             send(vec![4, u8::from(available)])?;
             super::await_consumer(&ack).await?;
         }
         if let Some(text) = updates.remote {
             let mut bytes = vec![3];
             bytes.extend(text.as_bytes());
+            video.drain(&ack).await?;
             send(bytes)?;
             super::await_consumer(&ack).await?;
         }
@@ -742,6 +756,23 @@ mod tests {
             view_only: false,
             password: String::from("sample37").into(),
         }
+    }
+
+    #[test]
+    fn graphics_pipeline_is_registered_without_peripheral_redirection() {
+        let target = fixture();
+        assert!(config(&target).unwrap().support_dyn_vc_gfx_protocol);
+        assert!(graphics_channels().has_registered_dvc::<GraphicsPipelineClient>());
+        assert!(check_size(DesktopSize {
+            width: 8192,
+            height: 4096
+        })
+        .is_err());
+        assert!(check_size(DesktopSize {
+            width: 1920,
+            height: 1080
+        })
+        .is_ok());
     }
 
     #[test]

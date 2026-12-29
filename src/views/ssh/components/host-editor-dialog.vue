@@ -157,7 +157,7 @@
                   :key="protocol"
                   @select="selectProtocol(protocol)"
                 >
-                  <component :is="protocolIcons[protocol]" :size="15" aria-hidden="true" />
+                  <SessionIcon :kind="protocol" :size="15" />
                   {{ protocol.toUpperCase() }} · {{ $t(descriptions[protocol]) }}
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -184,12 +184,7 @@
                   :aria-controls="'fields-' + conn.id"
                   @click="toggleExpand(conn.id)"
                 >
-                  <component
-                    :is="protocolIcons[conn.protocol]"
-                    :size="16"
-                    aria-hidden="true"
-                    class="shrink-0"
-                  />
+                  <SessionIcon :kind="conn.protocol" :size="16" class="shrink-0" />
                   <span class="min-w-0 flex-1">
                     <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span class="font-semibold">{{ conn.protocol.toUpperCase() }}</span>
@@ -979,6 +974,7 @@
 </template>
 
 <script setup lang="ts">
+import SessionIcon from '@/components/terminal/session-icon.vue';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowDown,
@@ -986,11 +982,8 @@ import {
   ChevronDown,
   ChevronRight,
   Undo2,
-  Monitor,
-  MonitorSmartphone,
   Plus,
   Server,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-vue-next';
@@ -1081,7 +1074,6 @@ const connectionStore = useConnectionStore();
 const secretStore = useSecretStore();
 
 const desktopResolutions = ['1280x720', '1600x900', '1920x1080', '2560x1440'];
-const protocolIcons = { ssh: Terminal, rdp: Monitor, vnc: MonitorSmartphone };
 const descriptions = {
   ssh: 'home.terminalMethod',
   rdp: 'home.remoteDesktopMethod',

@@ -2,7 +2,7 @@
 import { touchTerminal } from '@/composables/usePlatform';
 import { useDesktopTouch } from './touch';
 import RemoteKeyboard from './remote-keyboard.vue';
-import { computed, ref, watch, useTemplateRef } from 'vue';
+import { computed, onBeforeUnmount, ref, watch, useTemplateRef } from 'vue';
 import { useElementSize, useEventListener, useWindowFocus } from '@vueuse/core';
 import { invoke } from '@tauri-apps/api/core';
 import { useDisplays, type Display } from './display';
@@ -44,7 +44,14 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatBytes } from '@/common/sftp';
 import { isMac } from '@/common/terminalShortcuts';
 import { useLang } from '@/lang';
-import { drawFrame, keysym, scanCode, position, type InputEvent } from './protocol';
+import {
+  createVncPresenter,
+  drawFrame,
+  keysym,
+  scanCode,
+  position,
+  type InputEvent,
+} from './protocol';
 import type { DesktopDiagnostics } from './profiles';
 import type { DesktopWindowMode } from '@/store/sessionStore';
 
@@ -532,7 +539,11 @@ const fpsLabel = computed(() =>
   props.diagnostics?.fps != null ? `${props.diagnostics.fps}` : t('desktop.unavailable'),
 );
 
+let presenter: ReturnType<typeof createVncPresenter> | undefined;
+onBeforeUnmount(() => presenter?.dispose());
 const init = (w: number, h: number) => {
+  presenter?.dispose();
+  presenter = undefined;
   setDisplays([]);
   transfer.value = emptyTransfer();
   muted.value = screenError.value = false;
@@ -553,7 +564,13 @@ watch(
 );
 const paint = (buffer: ArrayBuffer) => {
   const surface = canvas.value!;
-  drawFrame(surface, buffer);
+  // RDP batches updates on the native decoded image. VNC needs the webview
+  // surface for CopyRect and presents accumulated changes on the display clock.
+  if (props.rdp) drawFrame(surface, buffer);
+  else {
+    presenter ??= createVncPresenter(surface);
+    presenter.paint(buffer);
+  }
   if (surface.width !== width.value || surface.height !== height.value) setDisplays([]);
   width.value = surface.width;
   height.value = surface.height;

@@ -62,6 +62,42 @@ for (const protocol of ['VNC', 'RDP']) {
   });
 }
 
+test('VNC presents one update per refresh and preserves unpresented CopyRect sources', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await packet(page, [1, 0, 80, 0, 64]);
+  const canvas = page.locator('canvas[data-desktop-input]');
+  await expect(canvas).toBeFocused();
+  const result = await canvas.evaluate(async (el: HTMLCanvasElement) => {
+    const calls = window.anytermFixture.arguments.filter(([cmd]) => cmd === 'desktop_open');
+    const { output } = calls[calls.length - 1][1] as {
+      output: { onmessage: (_bytes: ArrayBuffer) => void };
+    };
+    const send = (bytes: number[]) => output.onmessage(new Uint8Array(bytes).buffer);
+    const ctx = el.getContext('2d')!;
+    const read = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[0];
+    for (let y = 0; y < 64; y++) {
+      send([0, 0, 0, 0, 0, y, 0, 1, 0, 1, y + 1, 5, 6, 255]);
+    }
+    send([0, 1, 0, 79, 0, 0, 0, 1, 0, 64, 0, 0, 0, 0]);
+    send([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 72, 0, 0, 255]);
+    const before = [read(0, 0), read(79, 63)];
+    await new Promise(requestAnimationFrame);
+    const after = [read(0, 0), read(79, 0), read(79, 63)];
+    send([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 98, 0, 0, 255]);
+    send([1, 0, 80, 0, 64]);
+    await new Promise(requestAnimationFrame);
+    return { before, after, reset: read(0, 0) };
+  });
+  expect(result).toEqual({ before: [0, 0], after: [72, 1, 64], reset: 0 });
+});
+
 const pendingVncInput = async (page: Page) => {
   await standalone(page);
   await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
@@ -397,11 +433,13 @@ for (const compact of [false, true]) {
         ],
       );
       await expect(canvas).toHaveAttribute('width', '1536');
-      expect(
-        await canvas.evaluate((c: HTMLCanvasElement) => [
-          ...c.getContext('2d')!.getImageData(2, 2, 1, 1).data,
-        ]),
-      ).toEqual([20, 40, 60, 255]);
+      await expect
+        .poll(() =>
+          canvas.evaluate((c: HTMLCanvasElement) => [
+            ...c.getContext('2d')!.getImageData(2, 2, 1, 1).data,
+          ]),
+        )
+        .toEqual([20, 40, 60, 255]);
       const fitted = (await canvas.boundingBox())!;
       expect(fitted.width).toBeLessThan(1536);
       await canvas.click();

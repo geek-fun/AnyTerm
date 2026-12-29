@@ -138,7 +138,7 @@ impl ViewHub {
         Arc::new(Mutex::new(hub))
     }
 
-    pub(super) fn broadcast(&mut self, bytes: Vec<u8>) -> Result<()> {
+    pub(super) fn broadcast(&mut self, mut bytes: Vec<u8>) -> Result<()> {
         match bytes.first().copied() {
             Some(1) => self.init = Some(bytes.clone()),
             Some(4) => self.clipboard_available = Some(bytes.clone()),
@@ -168,8 +168,14 @@ impl ViewHub {
         }
         let mut alive = false;
         let mut dead = Vec::new();
-        for (id, channel) in &self.views {
-            if channel.send(Response::new(bytes.clone())).is_ok() {
+        for (index, (id, channel)) in self.views.iter().enumerate() {
+            // The usual single-view case can move the pixel buffer straight into IPC.
+            let payload = if index + 1 == self.views.len() {
+                std::mem::take(&mut bytes)
+            } else {
+                bytes.clone()
+            };
+            if channel.send(Response::new(payload)).is_ok() {
                 alive = true;
             } else {
                 dead.push(id.clone());
@@ -804,16 +810,17 @@ async fn run(
                 }
                 _ => return Err(invalid()),
             };
-            // Keep at most one unconsumed payload in the webview IPC queue.
-            await_consumer(&ack).await?;
+            // Request the next update while the webview paints. Do not decode it
+            // until the previous packet is consumed: CopyRect depends on order.
             if let Some(full) = full {
-                if std::mem::take(&mut desktop.layout_changed) {
-                    send(packet(5, &desktop.displays)?)?;
-                    await_consumer(&ack).await?;
-                }
                 tx.send(vec![Input::Request(request(&desktop, full))])
                     .await
                     .map_err(|_| Error::other(CLOSED))?;
+            }
+            await_consumer(&ack).await?;
+            if full.is_some() && std::mem::take(&mut desktop.layout_changed) {
+                send(packet(5, &desktop.displays)?)?;
+                await_consumer(&ack).await?;
             }
         }
     };

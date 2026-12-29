@@ -38,9 +38,7 @@ pub(super) async fn hextile(
             let bg = background.ok_or_else(invalid)?;
             for row in y..y + h {
                 let start = (row * width + x) * 4;
-                for px in out[start..start + w * 4].chunks_exact_mut(4) {
-                    px.copy_from_slice(&bg);
-                }
+                out[start..start + w * 4].as_chunks_mut::<4>().0.fill(bg);
             }
             if flags & 4 != 0 {
                 foreground = Some(pixel(io).await?);
@@ -63,9 +61,10 @@ pub(super) async fn hextile(
                 }
                 for row in top..bottom {
                     let start = ((y + row) * width + x + left) * 4;
-                    for px in out[start..start + (right - left) * 4].chunks_exact_mut(4) {
-                        px.copy_from_slice(&color);
-                    }
+                    out[start..start + (right - left) * 4]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .fill(color);
                 }
             }
         }
@@ -102,6 +101,7 @@ fn tile(input: &mut &[u8], w: usize, h: usize, stride: usize, out: &mut [u8]) ->
         3..=4 => 2,
         _ => 4,
     };
+    let (pixels, _) = out.as_chunks_mut::<4>();
     let mut packed = 0;
     let mut offset = 0;
     while offset < w * h {
@@ -139,11 +139,16 @@ fn tile(input: &mut &[u8], w: usize, h: usize, stride: usize, out: &mut [u8]) ->
                 }
             }
         }
-        for index in offset..offset + run {
-            let start = (index / w * stride + index % w) * 4;
-            out[start..start + 4].copy_from_slice(&color);
+        // Solid tiles and long runs span scanlines. Fill one contiguous
+        // row at a time without touching a neighbouring tile's columns.
+        let end = offset + run;
+        while offset < end {
+            let column = offset % w;
+            let start = offset / w * stride + column;
+            let len = (end - offset).min(w - column);
+            pixels[start..start + len].fill(color);
+            offset += len;
         }
-        offset += run;
     }
     Ok(())
 }

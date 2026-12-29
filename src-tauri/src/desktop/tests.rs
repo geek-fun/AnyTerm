@@ -108,6 +108,32 @@ async fn hextile_rejects_subrect_outside_edge_tile() {
 }
 
 #[test]
+fn zrle_fills_solid_tiles_and_runs_across_rows_without_crossing_columns() {
+    use flate2::{Compress, Compression, FlushCompress};
+    let mut compressed = Vec::with_capacity(128);
+    Compress::new(Compression::fast(), true)
+        .compress_vec(
+            &[1, 9, 5, 1, 128, 2, 4, 6, 3],
+            &mut compressed,
+            FlushCompress::Sync,
+        )
+        .unwrap();
+    let mut pixels = [0; 66 * 2 * 4];
+    tiles::zrle(
+        &mut flate2::Decompress::new(true),
+        &compressed,
+        66,
+        2,
+        &mut pixels,
+    )
+    .unwrap();
+    for row in pixels.chunks_exact(66 * 4) {
+        assert_eq!(row[..64 * 4], [9, 5, 1, 255].repeat(64));
+        assert_eq!(row[64 * 4..], [2, 4, 6, 255].repeat(2));
+    }
+}
+
+#[test]
 fn zrle_decodes_continuous_stream_and_bounds_runs() {
     use flate2::{Compress, Compression, Decompress, FlushCompress};
     let mut compress = Compress::new(Compression::fast(), true);
@@ -646,6 +672,21 @@ async fn vnc_live_mode_releases_input_and_keeps_the_same_connection() {
         let mut clicked = [0; 12];
         peer.read_exact(&mut clicked).await.unwrap();
         assert_eq!(clicked, [5, 1, 0, 12, 0, 14, 5, 0, 0, 12, 0, 14]);
+
+        // The next request overlaps rendering. A second update must not overtake
+        // the first one when the consumer is slow.
+        let pixel = [
+            0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 23, 42, 55, 0,
+        ];
+        peer.write_all(&pixel).await.unwrap();
+        assert_eq!(rx.recv().await.unwrap()[0], 0);
+        peer.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, [3, 1, 0, 0, 0, 0, 0, 64, 0, 48]);
+        peer.write_all(&pixel).await.unwrap();
+        assert!(timeout(Duration::from_millis(20), rx.recv()).await.is_err());
+        ack.notify_one();
+        assert_eq!(rx.recv().await.unwrap()[0], 0);
+        ack.notify_one();
     };
     tokio::select! {
         result = drive => panic!("VNC connection dropped during mode change: {result:?}"),

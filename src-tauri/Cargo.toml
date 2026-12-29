@@ -63,6 +63,7 @@ rsa = { version = "0.10", features = ["pkcs1v15"] }
 des = { version = "0.9", features = ["zeroize"] }
 ironrdp = { version = "0.19", features = ["connector", "graphics", "session", "input", "cliprdr", "dvc", "rdpdr", "rdpsnd", "svc"] }
 ironrdp-tokio = "0.14"
+ironrdp-egfx = "0.6"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
@@ -139,4 +140,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ironrdp-session]
+opt-level = 3
+
+[profile.dev.package.ironrdp-egfx]
+opt-level = 3
+
+[profile.dev.package.yuv]
 opt-level = 3
