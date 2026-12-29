@@ -1475,7 +1475,7 @@ export const zhCN = {
     switchStandardHelp: '启动时将使用系统钥匙串自动解锁。主密码会保留，自动锁定将关闭。',
     passphrase: '主密码',
     confirmPassphrase: '确认密码',
-    passphraseHelp: '至少 12 个字符。可用中文、英文、数字、符号和空格，无需混用。',
+    passphraseHelp: '至少 12 个字符，可包含字母、数字、符号和空格。',
     enterNew: '输入新的主密码',
     enterCurrent: '输入保险库主密码',
     repeatPassword: '再次输入主密码',

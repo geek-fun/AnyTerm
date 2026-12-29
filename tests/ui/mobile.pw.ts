@@ -218,7 +218,7 @@ test.describe('tablet', () => {
     const requirements = setup.getByText(/at least 12 characters/i);
     await expect(requirements).toBeInViewport({ ratio: 1 });
     await expect(field).toHaveAccessibleDescription(
-      /at least 12 characters.*letters.*numbers.*symbols.*spaces/i,
+      'At least 12 characters. Letters, numbers, symbols and spaces are allowed.',
     );
     await expect(field).toHaveAttribute('placeholder', /Leave blank/);
     await field.tap();

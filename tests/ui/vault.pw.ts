@@ -458,7 +458,7 @@ test('free Standard setup supports a custom password in compact Chinese dark mod
   const dialog = page.getByRole('dialog');
   const field = dialog.getByLabel('主密码', { exact: true });
   await expect(field).toBeVisible();
-  await expect(field).toHaveAccessibleDescription(/至少 12 个字符.*中文.*英文.*数字.*符号.*空格/);
+  await expect(field).toHaveAccessibleDescription('至少 12 个字符，可包含字母、数字、符号和空格。');
   await expect(dialog.getByText(/至少 12 个字符/)).toBeInViewport({ ratio: 1 });
   await expect(dialog.getByRole('button', { name: '生成主密码' })).toBeVisible();
   await expect(dialog.getByLabel('确认密码')).toHaveCount(0);
