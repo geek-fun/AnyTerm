@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isOhos } from '@/composables/usePlatform';
 import { computed, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ClipboardPaste, FolderOpen, FileDown, ArrowLeftRight, X } from 'lucide-vue-next';
@@ -82,7 +83,7 @@ const receive = () => {
       @close-auto-focus="busy && $event.preventDefault()"
     >
       <strong>{{ $t('desktop.transfer.title') }}</strong>
-      <p class="text-muted-foreground">{{ $t('desktop.transfer.hint') }}</p>
+      <p v-if="!isOhos" class="text-muted-foreground">{{ $t('desktop.transfer.hint') }}</p>
       <Button
         size="sm"
         variant="outline"
@@ -92,7 +93,9 @@ const receive = () => {
         @click="offer(false)"
       >
         <span class="inline-flex items-center gap-1.5"
-          ><ClipboardPaste :size="14" aria-hidden="true" />{{ $t('desktop.transfer.send') }}</span
+          ><ClipboardPaste :size="14" aria-hidden="true" />{{
+            $t(isOhos ? 'desktop.transfer.image' : 'desktop.transfer.send')
+          }}</span
         >
       </Button>
       <Button
@@ -108,7 +111,15 @@ const receive = () => {
         >
       </Button>
       <div class="border-t border-border pt-2 text-muted-foreground">
-        {{ $t(transfer.files ? 'desktop.transfer.incoming' : 'desktop.transfer.unsupported') }}
+        {{
+          $t(
+            transfer.files
+              ? isOhos
+                ? 'desktop.transfer.chooseDestination'
+                : 'desktop.transfer.incoming'
+              : 'desktop.transfer.unsupported',
+          )
+        }}
       </div>
       <Button
         size="sm"

@@ -18,7 +18,7 @@ import { mcpState } from '@/common/mcp';
 import { sftpError } from '@/common/sftp';
 import { localShellName } from '@/common/localShells';
 import { formatEndpoint, buildTargetSummary } from '@/common/hosts';
-import { touchTerminal } from '@/composables/usePlatform';
+import { supportsRemoteDesktop } from '@/composables/usePlatform';
 import { blank as blankDesktopProfile } from '@/views/ssh/components/desktop/profiles';
 import {
   useSessionStore,
@@ -164,7 +164,7 @@ const createWorkspaceTabs = () => {
   const allSavedEntries = computed(() =>
     hostStore.hostRecords.flatMap(host =>
       host.connections
-        .filter(conn => !touchTerminal || conn.protocol === 'ssh')
+        .filter(conn => supportsRemoteDesktop || conn.protocol === 'ssh')
         .map(conn => {
           const summary = buildTargetSummary(
             host,

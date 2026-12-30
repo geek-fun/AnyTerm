@@ -85,7 +85,10 @@ const action = async (job: Transfer, command: string, confirmed = false) => {
   errors.delete(job.id);
   try {
     const sessionId = sessions.sshSessions.find(
-      session => session.connection.id === job.hostId && session.status === 'connected',
+      session =>
+        session.status === 'connected' &&
+        (session.connection.id ?? '') === job.hostId &&
+        (Boolean(job.hostId) || session.effectiveEndpoint === job.host),
     )?.id;
     await invoke(command, { id: job.id, sessionId });
     await update();

@@ -28,16 +28,9 @@
               @select="toggleMonitor"
               >{{ $t('monitoring.monitorHost') }}</DropdownMenuItem
             >
-            <DropdownMenuItem
-              @select="
-                forwarding?.open(
-                  activeSshSession.connection,
-                  'terminal-forwarding',
-                  activeSshSession.id,
-                )
-              "
-              >{{ $t('forwarding.title') }}</DropdownMenuItem
-            >
+            <DropdownMenuItem @select="openForwarding">{{
+              $t('forwarding.title')
+            }}</DropdownMenuItem>
             <DropdownMenuItem v-if="narrowTools" @select="toggleDock">{{
               $t('assistant.toggleDock')
             }}</DropdownMenuItem>
@@ -63,13 +56,7 @@
                 variant="ghost"
                 class="h-7 w-7 text-muted-foreground hover:text-foreground"
                 :aria-label="$t('forwarding.title')"
-                @click="
-                  forwarding?.open(
-                    activeSshSession.connection,
-                    'terminal-forwarding',
-                    activeSshSession.id,
-                  )
-                "
+                @click="openForwarding"
               >
                 <ArrowLeftRight :size="15" aria-hidden="true" />
               </Button>
@@ -443,7 +430,7 @@
                     {{ $t('sessions.openFilesAlongside') }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    v-if="!touchTerminal"
+                    v-if="supportsRemoteDesktop"
                     :disabled="!canSplit('side')"
                     @select="openDesktopAlongside(activeSession.id)"
                   >
@@ -1003,17 +990,34 @@
         @close-auto-focus="restorePasteFocus"
       >
         <DialogHeader>
-          <DialogTitle>{{ $t('terminalShortcuts.pasteTitle') }}</DialogTitle>
+          <DialogTitle>{{
+            $t(pasteRequest?.manual ? 'terminalShortcuts.paste' : 'terminalShortcuts.pasteTitle')
+          }}</DialogTitle>
           <DialogDescription>
             {{ $t('terminalShortcuts.pasteDescription', { target: pasteRequest?.target }) }}
           </DialogDescription>
         </DialogHeader>
-        <pre class="paste-preview" tabindex="0">{{ pasteRequest?.text }}</pre>
+        <textarea
+          v-if="pasteRequest?.manual"
+          id="terminal-paste-input"
+          class="ui-field paste-preview"
+          rows="4"
+          :aria-label="$t('terminalShortcuts.pasteHere')"
+          :placeholder="$t('terminalShortcuts.pasteHere')"
+          autocomplete="off"
+          autocapitalize="off"
+          :spellcheck="false"
+          :value="pasteRequest.text"
+          @input="updatePasteText"
+        />
+        <pre v-else class="paste-preview" tabindex="0">{{ pasteRequest?.text }}</pre>
         <DialogFooter>
           <Button id="terminal-paste-cancel" variant="outline" @click="cancelPaste">
             {{ $t('dialogOps.cancel') }}
           </Button>
-          <Button @click="confirmPaste">{{ $t('terminalShortcuts.pasteConfirm') }}</Button>
+          <Button :disabled="!pasteRequest?.text" @click="confirmPaste">{{
+            $t('terminalShortcuts.pasteConfirm')
+          }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1126,7 +1130,7 @@ import HostEditorDialog from './components/host-editor-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
 import { useVaultStore } from '@/store/vaultStore';
-import { touchTerminal } from '@/composables/usePlatform';
+import { isOhos, touchTerminal, supportsRemoteDesktop } from '@/composables/usePlatform';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
 import {
@@ -1394,6 +1398,8 @@ const closeMonitor = async () => {
   document.getElementById('terminal-monitor-toggle')?.focus();
 };
 const toggleMonitor = () => {
+  if (!activeSshSession.value?.connection.id && !monitorVisible.value)
+    return toast.info(t('sessions.savedHostRequired'));
   if (monitorOpen.value) return closeMonitor();
   monitorOverride.value = null;
   monitorOpen.value = true;
@@ -1428,8 +1434,7 @@ const openFilesForSsh = async (
 ) => {
   if (!workspaceActive.value) return;
   const owner = options?.splitAnchorId ?? sshSession.id;
-  if (sshSession.status !== 'connected' || !sshSession.connection.id || pendingFiles.has(owner))
-    return;
+  if (sshSession.status !== 'connected' || pendingFiles.has(owner)) return;
   if (!options?.splitAnchorId) {
     const existing = sessionStore.filesSessions.find(s => s.parentSshSessionId === sshSession.id);
     if (existing) {
@@ -1462,7 +1467,7 @@ const openFilesForSsh = async (
       hostId: sshSession.hostId,
       hostName: sshSession.hostName || sshSession.connection.name,
       environment: sshSession.environment ?? sshSession.connection.environment ?? null,
-      connectionId: sshSession.connection.id,
+      connectionId: sshSession.connection.id ?? '',
       connectionLabel: sshSession.connectionLabel,
       account: sshSession.username || sshSession.connection.username,
       effectiveEndpoint: endpoint,
@@ -1538,6 +1543,11 @@ const toolOptions = computed(() =>
 );
 const activeTool = computed(() => (assistantProvider.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
+const openForwarding = () => {
+  const session = activeSshSession.value;
+  if (!session?.connection.id) return toast.info(t('sessions.savedHostRequired'));
+  forwarding.value?.open(session.connection, 'terminal-forwarding', session.id);
+};
 type TerminalPane = InstanceType<typeof TerminalPaneView>;
 type DesktopPane = InstanceType<typeof RemoteDesktop>;
 const terminals = shallowReactive(new Map<string, TerminalPane>());
@@ -1866,7 +1876,7 @@ const attachFiles = async (files: FilesSession) => {
     if (
       parent?.kind !== 'ssh' ||
       parent.status !== 'connected' ||
-      parent.connection.id !== files.connectionId
+      (parent.connection.id ?? '') !== files.connectionId
     )
       throw 'SFTP_SESSION_CLOSED';
     await invoke('sftp_attach', { tab: files.id, sessionId: owner });
@@ -2152,7 +2162,13 @@ const canReconnect = computed(
 const reconnectLabel = computed(() =>
   activeSession.value?.kind === 'local' ? 'localTerminal.restart' : 'sessions.reconnect',
 );
-type PasteRequest = { id: string; target: string; text?: string; commandMode: boolean };
+type PasteRequest = {
+  id: string;
+  target: string;
+  text?: string;
+  manual?: boolean;
+  commandMode: boolean;
+};
 const pasteRequest = shallowRef<PasteRequest>();
 const clipboardError = ref<{ id: string; message: string }>();
 const pasteTargetId = computed(() =>
@@ -2176,7 +2192,9 @@ watch(
 );
 const focusPasteCancel = (event: Event) => {
   event.preventDefault();
-  document.getElementById('terminal-paste-cancel')?.focus();
+  document
+    .getElementById(pasteRequest.value?.manual ? 'terminal-paste-input' : 'terminal-paste-cancel')
+    ?.focus();
 };
 const restorePasteFocus = (event: Event) => {
   event.preventDefault();
@@ -2184,10 +2202,18 @@ const restorePasteFocus = (event: Event) => {
     terminalFor(pasteDialogTarget)?.focus();
   pasteDialogTarget = '';
 };
+const updatePasteText = (event: Event) => {
+  if (pasteRequest.value?.manual && event.target instanceof HTMLTextAreaElement)
+    pasteRequest.value = { ...pasteRequest.value, text: event.target.value };
+};
 const confirmPaste = () => {
   const request = pasteRequest.value;
   cancelPaste();
-  if (request?.text && request.id === pasteTargetId.value)
+  if (
+    request?.text &&
+    request.id === pasteTargetId.value &&
+    request.commandMode === !!terminalFor(request.id)?.commandMode
+  )
     terminalFor(request.id)?.pasteClipboard(request.text);
 };
 const copyTerminal = async () => {
@@ -2212,6 +2238,12 @@ const pasteTerminal = async (id: string, suppliedText?: string) => {
     ? `${name} · ${t('terminalExperience.pane', { number: pane.number })}`
     : name;
   const request = { id, target, commandMode: !!terminalFor(id)?.commandMode };
+  // Ask for a user paste in ArkWeb instead of requesting privileged clipboard reads.
+  if (isOhos && suppliedText === undefined) {
+    pasteDialogTarget = id;
+    pasteRequest.value = { ...request, manual: true, text: '' };
+    return;
+  }
   pasteRequest.value = request;
   try {
     const text =
@@ -2846,12 +2878,12 @@ function reconnect() {
 .terminal-dock-header {
   position: relative;
   display: flex;
-  height: 40px;
+  height: var(--title-row-height, 40px);
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-inline: 10px 8px;
+  padding-inline: 10px calc(8px + var(--pane-controls-width, 0px));
 }
 
 .terminal-dock-header::after {

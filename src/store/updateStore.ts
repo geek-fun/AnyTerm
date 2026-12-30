@@ -1,4 +1,4 @@
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed } from '@/composables/usePlatform';
 import { Channel, invoke, isTauri, Resource } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { defineStore } from 'pinia';
@@ -18,7 +18,7 @@ type Status =
 
 export const useUpdateStore = defineStore('updates', () => {
   const app = useAppStore();
-  const supported = isTauri() && !touchTerminal;
+  const supported = isTauri() && !sandboxed;
   const update = ref<Update | null>(null);
   const status = ref<Status>('idle');
   const progress = ref<UpdateProgress | null>(null);

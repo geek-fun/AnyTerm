@@ -1,3 +1,5 @@
+import { isOhos } from '@/composables/usePlatform';
+import { invoke } from '@tauri-apps/api/core';
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import { getCurrentWindow, availableMonitors } from '@tauri-apps/api/window';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
@@ -80,6 +82,20 @@ export const useDisplays = (
     switching.value = true;
     try {
       if (full.value) return await exit();
+      if (isOhos) {
+        if (window.__ANYTERM_OHOS__ === '2in1' || (span() && !crop.value)) {
+          const present = (enabled: boolean) =>
+            invoke<void>('set_ohos_presentation', {
+              full: enabled,
+              span: enabled && span() && !crop.value,
+            });
+          restore = () => present(false);
+          await present(true);
+        }
+        if (disposed || !active()) return await exit();
+        full.value = true;
+        return;
+      }
       const win = getCurrentWindow();
       if (!(await win.isFullscreen())) {
         if (span() && !crop.value) {

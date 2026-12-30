@@ -4,6 +4,7 @@
     :data-page="route.name"
     :data-session="(route.name === 'Terminal' && !!sessions.tabs.length) || undefined"
     :data-touch="touchTerminal || undefined"
+    :data-ohos-pc="(isOhos && !touchTerminal) || undefined"
     class="app-shell"
     :class="{ 'app-shell--ready': shellReady }"
     :data-traffic-lights="reserveTrafficLights || undefined"
@@ -84,7 +85,7 @@
         <div id="app-right-pane" class="app-right-pane-surface" />
       </aside>
     </div>
-    <LinuxResizeHandles v-if="!touchTerminal" />
+    <LinuxResizeHandles v-if="!sandboxed" />
     <VaultSetup />
     <CommandPalette v-if="!showWorkspaceLock" ref="palette" :actions="actions" />
     <ShortcutsDialog
@@ -98,7 +99,13 @@
 
 <script setup lang="ts">
 import { refreshAccount } from '@/common/account';
-import { touchTerminal } from '@/composables/usePlatform';
+import {
+  touchTerminal,
+  sandboxed,
+  supportsLocalShell,
+  isOhos,
+  supportsRemoteDesktop,
+} from '@/composables/usePlatform';
 import { useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -191,9 +198,9 @@ const desktopActive = computed(
 );
 const desktopRail = ref(true);
 const sidebarCollapsed = computed({
-  get: () => (desktopActive.value && !touchTerminal ? desktopRail.value : app.sidebarCollapsed),
+  get: () => (desktopActive.value && !sandboxed ? desktopRail.value : app.sidebarCollapsed),
   set: (collapsed: boolean) => {
-    if (desktopActive.value && !touchTerminal) desktopRail.value = collapsed;
+    if (desktopActive.value && !sandboxed) desktopRail.value = collapsed;
     else app.sidebarCollapsed = collapsed;
   },
 });
@@ -228,7 +235,7 @@ const { isFullscreen } = useWindowControls();
 const reserveTrafficLights = computed(() =>
   shouldReserveMacTrafficLightInset(isMac.value, isFullscreen.value),
 );
-const showWindowControls = computed(() => !touchTerminal && platformReady.value && !isMac.value);
+const showWindowControls = computed(() => !sandboxed && platformReady.value && !isMac.value);
 const pageTitle = computed(() =>
   typeof route.meta.titleKey === 'string' ? t(route.meta.titleKey) : 'AnyTerm',
 );
@@ -430,14 +437,18 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => workspace.selectPane(tab.focusedId),
   })),
   ...terminalActions.value,
-  ...(touchTerminal
-    ? []
-    : [
+  ...(supportsRemoteDesktop
+    ? [
         {
           id: 'desktop',
           label: t('desktop.open'),
           run: () => workspace.openQuickDesktop(),
         },
+      ]
+    : []),
+  ...(!supportsLocalShell
+    ? []
+    : [
         {
           id: 'new-local-terminal',
           label: t('localTerminal.openDefault'),
@@ -526,7 +537,7 @@ onMounted(() => {
     shellReady.value = true;
   });
   window.addEventListener('keydown', onShortcut, true);
-  if (!touchTerminal && isMacShortcuts && isTauri()) {
+  if (!sandboxed && isMacShortcuts && isTauri()) {
     document.addEventListener('focusin', syncAfterFocus);
     document.addEventListener('focusout', syncAfterFocus);
   }
@@ -553,7 +564,7 @@ const onVisibility = () => {
   if (route.name === 'Settings' && route.query.section === 'account')
     void refreshAccount(true).catch(() => {});
 };
-if (touchTerminal) {
+if (sandboxed) {
   onMounted(() => document.addEventListener('visibilitychange', onVisibility));
   onUnmounted(() => document.removeEventListener('visibilitychange', onVisibility));
 }
@@ -561,6 +572,35 @@ const viewingVault = computed(() => route.name === 'Settings' && route.query.sec
 let unlistenVault: UnlistenFn | undefined;
 let unlistenSystem: UnlistenFn | undefined;
 let disposed = false;
+const lifecycle: UnlistenFn[] = [];
+if (isOhos && !touchTerminal) {
+  onMounted(async () => {
+    type Area = [number, number];
+    const apply = ([width, height]: Area) => {
+      shellElement.value?.style.setProperty('--ohos-controls-width', width + 'px');
+      shellElement.value?.style.setProperty('--ohos-controls-height', height + 'px');
+    };
+    let received = false;
+    const stop = await listen<Area>('ohos-title-buttons', ({ payload }) => {
+      received = true;
+      apply(payload);
+    }).catch(() => undefined);
+    if (disposed) return stop?.();
+    if (stop) lifecycle.push(stop);
+    const initial = await invoke<Area | null>('ohos_title_button_area').catch(() => null);
+    if (!disposed && !received && initial) apply(initial);
+  });
+}
+if (isOhos) {
+  onMounted(async () => {
+    const stops = await Promise.all([
+      listen('ohos-background', () => vault.suspend()),
+      listen('ohos-foreground', () => void vault.refresh()),
+    ]);
+    if (disposed) stops.forEach(stop => stop());
+    else lifecycle.push(...stops);
+  });
+}
 
 onMounted(async () => {
   if (!isTauri()) return;
@@ -614,6 +654,7 @@ onBeforeUnmount(() => {
   disposed = true;
   clearClosePaneTimer();
   if (resetTransitionFrame !== undefined) cancelAnimationFrame(resetTransitionFrame);
+  lifecycle.forEach(stop => stop());
   unlistenVault?.();
   unlistenSystem?.();
   routeFade?.cancel();
@@ -639,6 +680,33 @@ onBeforeUnmount(() => {
   background: hsl(var(--chrome));
 }
 
+/* Only the top row at the right edge shares space with the native buttons. */
+@media (min-width: 791px) {
+  .app-shell[data-ohos-pc] {
+    --title-row-height: max(40px, var(--ohos-controls-height, 0px));
+  }
+
+  .app-shell[data-ohos-pc]:not([data-pane-open]) .app-main {
+    --bar-controls-width: var(--ohos-controls-width, 140px);
+  }
+
+  .app-shell[data-ohos-pc][data-pane-open] .app-main-track {
+    --pane-controls-width: var(--ohos-controls-width, 140px);
+    --pane-min-width: calc(150px + var(--pane-controls-width));
+  }
+
+  .app-shell[data-ohos-pc][data-pane-open][data-page='Terminal'] .app-main-track {
+    --pane-min-width: calc(212px + var(--pane-controls-width));
+  }
+}
+
+@media (max-width: 790px) {
+  .app-shell[data-ohos-pc] {
+    --nav-controls-width: var(--ohos-controls-width, 140px);
+    --nav-controls-height: var(--ohos-controls-height, 0px);
+  }
+}
+
 .app-shell[data-traffic-lights] {
   --sidebar-toggle-start: 84px;
 }
@@ -662,7 +730,10 @@ onBeforeUnmount(() => {
 
 .app-main-track {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--right-pane-gap, 0px) var(--right-pane-track, 0px);
+  grid-template-columns: minmax(0, 1fr) var(--right-pane-gap, 0px) max(
+      var(--pane-min-width, 0px),
+      var(--right-pane-track, 0px)
+    );
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
@@ -737,7 +808,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   flex: none;
-  width: var(--right-pane-surface-width, 320px);
+  width: max(var(--pane-min-width, 0px), var(--right-pane-surface-width, 320px));
   max-width: none;
   height: 100%;
   min-height: 0;

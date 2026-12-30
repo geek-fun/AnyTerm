@@ -2,13 +2,13 @@
   <AppProvider>
     <RouterView />
     <SshAuthDialog />
-    <MobileAccount v-if="touchTerminal" />
+    <MobileAccount v-if="touchTerminal && !isOhos" />
   </AppProvider>
 </template>
 
 <script setup lang="ts">
 import { useMobileNavigation } from '@/composables/useMobileNavigation';
-import { touchTerminal } from '@/composables/usePlatform';
+import { touchTerminal, isOhos } from '@/composables/usePlatform';
 import MobileAccount from '@/mobile/MobileAccount.vue';
 import { useI18n } from 'vue-i18n';
 import { toast } from 'vue-sonner';

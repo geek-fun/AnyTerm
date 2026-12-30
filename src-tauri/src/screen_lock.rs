@@ -99,7 +99,7 @@ pub(crate) fn watch(app: &AppHandle) {
     log::warn!("Could not subscribe to Windows session lock notifications");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(crate) fn watch(app: &AppHandle) {
     let desktop = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -115,7 +115,7 @@ pub(crate) fn watch(app: &AppHandle) {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 async fn watch_screensaver(app: &AppHandle) -> zbus::Result<()> {
     use futures_util::StreamExt;
     let connection = zbus::Connection::session().await?;
@@ -144,7 +144,7 @@ async fn watch_screensaver(app: &AppHandle) -> zbus::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 async fn watch_logind(app: &AppHandle) -> zbus::Result<()> {
     use futures_util::StreamExt;
     let connection = zbus::Connection::system().await?;
@@ -177,5 +177,9 @@ async fn watch_logind(app: &AppHandle) -> zbus::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos",
+    target_os = "windows"
+)))]
 pub(crate) fn watch(_app: &AppHandle) {}

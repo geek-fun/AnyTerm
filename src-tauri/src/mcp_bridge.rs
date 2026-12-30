@@ -6,22 +6,24 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response as HttpResponse},
-    routing::{get, post},
+    routing::post,
     Json, Router,
 };
 use data_studio_agent::mcp_bridge_auth::{
-    self, clear_discovery_file, constant_time_eq, generate_token, is_valid_loopback_host,
-    write_discovery_file,
+    self, constant_time_eq, generate_token, is_valid_loopback_host,
 };
+#[cfg(any(test, not(target_env = "ohos")))]
+use data_studio_agent::mcp_bridge_auth::{clear_discovery_file, write_discovery_file};
 use data_studio_agent::storage::db::AgentDb;
 use data_studio_agent::traits::AuditLogEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(any(test, not(target_env = "ohos")))]
+use std::path::Path;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
-    path::Path,
     sync::Mutex,
     time::Duration,
 };
@@ -29,6 +31,32 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
+
+#[cfg(any(test, target_env = "ohos"))]
+mod http;
+
+#[cfg(target_env = "ohos")]
+#[tauri::command]
+pub(crate) async fn copy_mcp_token(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+) -> Result<(), String> {
+    crate::storage::blocking(app, |s| s.require_unlocked()).await?;
+    if !crate::ohos::foreground() {
+        return Err("MCP_INACTIVE".into());
+    }
+    let token = {
+        let inner = runtime.inner.lock().map_err(|_| "MCP_INACTIVE")?;
+        inner
+            .server
+            .as_ref()
+            .filter(|_| inner.access.enabled)
+            .ok_or("MCP_INACTIVE")?
+            .token
+            .clone()
+    };
+    crate::ohos::copy_token(token).await
+}
 
 const PORT: u16 = 9122;
 const ACCESS_STORE: &str = ".mcp.st";
@@ -368,6 +396,7 @@ pub(crate) fn catalog() -> Vec<Value> {
     ]
 }
 
+#[cfg(not(target_env = "ohos"))]
 async fn tools(
     HttpState(app): HttpState<AppHandle>,
     headers: HeaderMap,
@@ -379,6 +408,7 @@ async fn tools(
     Ok(Json(json!({"tools": catalog(), "connections": []})))
 }
 
+#[cfg(any(test, not(target_env = "ohos")))]
 async fn health() -> Json<Value> {
     Json(json!({"status":"ok", "app":"anyterm"}))
 }
@@ -927,7 +957,6 @@ async fn exec_approved(
 }
 
 async fn start(app: &AppHandle) -> Result<Server, String> {
-    let dir = app.path().app_data_dir().map_err(|_| "MCP_START_FAILED")?;
     let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).await {
         Ok(listener) => listener,
         Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -939,11 +968,21 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
         .map_err(|_| "MCP_START_FAILED")?
         .port();
     let token = generate_token();
-    write_discovery(&dir, port, &token)?;
+    // Only the desktop stdio client needs a discovery file. HarmonyOS clients
+    // receive the token explicitly and the local shell shares the app sandbox.
+    #[cfg(not(target_env = "ohos"))]
+    {
+        let dir = app.path().app_data_dir().map_err(|_| "MCP_START_FAILED")?;
+        write_discovery(&dir, port, &token)?;
+    }
+    #[cfg(target_env = "ohos")]
+    let router = http::routes();
+    #[cfg(not(target_env = "ohos"))]
     let router = Router::new()
         .route("/tools", post(tools))
         .route("/invoke", post(invoke))
-        .route("/health", get(health))
+        .route("/health", axum::routing::get(health));
+    let router = router
         .layer(middleware::from_fn_with_state(port, guard_local_request))
         .with_state(app.clone());
     let task = tokio::spawn(async move {
@@ -954,23 +993,27 @@ async fn start(app: &AppHandle) -> Result<Server, String> {
     Ok(Server { port, token, task })
 }
 
+#[cfg(any(test, not(target_env = "ohos")))]
 fn write_discovery(dir: &Path, port: u16, token: &str) -> Result<(), String> {
     write_discovery_file(dir, port, token).map_err(|_| "MCP_START_FAILED".into())
 }
 
+#[cfg(any(test, not(target_env = "ohos")))]
 fn clear_discovery_in_dir(dir: &Path, port: u16, token: &str) {
     let _ = clear_discovery_file(dir, port, token);
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn clear_discovery(app: &AppHandle, port: u16, token: &str) {
     if let Ok(dir) = app.path().app_data_dir() {
         clear_discovery_in_dir(&dir, port, token);
     }
 }
 
-fn discard_server(app: &AppHandle, server: Server) {
+fn discard_server(_app: &AppHandle, server: Server) {
     server.task.abort();
-    clear_discovery(app, server.port, &server.token);
+    #[cfg(not(target_env = "ohos"))]
+    clear_discovery(_app, server.port, &server.token);
 }
 
 fn status(runtime: &Runtime) -> Status {
@@ -1683,7 +1726,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let router = Router::new()
-            .route("/health", get(health))
+            .route("/health", axum::routing::get(health))
             .layer(middleware::from_fn_with_state(port, guard_local_request));
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;

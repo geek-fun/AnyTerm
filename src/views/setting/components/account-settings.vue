@@ -10,7 +10,7 @@
         }}
       </p>
       <Button
-        v-if="touchTerminal"
+        v-if="inAppAccount"
         variant="outline"
         class="justify-self-start"
         @click="showAccount($event, 'manage')"
@@ -25,7 +25,7 @@
         </Button>
       </div>
     </template>
-    <div v-else-if="touchTerminal" class="account-actions">
+    <div v-else-if="inAppAccount" class="account-actions">
       <Button :disabled="busy" @click="showAccount($event, 'login')">{{
         $t('mobileAccount.login')
       }}</Button>
@@ -43,12 +43,13 @@
 </template>
 
 <script setup lang="ts">
-import { touchTerminal } from '@/composables/usePlatform';
+import { touchTerminal, isOhos } from '@/composables/usePlatform';
 import { openAccount, signOutMobile, type AccountPage } from '@/mobile/account';
 import { invoke } from '@tauri-apps/api/core';
 import { accountErrorKey, accountStatus, refreshAccount } from '@/common/account';
 import { Button } from '@/components/ui/button';
 
+const inAppAccount = touchTerminal && !isOhos;
 const showAccount = (event: MouseEvent, page: AccountPage) => {
   // WebKit does not focus buttons on tap. Give the dialog a return target.
   if (event.currentTarget instanceof HTMLElement)
@@ -84,7 +85,7 @@ const signIn = () =>
   });
 const signOut = () =>
   action(async () => {
-    if (touchTerminal) return signOutMobile(accountStatus.value?.handle);
+    if (inAppAccount) return signOutMobile(accountStatus.value?.handle);
     await invoke('sign_out_anyterm');
     await refreshAccount();
   });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { supportsSharedFolders } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
@@ -561,7 +562,7 @@ const connect = () => {
                   :disabled="disabled || draft.preferences.viewOnly"
                   :aria-label="t('desktop.mic')"
               /></label>
-              <div class="flex min-w-0 items-center gap-2">
+              <div v-if="supportsSharedFolders" class="flex min-w-0 items-center gap-2">
                 <Button
                   type="button"
                   size="sm"

@@ -91,7 +91,10 @@
                 spellcheck="false"
               />
             </div>
-            <div v-if="!touchTerminal && method === 'keyFile'" class="grid gap-1.5">
+            <p v-if="isOhos && method === 'keyFile'" class="text-xs text-muted-foreground">
+              {{ $t('sshAuth.pickEachTime') }}
+            </p>
+            <div v-if="!sandboxed && method === 'keyFile'" class="grid gap-1.5">
               <Label for="conn-key-file">{{ $t('sshAuth.identityFile') }}</Label>
               <div class="flex gap-2">
                 <Input
@@ -106,8 +109,15 @@
                 </Button>
               </div>
             </div>
-            <template v-if="!touchTerminal && method === 'agent'">
-              <div class="grid gap-1.5">
+            <template v-if="(!sandboxed || isOhos) && method === 'agent'">
+              <AgentKeys
+                v-if="isOhos"
+                :disabled="busy"
+                @pending="agentBusy = $event"
+                @loaded="form.agentIdentity = $event"
+                @refresh="loadIdentities"
+              />
+              <div v-else class="grid gap-1.5">
                 <Label for="conn-agent-socket">{{ $t('sshAuth.agentSocket') }}</Label>
                 <Input
                   id="conn-agent-socket"
@@ -252,7 +262,7 @@
                 {{
                   trustError ||
                   fingerprint ||
-                  $t(touchTerminal ? 'sshAuth.firstUse' : 'sshRoute.hostKeyFirstUse')
+                  $t(sandboxed ? 'sshAuth.firstUse' : 'sshRoute.hostKeyFirstUse')
                 }}
               </p>
               <Button
@@ -472,6 +482,7 @@
 </template>
 
 <script setup lang="ts">
+import AgentKeys from './agent-keys.vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Plus, Server, X } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
@@ -508,7 +519,7 @@ import {
   testSshConnection,
   type AgentIdentity,
 } from '@/common/ssh';
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed, isOhos, supportsSshAuth } from '@/composables/usePlatform';
 import { SecretType, sshAuthMethods, useConnectionStore, useSecretStore } from '@/store';
 import type { Connection, SshAuthMethod } from '@/store';
 import { useLang } from '@/lang';
@@ -588,9 +599,7 @@ const dropJump = (to: number) => {
   dragIndex.value = undefined;
 };
 
-const availableMethods: readonly SshAuthMethod[] = touchTerminal
-  ? sshAuthMethods.filter(method => method !== 'agent' && method !== 'keyFile')
-  : sshAuthMethods;
+const availableMethods: readonly SshAuthMethod[] = sshAuthMethods.filter(supportsSshAuth);
 const fingerprint = ref<string | null>();
 const trustError = ref('');
 const confirmUnpin = ref(false);
@@ -647,8 +656,9 @@ const identities = ref<AgentIdentity[]>([]);
 const agentStatus = ref('');
 const testSucceeded = ref(false);
 const error = ref('');
+const agentBusy = ref(false);
 const busy = computed(
-  () => saving.value || testing.value || pickingFile.value || listingAgent.value,
+  () => agentBusy.value || saving.value || testing.value || pickingFile.value || listingAgent.value,
 );
 const method = computed(() => form.value.authMethod ?? 'password');
 const unsupported = computed(() => !availableMethods.includes(method.value));
@@ -697,7 +707,7 @@ const valid = computed(() => {
     value.host.trim() &&
     (value.username.trim() || selectedKeychain.value?.username.trim() || !!value.id) &&
     (value.id || !needsKeychain.value || selectedKeychain.value) &&
-    (method.value !== 'keyFile' || value.identityFile?.trim()) &&
+    (isOhos || method.value !== 'keyFile' || value.identityFile?.trim()) &&
     validKeepalive.value &&
     Number.isInteger(port) &&
     port > 0 &&
@@ -872,8 +882,8 @@ const payload = (): Connection => ({
   icon: icon.value,
   keepaliveSeconds: keepalive.value === '' ? null : Number(keepalive.value),
   secretId: method.value === 'agent' ? null : form.value.secretId,
-  identityFile: method.value === 'keyFile' ? form.value.identityFile?.trim() : null,
-  agentSocket: method.value === 'agent' ? form.value.agentSocket?.trim() || null : null,
+  identityFile: !isOhos && method.value === 'keyFile' ? form.value.identityFile?.trim() : null,
+  agentSocket: !isOhos && method.value === 'agent' ? form.value.agentSocket?.trim() || null : null,
   agentIdentity: method.value === 'agent' ? form.value.agentIdentity : null,
   aiPrompt: hostAiPrompt.value.trim() || null,
   aiPermissions: hostAiPermissions.value ? JSON.stringify(hostAiPermissions.value) : null,

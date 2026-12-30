@@ -22,7 +22,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { touchTerminal } from '@/composables/usePlatform';
+import { supportsLocalShell, supportsRemoteDesktop } from '@/composables/usePlatform';
 import {
   MAX_TERMINAL_SESSIONS,
   MAX_WORKSPACE_SESSIONS,
@@ -163,7 +163,7 @@ const submitQuickSsh = async () => {
       open => {
         if (open) {
           newMenuQuery = '';
-          if (!touchTerminal) void refreshLocalShells();
+          if (supportsLocalShell) void refreshLocalShells();
           void hostStore.fetchConnections();
         }
       }
@@ -198,16 +198,16 @@ const submitQuickSsh = async () => {
       </div>
       <DropdownMenuSeparator />
 
-      <DropdownMenuItem v-if="!touchTerminal" @select="launch(() => openQuickDesktop())">
+      <DropdownMenuItem v-if="supportsRemoteDesktop" @select="launch(() => openQuickDesktop())">
         <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
       </DropdownMenuItem>
       <DropdownMenuItem @select="launch(openQuickSshDialog)">
         <Terminal :size="14" aria-hidden="true" />
         {{ $t('sessions.quickConnect') }} · SSH
       </DropdownMenuItem>
-      <DropdownMenuSeparator v-if="!touchTerminal" />
+      <DropdownMenuSeparator v-if="supportsLocalShell" />
       <LocalShellItems
-        v-if="!touchTerminal && sessionStore.canOpenTerminal"
+        v-if="supportsLocalShell && sessionStore.canOpenTerminal"
         @launch="openLocalFromMenu"
       />
       <DropdownMenuSeparator />

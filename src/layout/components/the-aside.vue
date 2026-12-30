@@ -321,6 +321,8 @@ const navigation = [
     border-block-end: var(--workspace-divider-width, 1px) solid var(--workspace-divider);
     padding: 4px 10px;
     padding-inline-start: calc(var(--sidebar-controls-end) + 10px);
+    padding-inline-end: calc(10px + var(--nav-controls-width, 0px));
+    min-height: var(--nav-controls-height, 0px);
   }
 
   .sidebar-heading {

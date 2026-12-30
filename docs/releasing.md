@@ -1,5 +1,7 @@
 # AnyTerm releases
 
+HarmonyOS uses the separate [AppGallery build and signing process](harmony/appgallery.md).
+
 The [release workflow](../.github/workflows/release.yml) follows the draft, build, and publish
 flow used by DocKit and SQLKit. It runs on pushes to `master` and on manual dispatches from
 `master`. The first job compares the version in `package.json` with the newest stable tag

@@ -1,12 +1,17 @@
 import { createSharedComposable, useMediaQuery } from '@vueuse/core';
 import { onBackButtonPress } from '@tauri-apps/api/app';
-import { isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { touchTerminal } from './usePlatform';
+import { isOhos, isTablet, touchTerminal } from './usePlatform';
 
 export const usePhoneLayout = createSharedComposable(() => {
-  const compact = useMediaQuery('(max-width: 790px), (max-height: 520px)');
+  // ArkWeb shrinks a landscape tablet below 520px when the IME opens.
+  // Switching from a dialog to a page would unmount the focused input.
+  const compact = useMediaQuery(
+    isOhos && isTablet ? '(max-width: 790px)' : '(max-width: 790px), (max-height: 520px)',
+  );
   return computed(() => touchTerminal && compact.value);
 });
 
@@ -22,9 +27,15 @@ export const useMobileNavigation = () => {
   const route = useRoute();
   const router = useRouter();
   const layers = '[data-mobile-surface], .app-dialog, .app-popover, .command-library';
-  const android = /Android/i.test(navigator.userAgent) && isTauri();
-  let listener: ReturnType<typeof onBackButtonPress> | undefined;
+  const nativeBack = (isOhos || /Android/i.test(navigator.userAgent)) && isTauri();
+  const subscribe = async (handle: () => void) => {
+    if (!isOhos) return onBackButtonPress(handle);
+    const unlisten = await listen('ohos-back', handle);
+    return { unregister: async () => unlisten() };
+  };
+  let listener: ReturnType<typeof subscribe> | undefined;
   const detach = () => {
+    if (isOhos && listener) void invoke('set_ohos_back_enabled', { enabled: false });
     void listener?.then(handle => handle.unregister()).catch(() => {});
     listener = undefined;
   };
@@ -32,19 +43,29 @@ export const useMobileNavigation = () => {
     const open = document.querySelector(layers);
     if (!open && route.name !== 'Terminal') detach();
     else if (!listener) {
-      const registration = onBackButtonPress(() => {
+      const registration = subscribe(() => {
         if (listener !== registration) return;
-        if (document.querySelector(layers)) back();
-        else if (route.name === 'Terminal') void router.replace({ name: 'Home' });
+        if (document.querySelector(layers)) return void back();
+        const exit = document.querySelector<HTMLButtonElement>('[data-exit-fullscreen]');
+        if (exit) return exit.click();
+        if (route.name === 'Terminal') void router.replace({ name: 'Home' });
       });
       listener = registration;
+      if (isOhos) {
+        void registration
+          .then(() => {
+            if (listener === registration)
+              return invoke('set_ohos_back_enabled', { enabled: true });
+          })
+          .catch(() => {});
+      }
       void registration.catch(() => {
         if (listener === registration) listener = undefined;
       });
     }
   };
   // Back dismisses the top layer before leaving a live workspace. Never disconnect on Back.
-  if (android) watch(() => route.name, sync, { flush: 'post' });
+  if (nativeBack) watch(() => route.name, sync, { flush: 'post' });
   const observer = new MutationObserver(sync);
   let start: Touch | undefined;
   const begin = (event: TouchEvent) => {
@@ -69,7 +90,7 @@ export const useMobileNavigation = () => {
     if (distance >= 72 && distance > 2 * Math.abs(end.clientY - origin.clientY)) back();
   };
   onMounted(() => {
-    if (android) {
+    if (nativeBack) {
       observer.observe(document.body, { childList: true });
       sync();
     }

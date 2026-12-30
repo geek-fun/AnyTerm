@@ -8,7 +8,7 @@ use std::{collections::HashMap, sync::Arc};
 #[cfg(desktop)]
 type Output = PathBuf;
 #[cfg(mobile)]
-type Output = tauri_plugin_fs::FilePath;
+type Output = crate::mobile_files::FilePath;
 use tauri::{ipc::Response, AppHandle, State};
 use tempfile::TempPath;
 use tokio::{

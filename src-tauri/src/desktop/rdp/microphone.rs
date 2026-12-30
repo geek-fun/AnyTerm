@@ -1,6 +1,9 @@
 //! Keep the negotiated audio channel while releasing the OS input device on mute.
+#[cfg(target_env = "ohos")]
+use super::ohos_audio::RdpeaiCaptureBackend;
 use ironrdp::rdpsnd::pdu::AudioFormat;
 use ironrdp_rdpeai::client::{AudioPacketSink, RdpeaiCaptureHandler};
+#[cfg(desktop)]
 use ironrdp_rdpsnd_native::RdpeaiCaptureBackend;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},

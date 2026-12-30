@@ -1,6 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { defineStore } from 'pinia';
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed } from '@/composables/usePlatform';
 import { getVaultStatus, type VaultStatus } from '@/common/vault';
 
 export const useVaultStore = defineStore('credentialVault', () => {
@@ -10,7 +10,7 @@ export const useVaultStore = defineStore('credentialVault', () => {
   const suspended = ref(false);
   const workspaceLocked = computed(
     () =>
-      touchTerminal &&
+      sandboxed &&
       (suspended.value ||
         !!error.value ||
         (!status.value && isTauri()) ||
@@ -50,7 +50,7 @@ export const useVaultStore = defineStore('credentialVault', () => {
   };
 
   const refresh = async () => {
-    if (loading.value || (touchTerminal && document.hidden)) return;
+    if (loading.value || (sandboxed && document.hidden)) return;
     const request = ++readId;
     loading.value = true;
     const before = revision;

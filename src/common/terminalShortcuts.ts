@@ -1,11 +1,11 @@
-import { touchTerminal } from '@/composables/usePlatform';
+import { isOhos, supportsLocalShell } from '@/composables/usePlatform';
 export const shortcutGroups = {
   tabs: ['new-local-terminal', 'close-tab', 'next-tab', 'previous-tab'],
   clipboard: ['copy-terminal', 'paste-terminal'],
   tools: ['palette', 'find', 'snippets', 'history'],
 } as const;
 
-export const visibleShortcutGroups = touchTerminal
+export const visibleShortcutGroups = !supportsLocalShell
   ? { ...shortcutGroups, tabs: shortcutGroups.tabs.filter(id => id !== 'new-local-terminal') }
   : shortcutGroups;
 
@@ -23,7 +23,7 @@ const shortcutIds = Object.values(shortcutGroups).flat();
 export const isTerminalShortcut = (id: string): id is TerminalShortcut =>
   (shortcutIds as readonly string[]).includes(id);
 
-export const isMac = /Mac/.test(navigator.platform);
+export const isMac = !isOhos && /Mac/.test(navigator.platform);
 export const completionShortcut = isMac ? '⌥ →' : 'Alt →';
 const primary = (key: string, shift: boolean): Shortcut => ({
   key,

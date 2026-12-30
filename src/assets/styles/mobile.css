@@ -9,7 +9,7 @@ html[data-mobile] {
   overscroll-behavior: none;
 }
 
-html[data-mobile][data-private] body {
+html[data-private] body {
   visibility: hidden;
 }
 

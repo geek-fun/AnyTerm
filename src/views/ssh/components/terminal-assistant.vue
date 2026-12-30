@@ -601,6 +601,7 @@
 </template>
 
 <script setup lang="ts">
+import { copyText } from '@/common/clipboard';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
   AlertCircle,
@@ -1321,7 +1322,7 @@ const deleteThread = async (threadId: string) => {
 const exportThread = async (threadId: string) => {
   try {
     const markdown = await exportAssistantSessionMarkdown(connectionId.value, threadId);
-    await navigator.clipboard.writeText(markdown);
+    await copyText(markdown);
     status.value = 'assistant.exportedMarkdown';
   } catch {
     error.value = 'assistant.copyFailed';
@@ -1879,7 +1880,7 @@ const insert = async (command: string) => {
 const copy = async (text: string) => {
   dismissError();
   try {
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     status.value = 'assistant.copied';
   } catch {
     error.value = 'assistant.copyFailed';

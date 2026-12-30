@@ -37,6 +37,8 @@ pub(super) struct Clipboard {
     offer: Option<Box<Offer>>,
     status: Option<Status>,
     download: Option<Download>,
+    #[cfg(target_env = "ohos")]
+    export: Option<tokio::sync::oneshot::Receiver<&'static str>>,
     next_stream: u32,
     receive: bool,
     activity: Option<Instant>,
@@ -199,6 +201,10 @@ impl Clipboard {
     fn stop(&mut self, state: &'static str) {
         self.receive = false;
         self.download = None;
+        #[cfg(target_env = "ohos")]
+        {
+            self.export = None;
+        }
         self.activity = None;
         self.offer = None;
         for pending in &mut self.pending {
@@ -314,6 +320,16 @@ pub(super) fn drain(stage: &mut ActiveStage, app: Option<&AppHandle>) -> Result<
     let text = channel
         .downcast_backend_mut::<Clipboard>()
         .ok_or_else(protocol_error)?;
+    #[cfg(target_env = "ohos")]
+    if let Some(export) = text.export.as_mut() {
+        match export.try_recv() {
+            Ok(state) => text.stop(state),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                text.activity = Some(Instant::now())
+            }
+            Err(_) => text.stop("failed"),
+        }
+    }
     if text.activity.is_some_and(|t| {
         t.elapsed() > Duration::from_secs(if text.offer.is_some() { 300 } else { 60 })
     }) {
@@ -339,6 +355,12 @@ pub(super) fn drain(stage: &mut ActiveStage, app: Option<&AppHandle>) -> Result<
         text.next_stream = text.next_stream.wrapping_add(1);
         match download.next(text.next_stream) {
             Ok(Some(req)) => request = Some(req),
+            #[cfg(target_env = "ohos")]
+            Ok(None) => match (text.download.take(), app.filter(|_| text.active)) {
+                (Some(download), Some(app)) => text.export = Some(download.export(app.clone())),
+                _ => text.stop("failed"),
+            },
+            #[cfg(desktop)]
             Ok(None) => {
                 let completed = text
                     .download

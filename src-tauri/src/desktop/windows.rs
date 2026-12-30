@@ -1,7 +1,7 @@
 //! Native multi-window controls (Mini window, independent window, separate display windows)
 //! and offscreen monitor recovery for live desktop sessions.
 
-use super::{Sessions, CLOSED};
+use super::{valid_session_id, Sessions, CLOSED};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
@@ -30,10 +30,6 @@ pub(crate) struct DesktopWindowEventPayload {
     pub window_label: String,
     pub session_id: String,
     pub display_id: Option<u32>,
-}
-
-pub(super) fn valid_session_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 pub(crate) fn sanitize_label_part(raw: &str) -> String {

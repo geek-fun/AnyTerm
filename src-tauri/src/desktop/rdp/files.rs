@@ -1,6 +1,8 @@
 //! Delayed clipboard rendering. Only native selections may supply outbound bytes.
 use crate::desktop::{Input, Protocol, Sessions, CLOSED};
-use crate::{terminal_clipboard::TerminalClipboard, terminal_files::safe_name};
+#[cfg(desktop)]
+use crate::terminal_clipboard::TerminalClipboard;
+use crate::terminal_files::safe_name;
 use ironrdp::cliprdr::pdu::*;
 use std::{
     collections::HashSet,
@@ -8,7 +10,9 @@ use std::{
     io::{Error, Read, Result, Seek, SeekFrom, Write},
     path::Path,
 };
-use tauri::{AppHandle, Manager, State};
+#[cfg(desktop)]
+use tauri::Manager;
+use tauri::{AppHandle, State};
 
 const MAX_ITEMS: usize = 512;
 const MAX_TOTAL: u64 = 8 * 1024 * 1024 * 1024;
@@ -121,6 +125,7 @@ impl Upload {
     }
 }
 
+#[cfg(desktop)]
 pub(super) fn image(data: arboard::ImageData<'_>) -> Result<Offer> {
     if data.width == 0
         || data.height == 0
@@ -141,7 +146,45 @@ pub(super) fn image(data: arboard::ImageData<'_>) -> Result<Offer> {
         .map_err(|_| invalid())
 }
 
+#[cfg(any(target_env = "ohos", test))]
+fn selected_image(file: impl Read) -> Result<Offer> {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(invalid());
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+    let header = decoder.read_header_info().map_err(|_| invalid())?;
+    if header.width > 8192
+        || header.height > 8192
+        || header.width * header.height > 16 * 1024 * 1024
+    {
+        return Err(invalid());
+    }
+    ironrdp_cliprdr_format::bitmap::png_to_cf_dib(&bytes)
+        .map(Offer::Image)
+        .map_err(|_| invalid())
+}
+
 fn select(app: &AppHandle, picker: bool) -> std::result::Result<Option<Offer>, String> {
+    #[cfg(target_env = "ohos")]
+    let paths = {
+        if !picker {
+            let path = crate::host_transfer::file_dialog(app)
+                .add_filter("PNG", &["png"])
+                .blocking_pick_file();
+            return path
+                .map(|path| selected_image(File::open(path)?))
+                .transpose()
+                .map_err(|_| TRANSFER.into());
+        }
+        let Some(files) = crate::host_transfer::file_dialog(app).blocking_pick_files() else {
+            return Ok(None);
+        };
+        files
+    };
+    #[cfg(desktop)]
     let paths = if picker {
         let Some(files) = crate::host_transfer::file_dialog(app).blocking_pick_files() else {
             return Ok(None);
@@ -339,6 +382,45 @@ impl Download {
         }
         Ok(())
     }
+    #[cfg(target_env = "ohos")]
+    pub fn export(self, app: AppHandle) -> tokio::sync::oneshot::Receiver<&'static str> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tauri::async_runtime::spawn_blocking(move || {
+            // The peer cannot choose a local path. Prompt for each completed file.
+            let mut pending = vec![self.root.path().to_path_buf()];
+            while let Some(path) = pending.pop() {
+                if tx.is_closed() {
+                    return Ok(());
+                }
+                if path.is_dir() {
+                    for entry in path.read_dir()? {
+                        pending.push(entry?.path());
+                    }
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(invalid)?;
+                let Some(dest) = crate::ohos::file_dialog(&app)
+                    .set_file_name(name)
+                    .blocking_save_file()
+                else {
+                    let _ = tx.send("idle");
+                    return Ok::<_, Error>(());
+                };
+                if tx.is_closed() {
+                    return Ok(());
+                }
+                crate::mobile_files::export(&app, &dest, File::open(path)?)?;
+            }
+            let _ = tx.send("saved");
+            Ok(())
+        });
+        rx
+    }
+
+    #[cfg(desktop)]
     pub fn finish(self, app: Option<&AppHandle>) -> Result<bool> {
         if self.current != self.items.len() {
             return Err(invalid());
@@ -461,6 +543,30 @@ mod tests {
             let link = dir.path().join("link");
             std::os::unix::fs::symlink(&path, &link).unwrap();
             assert!(upload.add(&link, "").is_err());
+        }
+    }
+
+    #[test]
+    fn selected_png_is_bounded_and_offered_as_a_bitmap() {
+        assert!(selected_image(&b"invalid"[..]).is_err());
+        for (width, height, valid) in [(1, 1, true), (8193, 1, false)] {
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![255; width as usize * 4])
+                .unwrap();
+            let result = selected_image(&png[..]);
+            if valid {
+                let Offer::Image(dib) = result.unwrap() else {
+                    panic!()
+                };
+                assert!(ironrdp_cliprdr_format::bitmap::validate_dib(&dib).is_ok());
+            } else {
+                assert!(result.is_err());
+            }
         }
     }
 

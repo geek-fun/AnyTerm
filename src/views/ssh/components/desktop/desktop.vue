@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isOhos } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -220,7 +221,7 @@ const returnToWorkspace = async () => {
 };
 
 const recoverWindows = async () => {
-  await invoke('desktop_recover_windows').catch(() => {});
+  if (!isOhos) await invoke('desktop_recover_windows').catch(() => {});
 };
 
 const receive = async (id: string, data: ArrayBuffer) => {
@@ -359,7 +360,7 @@ const connect = (target: Target, label: string) => {
   output.onmessage = data => void receive(id, data);
   const effectiveTarget: Target = {
     ...target,
-    preferences: { ...target.preferences, viewOnly: nextViewOnly },
+    preferences: { ...target.preferences, span: resources.value.span, viewOnly: nextViewOnly },
     viewOnly: nextViewOnly,
   };
   void invoke('desktop_open', { id, target: effectiveTarget, output })
@@ -379,7 +380,7 @@ const connect = (target: Target, label: string) => {
 const isDetachedToNativeWindow = computed(() => connected.value && windowMode.value !== 'embedded');
 
 onMounted(async () => {
-  if (isTauri()) {
+  if (!isOhos && isTauri()) {
     const restore = ({ payload }: { payload: DesktopWindowEvent }) => {
       void restoreEmbedded(payload);
     };

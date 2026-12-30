@@ -1,3 +1,5 @@
+#[cfg(target_env = "ohos")]
+use super::ohos_audio::RdpsndBackend;
 use super::{AppHandle, ClientConnector, DesktopSize, Error, Result, Target};
 use crate::desktop::Display;
 use ironrdp::{
@@ -7,6 +9,7 @@ use ironrdp::{
     rdpsnd::client::{Rdpsnd, RdpsndDvcState, DVC_CHANNEL_NAME, LOSSY_DVC_CHANNEL_NAME},
     svc::SvcMessage,
 };
+#[cfg(desktop)]
 use ironrdp_rdpsnd_native::cpal::RdpsndBackend;
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Instant};
@@ -49,8 +52,9 @@ pub(crate) async fn desktop_pick_folder(
         let Some(file) = crate::host_transfer::file_dialog(&app).blocking_pick_folder() else {
             return Ok(None);
         };
-        let path =
-            dunce::canonicalize(file.into_path().map_err(|_| FOLDER)?).map_err(|_| FOLDER)?;
+        #[cfg(desktop)]
+        let file = file.into_path().map_err(|_| FOLDER)?;
+        let path = dunce::canonicalize(file).map_err(|_| FOLDER)?;
         if !path.is_dir() || dirs::home_dir().as_ref() == Some(&path) {
             return Err(FOLDER.to_string());
         }
@@ -188,7 +192,8 @@ pub(super) fn displays(monitors: &[Monitor], size: DesktopSize) -> Result<Vec<Di
         .collect()
 }
 
-fn layout(app: &AppHandle) -> Result<(ClientMonitorData, DesktopSize)> {
+#[cfg(desktop)]
+fn monitor_rects(app: &AppHandle) -> Result<Vec<[i32; 4]>> {
     let fail = || Error::other(LAYOUT);
     let screens = app.available_monitors().map_err(|_| fail())?;
     let primary = app
@@ -196,15 +201,36 @@ fn layout(app: &AppHandle) -> Result<(ClientMonitorData, DesktopSize)> {
         .map_err(|_| fail())?
         .ok_or_else(fail)?;
     let origin = primary.position();
-    if !(2..=16).contains(&screens.len()) {
+    screens
+        .into_iter()
+        .map(|screen| {
+            Ok([
+                screen.position().x.checked_sub(origin.x).ok_or_else(fail)?,
+                screen.position().y.checked_sub(origin.y).ok_or_else(fail)?,
+                screen.size().width.try_into().map_err(|_| fail())?,
+                screen.size().height.try_into().map_err(|_| fail())?,
+            ])
+        })
+        .collect()
+}
+
+fn layout(screens: Vec<[i32; 4]>) -> Result<(ClientMonitorData, DesktopSize)> {
+    let fail = || Error::other(LAYOUT);
+    if !(2..=16).contains(&screens.len()) || !screens.iter().any(|[x, y, _, _]| *x == 0 && *y == 0)
+    {
         return Err(fail());
     }
     let mut monitors = Vec::new();
-    for screen in screens {
-        let left = screen.position().x - origin.x;
-        let top = screen.position().y - origin.y;
-        let right = left + screen.size().width as i32 - 1;
-        let bottom = top + screen.size().height as i32 - 1;
+    for [left, top, width, height] in screens {
+        if !(1..=8192).contains(&width)
+            || !(1..=8192).contains(&height)
+            || !(-8192..=8192).contains(&left)
+            || !(-8192..=8192).contains(&top)
+        {
+            return Err(fail());
+        }
+        let right = left + width - 1;
+        let bottom = top + height - 1;
         if monitors.iter().any(|m: &Monitor| {
             left <= m.right && top <= m.bottom && right >= m.left && bottom >= m.top
         }) {
@@ -255,7 +281,10 @@ impl Devices {
     pub fn new(app: Option<AppHandle>) -> Self {
         let (source, mic) = mpsc::channel(8);
         Self {
+            #[cfg(desktop)]
             destination: app.as_ref().and_then(|_| dirs::download_dir()),
+            #[cfg(target_env = "ohos")]
+            destination: Some(std::env::temp_dir()),
             app,
             source,
             mic,
@@ -273,13 +302,17 @@ impl Devices {
     pub fn sending(&self) -> bool {
         self.forwarding.enabled()
     }
-    pub fn configure(
+    pub async fn configure(
         &mut self,
         target: &Target,
         cfg: &mut ironrdp::connector::Config,
     ) -> Result<()> {
         if target.profile.preferences.span {
-            let (data, size) = layout(self.app.as_ref().ok_or_else(|| Error::other(LAYOUT))?)?;
+            #[cfg(desktop)]
+            let screens = monitor_rects(self.app.as_ref().ok_or_else(|| Error::other(LAYOUT))?)?;
+            #[cfg(target_env = "ohos")]
+            let screens = crate::ohos::displays().await?;
+            let (data, size) = layout(screens)?;
             cfg.monitor_layout = Some(data.clone());
             cfg.desktop_size = size;
             self.requested = Some((data, size));
@@ -378,6 +411,21 @@ impl Devices {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validates_external_display_layout_before_requesting_span() {
+        let (data, size) = layout(vec![[-1600, 0, 1600, 900], [0, 0, 1920, 1080]]).unwrap();
+        assert_eq!((size.width, size.height), (3520, 1080));
+        assert!(data.monitors[0].flags.contains(MonitorFlags::PRIMARY));
+        for invalid in [
+            vec![[0, 0, 1920, 1080]],
+            vec![[0, 0, 1920, 1080], [0, 0, 1920, 1080]],
+            vec![[1, 0, 1000, 900], [1001, 0, 1000, 900]],
+            vec![[0, 0, 1, 1], [i32::MAX, 0, 10, 10]],
+        ] {
+            assert!(layout(invalid).is_err());
+        }
+    }
+
     #[test]
     fn translates_monitors_left_of_primary_and_rejects_out_of_bounds() {
         let size = DesktopSize {

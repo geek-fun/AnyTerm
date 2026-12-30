@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use zeroize::Zeroizing;
 
+#[cfg(not(target_env = "ohos"))]
 const LEGACY_ACCOUNT: &str = "terminal-assistant-provider";
 
 pub(crate) struct PresetDefaults {
@@ -250,18 +251,36 @@ pub(crate) trait LegacyKeychain: Send + Sync {
     fn remove(&self) -> Result<(), &'static str>;
 }
 
-pub(crate) struct OsLegacyKeychain(String);
+pub(crate) struct OsLegacyKeychain(#[cfg(not(target_env = "ohos"))] String);
 
 impl OsLegacyKeychain {
     pub(crate) fn for_app(app: &AppHandle) -> Self {
-        Self(app.config().identifier.clone())
+        #[cfg(target_env = "ohos")]
+        let _ = app;
+        Self(
+            #[cfg(not(target_env = "ohos"))]
+            app.config().identifier.clone(),
+        )
     }
 
+    #[cfg(not(target_env = "ohos"))]
     fn entry(&self) -> Result<keyring::Entry, &'static str> {
         keyring::Entry::new(&self.0, LEGACY_ACCOUNT).map_err(|_| "ASSISTANT_KEYCHAIN_UNAVAILABLE")
     }
 }
 
+// HarmonyOS has no pre-vault AnyTerm installation to migrate.
+#[cfg(target_env = "ohos")]
+impl LegacyKeychain for OsLegacyKeychain {
+    fn get(&self) -> Result<Option<Provider>, &'static str> {
+        Ok(None)
+    }
+    fn remove(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+#[cfg(not(target_env = "ohos"))]
 impl LegacyKeychain for OsLegacyKeychain {
     fn get(&self) -> Result<Option<Provider>, &'static str> {
         match self.entry()?.get_password() {

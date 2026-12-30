@@ -1371,6 +1371,10 @@ export const installDesktopFixture = ({
           }
           case 'ssh_pick_key_file':
             return '/fixtures/id_ed25519';
+          case 'load_ssh_agent_key':
+            return 'SHA256:fixture';
+          case 'clear_ssh_agent':
+            return;
           case 'ssh_agent_identities':
             return [{ comment: 'Fixture agent key', fingerprint: 'SHA256:fixture' }];
           case 'list_forwarding_rules':
@@ -2200,6 +2204,8 @@ export const installDesktopFixture = ({
             return args.format === 'csv'
               ? 'id,actorKind,toolName\n1,assistant,anyterm__run_command\n'
               : JSON.stringify(aiAuditLog, null, 2);
+          case 'copy_mcp_token':
+            return;
           case 'get_mcp_state':
             return mcpStatus();
           case 'save_mcp_access':
@@ -2244,6 +2250,13 @@ export const installDesktopFixture = ({
           case 'plugin:window|is_maximized':
           case 'plugin:window|is_fullscreen':
             return false;
+          case 'ohos_title_button_area':
+            return [132, 40];
+          case 'set_ohos_window_theme':
+          case 'set_ohos_presentation':
+          case 'set_ohos_back_enabled':
+          case 'open_ohos_link':
+            return;
           case 'plugin:app|register_listener':
             if (args.event === 'back-button') {
               backListener = { id: (args.handler as unknown as { id: number }).id, index: 0 };

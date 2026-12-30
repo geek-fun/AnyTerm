@@ -5,6 +5,8 @@ pub(crate) mod files;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod loopback;
 mod microphone;
+#[cfg(target_env = "ohos")]
+mod ohos_audio;
 mod platform;
 use devices::Devices;
 
@@ -166,7 +168,7 @@ async fn connect(
     Option<&'static str>,
 )> {
     let mut cfg = config(&target)?;
-    devices.configure(&target, &mut cfg)?;
+    devices.configure(&target, &mut cfg).await?;
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
         CliprdrClient::new(Box::new(clipboard::Clipboard::new(
             devices.destination.clone(),

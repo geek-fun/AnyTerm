@@ -103,7 +103,7 @@ import { getHostImportSources, previewHostImport } from '@/common/hostTransfer';
 import type { HostArchive, HostImportSource } from '@/common/hostTransfer';
 import { useConnectionStore } from '@/store';
 import { useLang } from '@/lang';
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed } from '@/composables/usePlatform';
 import HostImportPreview from './host-import-preview.vue';
 
 const emit = defineEmits<{
@@ -123,7 +123,7 @@ const error = ref('');
 const sources = computed<HostImportSource[]>(() => [
   'anyTermFile',
   'openSshFile',
-  ...(touchTerminal ? [] : (['openSshDefault'] as const)),
+  ...(sandboxed ? [] : (['openSshDefault'] as const)),
   'puttyFile',
   ...(puttyRegistry.value ? (['puttyRegistry'] as const) : []),
 ]);
@@ -184,6 +184,9 @@ const open = () => {
 const reportError = (failure: unknown, fallback: string) => {
   const errors: Record<string, string> = {
     HOST_IMPORT_INVALID: 'hostLibrary.invalidFile',
+    SSH_HOST_INVALID: 'hostLibrary.invalidFile',
+    SSH_JUMP_CYCLE: 'forwarding.jumpCycle',
+    DESKTOP_INVALID: 'hostLibrary.invalidDesktop',
     HOST_IMPORT_VERSION: 'hostLibrary.unsupportedVersion',
     HOST_IMPORT_TOO_LARGE: 'hostLibrary.importTooLarge',
   };

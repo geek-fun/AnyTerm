@@ -6,11 +6,13 @@ mod rdp;
 mod rtt;
 mod security;
 mod tiles;
+#[cfg(desktop)]
 mod windows;
 
 pub(crate) use profiles::*;
 pub(crate) use rdp::devices::*;
 pub(crate) use rdp::files::*;
+#[cfg(desktop)]
 pub(crate) use windows::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -664,6 +666,18 @@ impl Session {
 pub(crate) struct Sessions(pub(crate) Mutex<HashMap<String, Session>>);
 
 impl Sessions {
+    #[cfg(target_env = "ohos")]
+    pub(crate) fn suspend_microphones(&self) {
+        if let Ok(map) = self.0.lock() {
+            for session in map.values().filter(|s| s.protocol == Protocol::Rdp) {
+                let tx = session.tx.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tx.send(vec![Input::Microphone { enabled: false }]).await;
+                });
+            }
+        }
+    }
+
     pub(crate) fn shutdown(&self) {
         if let Ok(mut map) = self.0.lock() {
             for session in map.values_mut() {
@@ -881,8 +895,13 @@ async fn run(
     }
 }
 
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 // Some desktop environments expose a file clipboard as a list of local paths
 // in text/plain too. A text-only share must never advertise those paths.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn desktop_read_text(
     state: State<'_, crate::terminal_clipboard::TerminalClipboard>,
@@ -914,7 +933,7 @@ pub(crate) async fn desktop_open(
     target: Target,
     output: Channel<Response>,
 ) -> std::result::Result<(), String> {
-    if !windows::valid_session_id(&id) {
+    if !valid_session_id(&id) {
         return Err("DESKTOP_WINDOW_INVALID".into());
     }
     let (tx, input) = mpsc::channel(32);
@@ -972,6 +991,10 @@ pub(crate) async fn desktop_open(
         if initial_view_only {
             target.folder = None;
             target.microphone = false;
+        }
+        #[cfg(target_env = "ohos")]
+        if target.microphone && target.profile.protocol == Protocol::Rdp {
+            crate::ohos::microphone().await?;
         }
         if !target.profile.id.is_empty() {
             let conn_id = target.profile.id.clone();
@@ -1121,6 +1144,7 @@ async fn set_view_only(
     Ok(enabled)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn desktop_attach_view(
     window: tauri::WebviewWindow,
@@ -1159,6 +1183,7 @@ pub(crate) async fn desktop_attach_view(
         .map_err(|_| CLOSED.to_owned())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) fn desktop_detach_view(
     sessions: State<'_, Sessions>,

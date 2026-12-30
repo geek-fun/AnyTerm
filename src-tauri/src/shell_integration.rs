@@ -265,6 +265,7 @@ pub(crate) fn redact_terminal_block(text: String) -> String {
     text[..text.floor_char_boundary(11 * 1024)].to_owned()
 }
 
+#[cfg(not(target_env = "ohos"))]
 #[tauri::command]
 pub(crate) fn request_terminal_notifications(app: tauri::AppHandle) -> Result<(), String> {
     use tauri_plugin_notification::{NotificationExt, PermissionState};
@@ -274,6 +275,7 @@ pub(crate) fn request_terminal_notifications(app: tauri::AppHandle) -> Result<()
     }
 }
 
+#[cfg(not(target_env = "ohos"))]
 #[tauri::command]
 pub(crate) fn notify_terminal_completion(
     app: tauri::AppHandle,

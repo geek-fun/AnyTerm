@@ -129,7 +129,7 @@
                 {{ $t('home.connectionMethods') }}
               </h3>
               <p
-                v-if="!touchTerminal && visibleConnections.length < 2"
+                v-if="supportsRemoteDesktop && visibleConnections.length < 2"
                 id="connections-help"
                 class="col-span-2 mt-1 text-xs text-muted-foreground"
               >
@@ -137,7 +137,7 @@
               </p>
             </div>
             <Button
-              v-if="touchTerminal"
+              v-if="!supportsRemoteDesktop"
               id="add-connection"
               type="button"
               variant="outline"
@@ -403,10 +403,13 @@
                         {{ $t('sshAuth.desktopOnly') }}
                       </p>
 
-                      <div
-                        v-if="!touchTerminal && conn.authMethod === 'keyFile'"
-                        class="grid gap-1"
+                      <p
+                        v-if="isOhos && conn.authMethod === 'keyFile'"
+                        class="text-xs text-muted-foreground"
                       >
+                        {{ $t('sshAuth.pickEachTime') }}
+                      </p>
+                      <div v-if="!sandboxed && conn.authMethod === 'keyFile'" class="grid gap-1">
                         <Label :for="`conn-key-file`">{{ $t('sshAuth.identityFile') }}</Label>
                         <div class="flex gap-2">
                           <Input
@@ -426,8 +429,19 @@
                         </div>
                       </div>
 
-                      <div v-if="!touchTerminal && conn.authMethod === 'agent'" class="grid gap-2">
-                        <div class="grid gap-1">
+                      <div
+                        v-if="(!sandboxed || isOhos) && conn.authMethod === 'agent'"
+                        class="grid gap-2"
+                      >
+                        <AgentKeys
+                          v-if="isOhos"
+                          :disabled="busy || loadingAgentKeys === conn.id"
+                          show-list
+                          @pending="agentBusy = $event"
+                          @loaded="conn.agentIdentity = $event"
+                          @refresh="loadAgentKeys(conn)"
+                        />
+                        <div v-else class="grid gap-1">
                           <Label for="conn-agent-socket">{{ $t('sshAuth.agentSocket') }}</Label>
                           <div class="flex gap-2">
                             <Input
@@ -496,15 +510,21 @@
                       >
                         <p class="text-xs font-medium">{{ $t('sshRoute.hostKey') }}</p>
                         <p class="break-all font-mono text-xs text-muted-foreground">
-                          {{ fingerprintByConn[conn.id] || $t('sshRoute.hostKeyFirstUse') }}
+                          {{
+                            fingerprintError ||
+                            fingerprint ||
+                            (fingerprint === null
+                              ? $t(sandboxed ? 'sshAuth.firstUse' : 'sshRoute.hostKeyFirstUse')
+                              : '')
+                          }}
                         </p>
                         <Button
-                          v-if="fingerprintByConn[conn.id]"
+                          v-if="fingerprint"
                           type="button"
                           variant="link"
                           size="sm"
                           class="h-auto justify-self-start p-0 text-xs"
-                          @click="unpinTargetConn = conn"
+                          @click="unpinTarget = trustTarget"
                         >
                           {{ $t('sshRoute.clearKey') }}
                         </Button>
@@ -1002,24 +1022,25 @@
     @close-auto-focus="returnFromKeychain"
   />
   <DestructiveConfirmDialog
-    :open="Boolean(unpinTargetConn)"
+    :open="Boolean(unpinTarget)"
     :loading="unpinning"
     :title="$t('sshRoute.clearKey')"
     :message="
-      unpinTargetConn
+      unpinTarget
         ? $t('sshRoute.clearKeyMessage', {
-            host: effectiveDestination(unpinTargetConn),
+            host: formatEndpoint(unpinTarget.host, unpinTarget.port),
           })
         : ''
     "
-    :detail="unpinTargetConn ? (fingerprintByConn[unpinTargetConn.id] ?? undefined) : undefined"
+    :detail="fingerprint ?? undefined"
     :confirm-label="$t('sshRoute.clearKey')"
-    @cancel="unpinTargetConn = null"
+    @cancel="unpinTarget = null"
     @confirm="confirmUnpinHostKey"
   />
 </template>
 
 <script setup lang="ts">
+import AgentKeys from './agent-keys.vue';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowDown,
@@ -1085,7 +1106,13 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { touchTerminal } from '@/composables/usePlatform';
+import {
+  isOhos,
+  supportsSshAuth,
+  sandboxed,
+  touchTerminal,
+  supportsRemoteDesktop,
+} from '@/composables/usePlatform';
 import {
   SecretType,
   sshAuthMethods,
@@ -1164,17 +1191,16 @@ const saveError = ref('');
 const fieldErrors = reactive<{ name?: string; address?: string }>({});
 const connectionErrors = reactive<Record<string, string>>({});
 const jumpSelection = reactive<Record<string, string>>({});
-const fingerprintByConn = reactive<Record<string, string | null>>({});
-const unpinTargetConn = ref<ConnectionRecord | null>(null);
+const fingerprint = ref<string | null>();
+const fingerprintError = ref('');
+const unpinTarget = shallowRef<{ host: string; port: number } | null>(null);
 const lastRemoved = ref<{ conn: ConnectionRecord; index: number } | null>(null);
 const pendingKeychainConnId = ref<string | null>(null);
 const agentKeysByConn = reactive<Record<string, AgentIdentity[]>>({});
 const loadingAgentKeys = ref<string | null>(null);
 
 const isUnsupportedMobileAuth = (conn: ConnectionRecord) =>
-  touchTerminal &&
-  conn.protocol === 'ssh' &&
-  (conn.authMethod === 'agent' || conn.authMethod === 'keyFile');
+  conn.protocol === 'ssh' && !supportsSshAuth(conn.authMethod);
 const hasUnsupportedMobileAuth = computed(() =>
   draft.value.connections.some(isUnsupportedMobileAuth),
 );
@@ -1207,12 +1233,9 @@ const onFormEnter = (event: KeyboardEvent) => {
   }
 };
 
-const busy = computed(() => saving.value || Boolean(testingConnId.value));
-const availableSshMethods = computed(() =>
-  touchTerminal
-    ? sshAuthMethods.filter(m => m !== 'agent' && m !== 'keyFile')
-    : [...sshAuthMethods],
-);
+const agentBusy = ref(false);
+const busy = computed(() => agentBusy.value || saving.value || Boolean(testingConnId.value));
+const availableSshMethods = sshAuthMethods.filter(supportsSshAuth);
 const existingGroups = computed(() =>
   Array.from(
     new Set(
@@ -1225,7 +1248,7 @@ const passwordKeychains = computed(() =>
 );
 
 const visibleConnections = computed(() =>
-  draft.value.connections.filter(conn => !touchTerminal || conn.protocol === 'ssh'),
+  draft.value.connections.filter(conn => supportsRemoteDesktop || conn.protocol === 'ssh'),
 );
 const activeSsh = computed(() =>
   visibleConnections.value.find(c => c.id === expandedId.value && c.protocol === 'ssh'),
@@ -1440,8 +1463,6 @@ const revealConnection = (id: string | null, field?: string) => {
   sshSubTab.value = 'login';
   showDesktopOptions.value = false;
   testStatus.value = '';
-  const conn = draft.value.connections.find(item => item.id === id);
-  if (conn?.protocol === 'ssh' && isSavedConnection(conn.id)) void loadHostFingerprint(conn);
 };
 
 const focusConnection = (conn: ConnectionRecord) =>
@@ -1493,33 +1514,50 @@ const toggleExpand = (connId: string) => {
   revealConnection(expandedId.value === connId ? null : connId);
 };
 
-const loadHostFingerprint = async (conn: ConnectionRecord) => {
-  const host = effectiveHostAddress(draft.value.address, conn);
-  if (!host || !conn.port) return;
+// Trust follows the draft endpoint, even when a saved connection keeps its ID.
+const trustTarget = computed(() => {
+  const conn = activeSsh.value;
+  if (!show.value || !conn || !isSavedConnection(conn.id)) return null;
+  const host = conn.hostOverride?.trim() || draft.value.address.trim();
+  const port = Number(conn.port);
+  return host && Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+});
+let fingerprintRequest = 0;
+const loadHostFingerprint = async () => {
+  const target = trustTarget.value;
+  const request = ++fingerprintRequest;
+  fingerprint.value = undefined;
+  fingerprintError.value = '';
+  if (!target) return;
   try {
-    fingerprintByConn[conn.id] = await invoke<string | null>('ssh_host_fingerprint', {
-      host,
-      port: conn.port,
-    });
+    const key = await invoke<string | null>('ssh_host_fingerprint', target);
+    if (request === fingerprintRequest) fingerprint.value = key;
   } catch {
-    fingerprintByConn[conn.id] = null;
+    if (request === fingerprintRequest) fingerprintError.value = t('sshRoute.trustError');
   }
 };
+watch(
+  trustTarget,
+  () => {
+    unpinTarget.value = null;
+    void loadHostFingerprint();
+  },
+  { flush: 'sync' },
+);
 
 const unpinning = ref(false);
 const confirmUnpinHostKey = async () => {
-  const conn = unpinTargetConn.value;
-  if (!conn || unpinning.value) return;
+  const target = unpinTarget.value;
+  if (!target || target !== trustTarget.value || unpinning.value) return;
   unpinning.value = true;
-  const host = effectiveHostAddress(draft.value.address, conn);
   try {
-    await invoke('unpin_ssh_host', { host, port: conn.port });
-    fingerprintByConn[conn.id] = null;
+    await invoke('unpin_ssh_host', target);
+    if (target === trustTarget.value) await loadHostFingerprint();
   } catch (failure) {
-    saveError.value = sshErrorText(failure, t);
+    if (target === trustTarget.value) saveError.value = sshErrorText(failure, t);
   } finally {
     unpinning.value = false;
-    unpinTargetConn.value = null;
+    unpinTarget.value = null;
   }
 };
 
@@ -1638,6 +1676,7 @@ const testSshConn = async (conn: ConnectionRecord) => {
     if (currentTest === auth) {
       currentTest = undefined;
       testingConnId.value = null;
+      void loadHostFingerprint();
       await nextTick();
       if (
         show.value &&
@@ -1689,7 +1728,7 @@ const validateDraft = (): boolean => {
     if (conn.protocol !== 'ssh') continue;
     if (!connectionAccount(conn, secretStore.secrets))
       return invalidConnection(conn, t('home.usernameRequired'), 'conn-user-' + conn.id);
-    if (conn.authMethod === 'keyFile' && !conn.identityFile?.trim())
+    if (!isOhos && conn.authMethod === 'keyFile' && !conn.identityFile?.trim())
       return invalidConnection(conn, t('sshAuth.keyFileInvalid'), 'conn-key-file');
     if (conn.authMethod === 'savedKey' && !conn.secretId)
       return invalidConnection(conn, t('sessions.credentialMissing'), 'conn-keychain');
@@ -1852,10 +1891,6 @@ const open = (
       (!phone.value && !showOrg.value && visibleConnections.value.length === 1
         ? visibleConnections.value[0].id
         : null);
-    if (expandedId.value) {
-      const expandedConn = draft.value.connections.find(c => c.id === expandedId.value);
-      if (expandedConn?.protocol === 'ssh') void loadHostFingerprint(expandedConn);
-    }
   } else {
     editingExisting.value = false;
     originalHost.value = null;
@@ -1871,7 +1906,7 @@ const open = (
     expandedId.value = null;
   }
 
-  if (options?.addProtocol && (!touchTerminal || options.addProtocol === 'ssh')) {
+  if (options?.addProtocol && (supportsRemoteDesktop || options.addProtocol === 'ssh')) {
     addConnection(options.addProtocol);
   }
   void loadAssistantProvider().catch(() => {});

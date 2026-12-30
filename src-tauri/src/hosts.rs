@@ -83,7 +83,7 @@ fn resolve_chain(
     let mut hops: Vec<HostCredentials> = chain
         .into_iter()
         .map(|saved| {
-            #[cfg(mobile)]
+            #[cfg(all(mobile, not(target_env = "ohos")))]
             if matches!(
                 saved.auth_method,
                 storage::AuthMethod::Agent | storage::AuthMethod::KeyFile
