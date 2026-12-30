@@ -28,6 +28,10 @@ dist-ssr
 /test-results/
 /playwright-report/
 
+# Generated release files
+/release-notes.md
+/updater-config.local.json
+
 # Local configuration and signing material
 .env
 .env.*
