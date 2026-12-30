@@ -122,7 +122,7 @@ export const createVncPresenter = (canvas: HTMLCanvasElement) => {
     return ctx;
   };
   let ctx = context(canvas);
-  let clock = canvas.ownerDocument.defaultView ?? window;
+  let clock: Window = window;
   let pending: ReturnType<typeof drawFrame> | undefined;
   let request: number | undefined;
   const present = () => {
@@ -150,7 +150,11 @@ export const createVncPresenter = (canvas: HTMLCanvasElement) => {
           bottom: Math.max(pending.bottom, dirty.bottom),
         }
       : dirty;
-    request ??= clock.requestAnimationFrame(present);
+    if (request === undefined) {
+      // Teleport can bind the canvas before moving it out of the closing window.
+      clock = canvas.ownerDocument.defaultView ?? window;
+      request = clock.requestAnimationFrame(present);
+    }
   };
   const cancel = () => {
     if (request !== undefined) clock.cancelAnimationFrame(request);
@@ -163,7 +167,6 @@ export const createVncPresenter = (canvas: HTMLCanvasElement) => {
     surface.height = back.height;
     canvas = surface;
     ctx = context(surface);
-    clock = surface.ownerDocument.defaultView ?? window;
     ctx.drawImage(back, 0, 0);
   };
   const dispose = () => {

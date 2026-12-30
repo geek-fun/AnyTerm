@@ -385,6 +385,11 @@ for (const [family, protocol, width] of [
         await expect.poll(() => pixel(page)).toEqual([red, 133, 119, 255]);
         await page.bringToFront();
         await expect(keyboard).toBeEnabled();
+        // The restored surface must keep rendering after the child stops its animation clock.
+        await page.evaluate(() =>
+          window.anytermFixture.desktopPacket([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 52, 87, 190, 255]),
+        );
+        await expect.poll(() => pixel(page)).toEqual([52, 87, 190, 255]);
       }
     }
     const fullscreen = page.getByRole('button', { name: 'Full screen', exact: true });
