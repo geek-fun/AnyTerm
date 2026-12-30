@@ -57,11 +57,21 @@ pub(super) fn current<'a>(vault: &'a Vault, handle: &str) -> Result<&'a Session,
 
 pub(super) struct Plan {
     pub(super) handle: String,
-    pub(super) checked: Instant,
+    checked: Instant,
     pub(super) expiry: Option<String>,
 }
 
 impl Plan {
+    pub(super) const ENDPOINT: &'static str = "/api/v1/entitlements";
+
+    pub(super) fn from_entitlements(handle: &str, data: &Value) -> Self {
+        Self {
+            handle: handle.into(),
+            checked: Instant::now(),
+            expiry: data["ultimateExpiresAt"].as_str().map(String::from),
+        }
+    }
+
     pub(super) fn fresh(&self) -> bool {
         self.fresh_at(Instant::now())
     }
@@ -346,6 +356,23 @@ mod tests {
             assert!(flow.pending_at(&id, deadline).is_err());
             assert!(flow.pending.is_none());
         }
+    }
+
+    #[test]
+    fn mobile_plan_reads_ultimate_expiry_from_account_entitlements() {
+        assert_eq!(Plan::ENDPOINT, "/api/v1/entitlements");
+        let expiry = "2100-01-01T00:00:00.000Z";
+        let paid = Plan::from_entitlements("current", &json!({"ultimateExpiresAt": expiry}));
+        assert!(paid.active());
+        assert_eq!(paid.handle, "current");
+        assert_eq!(paid.expiry.as_deref(), Some(expiry));
+
+        let free = Plan::from_entitlements(
+            "current",
+            &json!({"ultimateExpiresAt": null, "versionLockHorizon": expiry}),
+        );
+        assert!(!free.active());
+        assert_eq!(free.expiry, None);
     }
 
     #[test]
