@@ -5,7 +5,7 @@ pub(crate) mod files;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod loopback;
 mod microphone;
-#[cfg(target_env = "ohos")]
+#[cfg(any(test, target_env = "ohos"))]
 mod ohos_audio;
 mod platform;
 use devices::Devices;

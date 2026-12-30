@@ -67,6 +67,7 @@ export const installDesktopFixture = ({
   importArchive = null as unknown,
   importWithJump = false,
   echoTerminalInput = false,
+  mcpListening = true,
   localCursorReport = false,
   monitoringHosts = 0,
   backgroundJob = false,
@@ -656,7 +657,7 @@ export const installDesktopFixture = ({
   const mcpStatus = () => ({
     revision,
     access,
-    port: access.enabled ? 9122 : null,
+    port: access.enabled && mcpListening ? 9122 : null,
     shared: Array.from(sharedMcpSessions),
     requests,
   });

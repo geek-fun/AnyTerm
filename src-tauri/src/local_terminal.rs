@@ -1,5 +1,7 @@
 #[cfg(target_env = "ohos")]
 mod embedded;
+#[cfg(any(test, target_env = "ohos"))]
+mod pending_input;
 #[cfg(not(target_env = "ohos"))]
 mod shells;
 #[cfg(target_env = "ohos")]

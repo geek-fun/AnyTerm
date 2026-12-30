@@ -15,8 +15,19 @@ use std::{
     },
 };
 
+#[cfg(target_env = "ohos")]
+use crate::ohos::foreground;
+#[cfg(not(target_env = "ohos"))]
+use tests::{anyterm_start_audio, anyterm_stop_audio, foreground};
+
+#[cfg(target_env = "ohos")]
 extern "C" {
-    fn anyterm_start_audio(id: usize, input: i32, rate: i32, channels: i32) -> *mut c_void;
+    fn anyterm_start_audio(
+        context: *mut c_void,
+        input: i32,
+        rate: i32,
+        channels: i32,
+    ) -> *mut c_void;
     fn anyterm_stop_audio(stream: *mut c_void, input: i32);
 }
 
@@ -45,7 +56,7 @@ impl Stream {
         // SAFETY: The callback context is only used as an integer lookup key.
         let handle = unsafe {
             anyterm_start_audio(
-                id,
+                id as *mut c_void,
                 input.into(),
                 format.n_samples_per_sec as i32,
                 format.n_channels.into(),
@@ -79,23 +90,21 @@ fn buffer(id: usize) -> Option<Buffer> {
     STREAMS.try_lock().ok()?.get(&id).cloned()
 }
 
-fn append(buffer: &Buffer, data: &[u8]) {
-    if let Ok(mut queue) = buffer.try_lock() {
-        if queue.len() + data.len() <= LIMIT {
-            queue.extend(data);
-        }
+fn append(queue: &mut VecDeque<u8>, data: &[u8]) {
+    if data.len() <= LIMIT - queue.len() {
+        queue.extend(data);
     }
 }
 
 #[no_mangle]
-unsafe extern "C" fn anyterm_render(id: usize, data: *mut u8, length: i32) {
+unsafe extern "C" fn anyterm_render(context: *mut c_void, data: *mut c_void, length: i32) {
     if data.is_null() || length <= 0 {
         return;
     }
     // SAFETY: OHAudio supplies the writable callback buffer for this call only.
-    let output = unsafe { std::slice::from_raw_parts_mut(data, length as usize) };
+    let output = unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), length as usize) };
     output.fill(0);
-    if let Some(queue) = buffer(id) {
+    if let Some(queue) = buffer(context as usize) {
         if let Ok(mut queue) = queue.try_lock() {
             let count = output.len().min(queue.len());
             for (dest, byte) in output.iter_mut().zip(queue.drain(..count)) {
@@ -106,15 +115,17 @@ unsafe extern "C" fn anyterm_render(id: usize, data: *mut u8, length: i32) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn anyterm_capture(id: usize, data: *const u8, length: i32) {
-    if data.is_null() || length <= 0 || !crate::ohos::foreground() {
+unsafe extern "C" fn anyterm_capture(context: *mut c_void, data: *const c_void, length: i32) {
+    if data.is_null() || length <= 0 || !foreground() {
         return;
     }
-    if let Some(queue) = buffer(id) {
-        // SAFETY: The bytes are copied before returning the borrowed buffer to OHAudio.
-        append(&queue, unsafe {
-            std::slice::from_raw_parts(data, length as usize)
-        });
+    if let Some(queue) = buffer(context as usize) {
+        if let Ok(mut queue) = queue.try_lock() {
+            // SAFETY: The bytes are copied before returning the borrowed buffer to OHAudio.
+            append(&mut queue, unsafe {
+                std::slice::from_raw_parts(data.cast::<u8>(), length as usize)
+            });
+        }
     }
 }
 
@@ -165,10 +176,14 @@ impl RdpsndClientHandler for RdpsndBackend {
     }
     fn wave(&mut self, format: &AudioFormat, _: u32, data: Cow<'_, [u8]>) {
         if self.0.as_ref().is_none_or(|s| &s.format != format) {
+            self.close();
             self.0 = Stream::start(format, false);
         }
         if let Some(stream) = &self.0 {
-            append(&stream.buffer, &data);
+            // Only the OHAudio callbacks have a real-time deadline.
+            if let Ok(mut queue) = stream.buffer.lock() {
+                append(&mut queue, &data);
+            }
         }
     }
     fn set_volume(&mut self, _: VolumePdu) {}
@@ -204,7 +219,7 @@ impl RdpeaiCaptureHandler for RdpeaiCaptureBackend {
         mut sink: AudioPacketSink,
     ) -> i32 {
         self.close();
-        if !(1..=LIMIT).contains(&size) || !crate::ohos::foreground() {
+        if !(1..=LIMIT).contains(&size) || !foreground() {
             return -1;
         }
         let Some(stream) = Stream::start(encode, true) else {
@@ -226,7 +241,7 @@ impl RdpeaiCaptureHandler for RdpeaiCaptureBackend {
                     (q.len() >= size).then(|| q.drain(..size).collect::<Vec<_>>())
                 });
                 if let Some(data) = data {
-                    if crate::ohos::foreground() {
+                    if foreground() {
                         sink(data);
                     }
                 } else {
@@ -250,5 +265,93 @@ impl RdpeaiCaptureHandler for RdpeaiCaptureBackend {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+impl Drop for RdpeaiCaptureBackend {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(all(test, not(target_env = "ohos")))]
+mod tests {
+    use super::*;
+
+    static AUDIO_TEST: Mutex<()> = Mutex::new(());
+    static RENDERERS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn foreground() -> bool {
+        true
+    }
+
+    pub(super) unsafe fn anyterm_start_audio(
+        context: *mut c_void,
+        input: i32,
+        _: i32,
+        _: i32,
+    ) -> *mut c_void {
+        if input == 0 {
+            assert_eq!(RENDERERS.fetch_add(1, Ordering::SeqCst), 0);
+        }
+        context
+    }
+
+    pub(super) unsafe fn anyterm_stop_audio(_: *mut c_void, input: i32) {
+        if input == 0 {
+            assert_eq!(RENDERERS.fetch_sub(1, Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn switching_pcm_formats_closes_the_old_renderer_and_preserves_wave_data() {
+        let _guard = AUDIO_TEST.lock().unwrap();
+        let mut player = RdpsndBackend::new();
+        let formats = player.choose_formats(supported());
+        player.wave(&formats[0], 0, Cow::Borrowed(&[1, 2, 3, 4]));
+        let old = player.0.as_ref().unwrap().id;
+        player.wave(&formats[1], 0, Cow::Borrowed(&[5, 6]));
+        let stream = player.0.as_ref().unwrap();
+        assert!(!STREAMS.lock().unwrap().contains_key(&old));
+        let mut output = [0xffu8; 4];
+        // SAFETY: The simulated callback receives the whole writable array.
+        unsafe { anyterm_render(stream.id as *mut _, output.as_mut_ptr().cast(), 4) }
+        assert_eq!(output, [5, 6, 0, 0]);
+        drop(player);
+        assert_eq!(RENDERERS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn dropping_capture_revokes_the_callback_and_joins_the_worker() {
+        let _guard = AUDIO_TEST.lock().unwrap();
+        let mut mic = RdpeaiCaptureBackend::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let format = &supported()[0];
+        assert_eq!(
+            mic.open(
+                format,
+                format,
+                4,
+                Box::new(move |data| tx.send(data).unwrap())
+            ),
+            0
+        );
+        let stream = mic.stream.as_ref().unwrap();
+        let id = stream.id;
+        let input = [1u8, 2, 3, 4];
+        // Seed the worker deterministically. A real-time callback can skip a busy buffer.
+        append(&mut stream.buffer.lock().unwrap(), &input);
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            input
+        );
+        drop(mic);
+        assert!(!STREAMS.lock().unwrap().contains_key(&id));
+        // SAFETY: A late callback borrows the array for this call only.
+        unsafe { anyterm_capture(id as *mut _, input.as_ptr().cast(), 4) }
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 }

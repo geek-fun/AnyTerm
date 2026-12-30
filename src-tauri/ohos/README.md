@@ -39,9 +39,16 @@ The platform-specific Tauri revision and the [Stronghold](nix-compat/src/lib.rs)
 stay out of desktop and mobile dependency resolution. The SDK supplies the
 archiver and linker for native dependencies, including libsodium.
 
+Use a numeric `X.Y.Z` version for HAP and APP builds. The package code is
+`X * 10000 + Y * 100 + Z`, so each of the last two components must fit in
+two digits. The build and package checker reject prerelease suffixes to
+avoid assigning the same code to a prerelease and its final release.
+
 Open [app](app) in DevEco Studio after the first build. The entry module
-enables DOM storage in the local copy of the pinned ArkWeb component.
-Recheck cold-start preferences when updating that dependency. Regenerate
+enables DOM storage, child windows and file drops in the local copy of the
+pinned ArkWeb component. When updating it, review the original WebBuilder
+before updating the digest in [hvigorfile.ts](app/entry/hvigorfile.ts).
+Recheck cold-start preferences, detached desktops and file drops. Regenerate
 assets with the npm command after Vue, Rust or metadata changes.
 
 ## Emulator checks

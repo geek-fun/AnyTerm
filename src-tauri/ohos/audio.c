@@ -3,7 +3,7 @@
 #include <ohaudio/native_audiocapturer.h>
 #include <ohaudio/native_audiorenderer.h>
 
-extern void anyterm_capture(void *context, void *data, int32_t length);
+extern void anyterm_capture(void *context, const void *data, int32_t length);
 extern void anyterm_render(void *context, void *data, int32_t length);
 
 static void capture(OH_AudioCapturer *stream, void *context, void *data, int32_t length) {

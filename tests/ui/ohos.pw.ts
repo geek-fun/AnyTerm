@@ -288,7 +288,11 @@ for (const [family, protocol, width] of [
       window.anytermFixture.desktopPacket([1, 5, 0, 3, 32]);
       window.anytermFixture.desktopPacket([4, 1]);
     });
-    await page.getByRole('button', { name: 'Remote keyboard' }).click();
+    const keyboard = page.getByRole('button', { name: 'Remote keyboard' });
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(keyboard).toBeDisabled();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await keyboard.press('Enter');
     await page.getByRole('textbox', { name: 'Remote keyboard' }).fill('中');
     await page.getByRole('button', { name: 'Send text' }).click();
     await expect(page.getByRole('textbox', { name: 'Remote keyboard' })).toBeFocused();
@@ -310,19 +314,46 @@ for (const [family, protocol, width] of [
       );
     await page.keyboard.press('Escape');
     await expect(page.getByRole('textbox', { name: 'Remote keyboard' })).toBeHidden();
-    if (family === '2in1') {
+    if (family !== 'phone') {
       await page.evaluate(() =>
         window.anytermFixture.desktopPacket([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 27, 133, 119, 255]),
       );
       await expect.poll(() => pixel(page)).toEqual([27, 133, 119, 255]);
       for (const mode of ['Move to window', 'Mini window']) {
+        const red = mode === 'Move to window' ? 81 : 120;
+        await page.evaluate(value => {
+          // Deliver a delta during the DOM move, before any nextTick snapshot can overwrite it.
+          const canvas = document.querySelector('canvas[data-desktop-input]')!;
+          const observer = new MutationObserver(() => {
+            if (document.contains(canvas)) return;
+            observer.disconnect();
+            window.anytermFixture.desktopPacket([
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              1,
+              value,
+              133,
+              119,
+              255,
+            ]);
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+        }, red);
         await page.getByRole('button', { name: 'Desktop controls' }).click();
         const pending = page.waitForEvent('popup');
         await page.getByRole('button', { name: mode, exact: true }).click();
         const child = await pending;
         const surface = child.locator('canvas[data-desktop-input]');
         await expect(surface).toBeVisible();
-        await expect.poll(() => pixel(child)).toEqual([27, 133, 119, 255]);
+        await expect.poll(() => pixel(child)).toEqual([red, 133, 119, 255]);
+        await expect(keyboard).toHaveCount(0);
         await surface.press('b');
         await expect
           .poll(events)
@@ -330,7 +361,9 @@ for (const [family, protocol, width] of [
         if (mode === 'Mini window') await child.close();
         else await child.getByRole('button', { name: 'Return to workspace' }).click();
         await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
-        await expect.poll(() => pixel(page)).toEqual([27, 133, 119, 255]);
+        await expect.poll(() => pixel(page)).toEqual([red, 133, 119, 255]);
+        await page.bringToFront();
+        await expect(keyboard).toBeEnabled();
       }
     }
     const fullscreen = page.getByRole('button', { name: 'Full screen', exact: true });
@@ -469,6 +502,17 @@ test('HarmonyOS loads an in-memory agent identity without exposing a socket or k
   expect(request).toMatchObject({
     args: { authMethod: 'agent', agentIdentity: 'SHA256:fixture', secretId: null },
   });
+});
+
+test('HarmonyOS keeps MCP setup unavailable until the listener has a port', async ({ page }) => {
+  await page.addInitScript(() => (window.__ANYTERM_OHOS__ = '2in1'));
+  await page.addInitScript(installDesktopFixture, { mcpListening: false });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: 'Client access' }).click();
+  await page.getByRole('checkbox', { name: 'Enable local MCP clients' }).check();
+  await expect(page.getByRole('button', { name: 'Copy bearer token' })).toBeDisabled();
+  await expect(page.getByText(/http:\/\/127\.0\.0\.1:/)).toHaveCount(0);
 });
 
 for (const family of ['2in1', 'tablet', 'phone'] as const) {

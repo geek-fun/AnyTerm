@@ -1,8 +1,8 @@
 //! Some application sandboxes expose neither PTYs nor an executable shell.
 //! Keep xterm, recording, session ownership and cancellation on the same IPC path.
 use super::{
-    shells, terminal_context, AppHandle, Channel, CloseSignal, Engine, Master, Recorder, Session,
-    Sessions, POLL_INTERVAL, STANDARD,
+    pending_input::PendingInput, shells, terminal_context, AppHandle, Channel, CloseSignal, Engine,
+    Master, Recorder, Session, Sessions, POLL_INTERVAL, STANDARD,
 };
 use bashkit::{
     terminal::{Terminal, TerminalSize, TerminalStatus},
@@ -41,7 +41,7 @@ fn builder(deadline: Duration) -> BashBuilder {
 }
 
 enum Event {
-    Data(Vec<u8>, mpsc::SyncSender<usize>),
+    Data(PendingInput),
     Resize(TerminalSize),
 }
 
@@ -64,9 +64,12 @@ impl Input {
 
 impl Write for Input {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.is_empty() {
+            return Ok(0);
+        }
         let count = data.len().min(16 * 1024);
         let (ack, result) = mpsc::sync_channel(1);
-        self.send(Event::Data(data[..count].to_vec(), ack))?;
+        self.send(Event::Data(PendingInput(data[..count].to_vec(), ack)))?;
         // Write::write_all retries a partial write. Never discard the tail of a
         // paste or substitute an interrupt if the terminal input buffer fills.
         result.recv().map_err(|_| io::ErrorKind::BrokenPipe.into())
@@ -105,6 +108,7 @@ pub(super) fn open(
     sessions.reserve(id.clone(), session.clone())?;
     tauri::async_runtime::spawn(async move {
         let mut idle = false;
+        let mut pending = None;
         let mut tick = tokio::time::interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -115,11 +119,9 @@ pub(super) fn open(
                         break;
                     }
                 }
-                event = events.recv() => {
+                event = events.recv(), if pending.is_none() => {
                     match event {
-                        Some(Event::Data(bytes, ack)) => {
-                            let _ = ack.send(terminal.send(&bytes));
-                        }
+                        Some(Event::Data(chunk)) => pending = Some(chunk),
                         Some(Event::Resize(size)) => terminal.resize(size),
                         None => break,
                     }
@@ -129,6 +131,12 @@ pub(super) fn open(
                     idle = true;
                     terminal.take_transcript();
                     done = matches!(status, TerminalStatus::Exited(_));
+                }
+            }
+            if !done {
+                if let Some(chunk) = pending.take() {
+                    pending = chunk.submit(|bytes| terminal.send(bytes));
+                    idle = false;
                 }
             }
             let bytes = terminal.take_output();
@@ -143,6 +151,8 @@ pub(super) fn open(
                 break;
             }
         }
+        // Wake a blocked writer before close_pty takes its mutex.
+        drop(pending);
         drop(events);
         session.close_pty();
         sessions.remove(&id);

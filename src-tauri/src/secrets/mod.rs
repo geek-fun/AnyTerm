@@ -250,7 +250,9 @@ impl Keychain for OsKeychain {
 impl Keychain for OsKeychain {
     fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let key = Zeroizing::new(crate::ohos::asset(&self.0, "read").map_err(|_| KEYCHAIN)?);
+        let key = Zeroizing::new(
+            crate::ohos::asset(&self.0, crate::ohos_bridge::Asset::Read).map_err(|_| KEYCHAIN)?,
+        );
         if key.is_empty() {
             return Ok(None);
         }
@@ -264,13 +266,13 @@ impl Keychain for OsKeychain {
     fn save(&self, key: &[u8]) -> Result<()> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let encoded = Zeroizing::new(STANDARD.encode(key));
-        crate::ohos::asset(&self.0, &encoded)
+        crate::ohos::asset(&self.0, crate::ohos_bridge::Asset::Write(&encoded))
             .map(|_| ())
             .map_err(|_| KEYCHAIN)
     }
 
     fn remove(&self) -> Result<()> {
-        crate::ohos::asset(&self.0, "clear")
+        crate::ohos::asset(&self.0, crate::ohos_bridge::Asset::Clear)
             .map(|_| ())
             .map_err(|_| KEYCHAIN)
     }

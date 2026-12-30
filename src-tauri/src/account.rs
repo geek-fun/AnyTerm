@@ -268,7 +268,7 @@ async fn save_lease(app: &AppHandle, token: Option<String>) -> Result<(), &'stat
 
 #[cfg(target_env = "ohos")]
 async fn load_lease(_: &AppHandle) -> Result<Option<String>, &'static str> {
-    let value = crate::ohos::account_asset(KEYCHAIN_ACCOUNT, "read")
+    let value = crate::ohos::account_asset(KEYCHAIN_ACCOUNT, crate::ohos_bridge::Asset::Read)
         .await
         .map_err(|_| UNAVAILABLE)?;
     if value.is_empty() {
@@ -282,10 +282,10 @@ async fn load_lease(_: &AppHandle) -> Result<Option<String>, &'static str> {
 
 #[cfg(target_env = "ohos")]
 async fn save_lease(_: &AppHandle, token: Option<String>) -> Result<(), &'static str> {
-    let operation = token
-        .map(|token| format!("lease:{token}"))
-        .unwrap_or_else(|| "clear".into());
-    crate::ohos::account_asset(KEYCHAIN_ACCOUNT, &operation)
+    use crate::ohos_bridge::Asset;
+    let lease = token.map(|token| format!("lease:{token}"));
+    let operation = lease.as_deref().map_or(Asset::Clear, Asset::Write);
+    crate::ohos::account_asset(KEYCHAIN_ACCOUNT, operation)
         .await
         .map(|_| ())
         .map_err(|_| UNAVAILABLE)

@@ -1,4 +1,5 @@
 //! HarmonyOS host services. Only the typed commands below are exposed to ArkWeb.
+use crate::ohos_bridge::{wait_for_host, Asset};
 use napi_ohos::{
     bindgen_prelude::Promise,
     threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
@@ -242,12 +243,12 @@ async fn service(request: serde_json::Value, seconds: u64) -> Result<String, ()>
         .map_err(|_| ())?
 }
 
-// Only called from the storage worker. Never send the device key to the webview.
-pub fn asset(name: &str, operation: &str) -> Result<String, ()> {
-    tauri::async_runtime::block_on(service(
-        json!({"action":"asset","name":name,"value":operation}),
-        10,
-    ))
+fn asset_request(name: &str, operation: Asset<'_>) -> serde_json::Value {
+    json!({"action":"asset","name":name,"operation":operation})
+}
+
+pub(crate) fn asset(name: &str, operation: Asset<'_>) -> Result<String, ()> {
+    wait_for_host(service(asset_request(name, operation), 10))
 }
 
 // ArkUI asks synchronously whether the workspace will consume Back.
@@ -299,8 +300,8 @@ pub async fn open_ohos_link(target: Link) -> Result<(), String> {
     open_url(url).await
 }
 
-pub(crate) async fn account_asset(name: &str, operation: &str) -> Result<String, ()> {
-    service(json!({"action":"asset","name":name,"value":operation}), 10).await
+pub(crate) async fn account_asset(name: &str, operation: Asset<'_>) -> Result<String, ()> {
+    service(asset_request(name, operation), 10).await
 }
 
 // Only an active login can consume the one-time state. Never forward URLs to ArkWeb.
@@ -351,10 +352,8 @@ pub(crate) fn file_dialog(_: &AppHandle) -> FileDialog {
 
 impl FileDialog {
     pub fn add_filter(mut self, _: &str, extensions: &[&str]) -> Self {
-        self.suffixes = extensions
-            .iter()
-            .map(|suffix| format!(".{suffix}"))
-            .collect();
+        self.suffixes
+            .extend(extensions.iter().map(|suffix| format!(".{suffix}")));
         self
     }
 
@@ -369,7 +368,7 @@ impl FileDialog {
     fn pick(self, action: &str, multiple: bool) -> Option<Vec<PathBuf>> {
         let request =
             json!({"action":action,"name":self.name,"suffixes":self.suffixes,"multiple":multiple});
-        let result = tauri::async_runtime::block_on(service(request, 600)).ok()?;
+        let result = wait_for_host(service(request, 600)).ok()?;
         let paths: Vec<PathBuf> = serde_json::from_str(&result).ok()?;
         (!paths.is_empty() && paths.iter().all(|path| path.is_absolute())).then_some(paths)
     }

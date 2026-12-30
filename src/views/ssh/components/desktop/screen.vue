@@ -3,7 +3,14 @@ import { useDesktopPopup } from './useDesktopPopup';
 import { isOhos } from '@/composables/usePlatform';
 import { useVaultStore } from '@/store/vaultStore';
 import DesktopKeyboard from './keyboard.vue';
-import { computed, nextTick, ref, watch, useTemplateRef } from 'vue';
+import {
+  computed,
+  ref,
+  shallowRef,
+  watch,
+  useTemplateRef,
+  type ComponentPublicInstance,
+} from 'vue';
 import { useElementSize, useEventListener, useWindowFocus } from '@vueuse/core';
 import { invoke } from '@tauri-apps/api/core';
 import { useDisplays, type Display } from './display';
@@ -84,7 +91,7 @@ const emit = defineEmits<{
   'open-same-host': [kind: 'ssh' | 'add-ssh' | 'files' | 'monitoring'];
 }>();
 const { t, locale } = useLang();
-const canvas = useTemplateRef('canvas');
+const canvas = shallowRef<HTMLCanvasElement | null>(null);
 const viewport = useTemplateRef('viewport');
 const width = ref(1);
 const height = ref(1);
@@ -509,22 +516,21 @@ watch(
     if (!connected && canvas.value) init(1, 1);
   },
 );
-// An ArkWeb canvas keeps the compositor of the document that created its
-// drawing context. Rebind once per window move and keep the last frame even
-// when the remote peer sends only changed rectangles.
-watch(popup, async () => {
+// ArkWeb needs a new drawing context in the destination document. Keep
+// painting the old canvas until the replacement is mounted, then copy it
+// synchronously before exposing the new canvas to incoming frame deltas.
+const bindCanvas = (element: Element | ComponentPublicInstance | null) => {
+  if (!element || element === canvas.value) return;
+  const surface = element as HTMLCanvasElement;
   const previous = canvas.value;
-  if (!previous || !props.connected) return;
-  release();
-  const frame = previous.getContext('2d')?.getImageData(0, 0, previous.width, previous.height);
-  await nextTick();
-  const surface = canvas.value;
-  if (!frame || !surface || surface === previous || !props.connected) return;
-  surface.width = frame.width;
-  surface.height = frame.height;
-  surface.getContext('2d', { alpha: false })?.putImageData(frame, 0, 0);
-  if (interactive.value) surface.focus({ preventScroll: true });
-});
+  if (previous && props.connected) {
+    surface.width = previous.width;
+    surface.height = previous.height;
+    surface.getContext('2d', { alpha: false })?.drawImage(previous, 0, 0);
+  }
+  canvas.value = surface;
+};
+watch(popup, () => release(), { flush: 'sync' });
 const paint = (buffer: ArrayBuffer) => {
   const surface = canvas.value!;
   drawFrame(surface, buffer);
@@ -577,7 +583,7 @@ defineExpose({
           <div class="crop" :style="displaySize.box">
             <canvas
               :key="popup ? 'popup' : 'workspace'"
-              ref="canvas"
+              :ref="bindCanvas"
               :aria-label="$t('desktop.screen')"
               :aria-description="isViewOnly ? $t('desktop.viewOnlyActive') : $t('desktop.release')"
               data-desktop-input
@@ -636,7 +642,7 @@ defineExpose({
           </Button>
         </Teleport>
         <DesktopKeyboard
-          v-if="isOhos && !isViewOnly"
+          v-if="isOhos && !isViewOnly && !popup"
           :key="session"
           :active="foreground"
           :rdp="rdp"

@@ -4,14 +4,19 @@ import argparse
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = json.loads((ROOT / 'src-tauri/tauri.conf.json').read_text())['identifier']
 VERSION = json.loads((ROOT / 'package.json').read_text())['version']
+if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)', VERSION):
+    raise SystemExit('HarmonyOS packages require X.Y.Z with minor and patch in 0..99')
 major, minor, patch = map(int, VERSION.split('.'))
 CODE = major * 10000 + minor * 100 + patch
+if not 1 <= CODE <= 0x7fffffff:
+    raise SystemExit(f'HarmonyOS version code out of range for {VERSION}')
 LIB = 'libs/arm64-v8a/libanyterm_lib.so'
 
 

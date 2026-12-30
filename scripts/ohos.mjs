@@ -17,15 +17,12 @@ const generate = (name, content) => {
 };
 
 // Resolve the OHOS runtime in its own Cargo graph, using the shared source and dependencies.
-const manifest = readFileSync(join(native, 'Cargo.toml'), 'utf8')
-  .split(/(?=^\[\w)/m)
-  .filter(
-    section =>
-      /^\[(?:package|dependencies|features)\]/.test(section) ||
-      section.startsWith(
-        `[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]`,
-      ),
-  )
+const sections = readFileSync(join(native, 'Cargo.toml'), 'utf8').split(/(?=^\[\w)/m);
+// The shared transports are grouped with IronRDP. The order of platforms in cfg can change.
+const transports = sections.filter(s => s.startsWith('[target.') && /^\s*ironrdp\s*=/m.test(s));
+if (transports.length !== 1) throw new Error('Expected one shared IronRDP dependency table');
+const manifest = sections
+  .filter(s => /^\[(?:package|dependencies|features)\]/.test(s) || s === transports[0])
   .join('');
 const runtime = readFileSync(join(project, 'runtime.toml'), 'utf8');
 generate('Cargo.toml', `${manifest.trimEnd()}\n\n${runtime}`);
@@ -79,13 +76,15 @@ const run = (cmd, args, cwd, environment = env) => {
 };
 
 const assemble = () => {
-  const host = join(project, 'app');
   const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d?)\.(0|[1-9]\d?)$/.test(version))
+    throw new Error('HarmonyOS packages require X.Y.Z with minor and patch in 0..99');
   const [major, minor, patch] = version.split('.').map(Number);
   const versionCode = major * 10000 + minor * 100 + patch;
-  if (!Number.isInteger(versionCode) || minor > 99 || patch > 99)
-    throw new Error(`Cannot derive a HarmonyOS version code from ${version}`);
+  if (versionCode < 1 || versionCode > 0x7fffffff)
+    throw new Error(`HarmonyOS version code out of range for ${version}`);
 
+  const host = join(project, 'app');
   const media = join(host, 'AppScope', 'resources', 'base', 'media');
   const libs = join(host, 'entry', 'libs', 'arm64-v8a');
   mkdirSync(media, { recursive: true });

@@ -5,15 +5,10 @@ import { webview } from '@kit.ArkWeb'
 let serial = 0
 const children = new Map<string, DesktopWindow>()
 
-interface DisplayLayout {
-  primaryId: number
-  rects: number[][]
-}
-
-export async function displayLayout(): Promise<DisplayLayout> {
+export async function displayLayout(): Promise<number[][]> {
   const screens = await display.getAllDisplays()
   const primary = screens.find((item: display.Display) => item.sourceMode === display.DisplaySourceMode.MAIN)
-  if (!primary) return { primaryId: 0, rects: [] }
+  if (!primary) return []
   const rects: number[][] = []
   for (const item of screens) {
     if (item.id === primary.id || item.sourceMode === display.DisplaySourceMode.EXTEND) {
@@ -21,7 +16,7 @@ export async function displayLayout(): Promise<DisplayLayout> {
         item.width, item.height])
     }
   }
-  return { primaryId: primary.id, rects: rects }
+  return rects
 }
 
 // A tab can close or lock while the window manager is resizing the workspace.
@@ -45,8 +40,10 @@ export class DesktopPresentation {
 
   private async apply(mode: string): Promise<void> {
     const undo = this.restore
-    this.restore = undefined
-    if (undo) await undo()
+    if (undo) {
+      await undo()
+      this.restore = undefined
+    }
     if (mode === 'restore') return
     const win = this.stage.getMainWindowSync()
     const status = win.getWindowStatus()
@@ -61,30 +58,45 @@ export class DesktopPresentation {
       }
       return
     }
-    const layout = await displayLayout()
-    const screens = layout.rects
+    const screens = await displayLayout()
     if (screens.length < 2) throw new Error('Extended display unavailable')
     const left = Math.min(...screens.map(item => item[0]))
     const top = Math.min(...screens.map(item => item[1]))
     const width = Math.max(...screens.map(item => item[0] + item[2])) - left
     const height = Math.max(...screens.map(item => item[1] + item[3])) - top
-    if (maximized || full) await win.recover()
-    const before = win.getWindowProperties()
-    const rect = before.windowRect
+    let before: window.WindowProperties | undefined = undefined
     const restore = async (): Promise<void> => {
-      await win.resizeAsync(rect.width, rect.height)
-      await win.moveWindowToAsync(rect.left, rect.top, { displayId: before.displayId })
-      if (maximized) await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE)
-      if (full) await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE)
+      try {
+        if (before) {
+          const rect = before.windowRect
+          const global = before.globalDisplayRect
+          await win.resizeAsync(rect.width, rect.height)
+          // Pair each saved position with the API for its coordinate system.
+          if (global && global.width > 0 && global.height > 0) {
+            await win.moveWindowToGlobalDisplay(global.left, global.top)
+          } else {
+            await win.moveWindowToAsync(rect.left, rect.top, { displayId: before.displayId })
+          }
+        }
+      } finally {
+        if (maximized) await win.maximize(window.MaximizePresentation.EXIT_IMMERSIVE)
+        if (full) await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE)
+      }
     }
     try {
+      if (maximized || full) await win.recover()
+      before = win.getWindowProperties()
       await win.resizeAsync(width, height)
-      await win.moveWindowToAsync(left, top, { displayId: layout.primaryId })
+      await win.moveWindowToGlobalDisplay(left, top)
       const actual = win.getWindowProperties().windowRect
       if (actual.width !== width || actual.height !== height) throw new Error('Window size constrained')
       this.restore = restore
     } catch (_) {
-      await restore()
+      try {
+        await restore()
+      } catch (_) {
+        // Preserve the original span failure even if the display disappeared during rollback.
+      }
       throw new Error('Cannot span displays')
     }
   }

@@ -179,7 +179,9 @@
       </label>
       <template v-if="mcpState.access.enabled">
         <template v-if="isOhos">
-          <code class="select-text">http://127.0.0.1:{{ mcpState.port }}/mcp</code>
+          <code v-if="mcpState.port" class="select-text"
+            >http://127.0.0.1:{{ mcpState.port }}/mcp</code
+          >
           <p class="subtle">{{ $t('mcp.httpHint') }}</p>
           <Button size="sm" variant="outline" :disabled="busy || !mcpState.port" @click="copyToken">
             {{ $t('mcp.copyToken') }}

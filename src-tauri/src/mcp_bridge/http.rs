@@ -94,13 +94,32 @@ fn tool_result(response: Response) -> Value {
     json!({"content":[{"type":"text","text":text}],"isError":response.status != 200})
 }
 
-fn authenticated(app: &AppHandle, headers: &HeaderMap) -> bool {
-    let runtime = app.state::<Runtime>();
-    let inner = runtime.inner.lock().unwrap();
-    headers.get_all(header::AUTHORIZATION).iter().count() == 1 && is_authenticated(&inner, headers)
+fn validate_request(inner: &Mutex<Inner>, headers: &HeaderMap) -> Result<(), StatusCode> {
+    let inner = inner.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if headers.get_all(header::AUTHORIZATION).iter().count() != 1
+        || !is_authenticated(&inner, headers)
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    validate_version(headers)
 }
 
-fn unauthorized() -> HttpResponse {
+fn validate_version(headers: &HeaderMap) -> Result<(), StatusCode> {
+    let mut versions = headers.get_all("mcp-protocol-version").iter();
+    if versions
+        .next()
+        .is_some_and(|v| !VERSIONS.iter().any(|version| v == version))
+        || versions.next().is_some()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+fn rejection(status: StatusCode) -> HttpResponse {
+    if status != StatusCode::UNAUTHORIZED {
+        return status.into_response();
+    }
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -113,8 +132,8 @@ async fn end_session(
     Extension(clients): Extension<Clients>,
     headers: HeaderMap,
 ) -> HttpResponse {
-    if !authenticated(&app, &headers) {
-        return unauthorized();
+    if let Err(status) = validate_request(&app.state::<Runtime>().inner, &headers) {
+        return rejection(status);
     }
     match clients.resolve(&headers, true) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
@@ -128,14 +147,8 @@ async fn handle(
     mut headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> HttpResponse {
-    if !authenticated(&app, &headers) {
-        return unauthorized();
-    }
-    if headers
-        .get("mcp-protocol-version")
-        .is_some_and(|v| !VERSIONS.iter().any(|version| v == version))
-    {
-        return StatusCode::BAD_REQUEST.into_response();
+    if let Err(status) = validate_request(&app.state::<Runtime>().inner, &headers) {
+        return rejection(status);
     }
     if body["jsonrpc"] != "2.0" || !body["method"].is_string() {
         return error(&Value::Null, -32600, "Invalid request");
@@ -216,6 +229,34 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn version_is_optional_but_must_be_unique_and_supported() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(validate_version(&headers), Ok(()));
+        let key = "mcp-protocol-version";
+        headers.insert(key, VERSION.parse().unwrap());
+        assert_eq!(validate_version(&headers), Ok(()));
+        headers.append(key, VERSION.parse().unwrap());
+        assert_eq!(validate_version(&headers), Err(StatusCode::BAD_REQUEST));
+        headers.insert(key, "unknown".parse().unwrap());
+        assert_eq!(validate_version(&headers), Err(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn poisoned_state_fails_closed() {
+        let state = Arc::new(Mutex::new(Inner::default()));
+        let other = Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _guard = other.lock().unwrap();
+            panic!("simulated interrupted update");
+        })
+        .join();
+        assert_eq!(
+            validate_request(&state, &HeaderMap::new()),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+    }
+
     #[test]
     fn sessions_isolate_job_owners_and_revoke_immediately() {
         let _router = routes();

@@ -3,7 +3,7 @@ import { fileUri, picker } from '@kit.CoreFileKit'
 import { DesktopPresentation, displayLayout } from './DesktopWindows'
 import { notificationManager } from '@kit.NotificationKit'
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit'
-import { vaultAsset } from './VaultAsset'
+import { AssetOperation, vaultAsset } from './VaultAsset'
 
 export interface HostBridge {
   setServiceCallback(callback: ((request: string) => Promise<string>) | null): void
@@ -18,6 +18,7 @@ export interface HostBridge {
 
 interface Operation {
   action: string
+  operation?: AssetOperation
   name?: string
   value?: string
   suffixes?: string[]
@@ -52,19 +53,21 @@ async function pick(context: common.UIAbilityContext, op: Operation): Promise<st
   return JSON.stringify(uris.map((uri: string) => new fileUri.FileUri(uri).path))
 }
 
+let notificationId = Date.now() % 0x7fffffff
+
 export async function service(context: common.UIAbilityContext, request: string, presentation: DesktopPresentation): Promise<string> {
   try {
     const op = JSON.parse(request) as Operation
     switch (op.action) {
       case 'displays':
-        return JSON.stringify((await displayLayout()).rects)
+        return JSON.stringify(await displayLayout())
       case 'presentation':
         return await presentation.change(op.value ?? 'restore')
       case 'foldersAvailable':
         return canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection') ? 'true' : 'false'
       case 'asset':
-        if (!op.value || !op.name) throw new Error('Missing vault operation')
-        return await vaultAsset(op.value, op.name)
+        if (!op.operation || !op.name) throw new Error('Missing vault operation')
+        return await vaultAsset(op.operation, op.name)
       case 'microphone': {
         const permission = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(
           context, ['ohos.permission.MICROPHONE'])
@@ -96,8 +99,9 @@ export async function service(context: common.UIAbilityContext, request: string,
         await notificationManager.requestEnableNotification(context)
         return ''
       case 'notify':
+        notificationId = notificationId % 0x7fffffff + 1
         await notificationManager.publish({
-          id: 1,
+          id: notificationId,
           content: {
             notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
             normal: { title: 'AnyTerm', text: op.value ?? '' }

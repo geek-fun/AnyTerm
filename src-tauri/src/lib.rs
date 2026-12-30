@@ -49,6 +49,8 @@ mod mobile_trust;
 mod monitoring;
 #[cfg(target_env = "ohos")]
 mod ohos;
+#[cfg(any(test, target_env = "ohos"))]
+mod ohos_bridge;
 mod otp;
 mod port_forwarding;
 mod screen_lock;

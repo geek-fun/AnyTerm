@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { hapTasks } from '@ohos/hvigor-ohos-plugin'
@@ -33,15 +34,18 @@ const configureWorkspace = () => {
     .onDrop((event: DragEvent) => {
       AppStorage.get<Record<string, (e: DragEvent, phase: string) => void>>('anytermFiles')?.['drag'](event, 'drop')
     })`
-  if (contents.includes(enabled))
+  // Only transform the audited 0.4.0-beta.7 builder, including earlier local patch levels.
+  const previous = [enabled, windows, storage, anchor].find(block => contents.includes(block))
+  const original = previous ? contents.replace(previous, anchor) : contents
+  const digest = createHash('sha256').update(original).digest('hex')
+  if (!previous || digest !== 'e6775cb617ba9cc1840491888b5e44059e836e7f77852545acbc88f5cb2ef068')
+    throw new Error('Review the installed @ohos-rs/ability WebBuilder before applying the AnyTerm patch')
+  if (previous === enabled)
     return
-  if (!contents.includes(anchor))
-    throw new Error('Check DOM storage support in the installed @ohos-rs/ability WebBuilder')
 
   // Replace the local file without writing through an OHPM cache hard link.
   const temporary = `${source}.tmp`
-  const previous = [windows, storage, anchor].find(block => contents.includes(block))!
-  writeFileSync(temporary, contents.replace(previous, enabled))
+  writeFileSync(temporary, original.replace(anchor, enabled))
   renameSync(temporary, source)
 }
 

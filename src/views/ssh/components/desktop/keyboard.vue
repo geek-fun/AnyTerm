@@ -44,9 +44,14 @@ const copy = () => {
 };
 </script>
 <template>
-  <Popover v-model:open="open">
+  <Popover :open="active && open" @update:open="open = active && $event">
     <PopoverTrigger as-child>
-      <Button variant="ghost" size="icon-sm" :aria-label="$t('desktop.keyboard')">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        :disabled="!active"
+        :aria-label="$t('desktop.keyboard')"
+      >
         <Keyboard :size="16" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
