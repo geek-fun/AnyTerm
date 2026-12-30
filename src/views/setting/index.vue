@@ -105,17 +105,41 @@
           <h3>{{ $t('setting.version') }}</h3>
           <span class="setting-value">{{ appVersion }}</span>
         </div>
-        <AppUpdates v-if="!touchTerminal" />
+        <AppUpdates v-if="!sandboxed" />
         <div class="setting-row">
           <h3>{{ $t('setting.license') }}</h3>
           <span class="setting-value">Apache 2.0</span>
         </div>
         <div class="setting-row">
           <h3>{{ $t('setting.repository') }}</h3>
-          <Button variant="outline" class="gap-1.5" @click="openRepository">
-            {{ $t('aside.github') }} <ArrowUpRight :size="14" aria-hidden="true" />
+          <Button
+            variant="outline"
+            class="gap-1.5"
+            :aria-disabled="!!openingLink"
+            :pending="openingLink === 'repository'"
+            @click="openLink('repository')"
+          >
+            {{ $t('aside.github') }}
+            <Spinner v-if="openingLink === 'repository'" size="sm" />
+            <ArrowUpRight v-else :size="16" aria-hidden="true" />
           </Button>
         </div>
+        <div v-if="isOhos" class="setting-row">
+          <Button
+            v-for="target in legalLinks"
+            :key="target"
+            variant="outline"
+            class="gap-1.5"
+            :aria-disabled="!!openingLink"
+            :pending="openingLink === target"
+            @click="openLink(target)"
+          >
+            {{ $t('mobileAccount.' + target) }}
+            <Spinner v-if="openingLink === target" size="sm" />
+            <ArrowUpRight v-else :size="16" aria-hidden="true" />
+          </Button>
+        </div>
+        <p v-if="linkFailed" class="page-notice" role="alert">{{ $t('setting.linkFailed') }}</p>
       </template>
     </section>
   </section>
@@ -134,10 +158,11 @@ import {
   UserRound,
 } from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
-import { touchTerminal } from '@/composables/usePlatform';
-import { isTauri } from '@tauri-apps/api/core';
+import { isOhos, touchTerminal, sandboxed } from '@/composables/usePlatform';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { Label } from '@/components/ui/label';
 import { RadioGroup } from '@/components/ui/radio-group';
 import { RadioGroupIndicator, RadioGroupItem } from 'radix-vue';
@@ -211,7 +236,7 @@ const sections: readonly {
     id: 'account',
     title: 'account.title',
     showDescription: true,
-    description: touchTerminal ? 'account.mobileDescription' : 'account.description',
+    description: touchTerminal && !isOhos ? 'account.mobileDescription' : 'account.description',
     icon: UserRound,
   },
   { id: 'about', title: 'setting.about', description: 'setting.aboutDescription', icon: Info },
@@ -248,7 +273,23 @@ function setLanguage(value: unknown) {
   lang.global.locale.value = app.languageName;
 }
 
-const openRepository = () => openUrl('https://github.com/geek-fun/AnyTerm');
+const legalLinks = ['privacy', 'terms'] as const;
+type AboutLink = 'repository' | (typeof legalLinks)[number];
+const openingLink = ref<AboutLink>();
+const linkFailed = ref(false);
+const openLink = async (target: AboutLink) => {
+  if (openingLink.value) return;
+  openingLink.value = target;
+  linkFailed.value = false;
+  try {
+    if (isOhos) await invoke('open_ohos_link', { target });
+    else await openUrl('https://github.com/geek-fun/AnyTerm');
+  } catch {
+    linkFailed.value = true;
+  } finally {
+    openingLink.value = undefined;
+  }
+};
 </script>
 
 <style scoped>

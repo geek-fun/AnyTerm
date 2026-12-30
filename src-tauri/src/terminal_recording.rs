@@ -50,7 +50,7 @@ impl Recorder {
     async fn start(
         &self,
         #[cfg(desktop)] path: PathBuf,
-        #[cfg(mobile)] path: (AppHandle, tauri_plugin_fs::FilePath),
+        #[cfg(mobile)] path: (AppHandle, crate::mobile_files::FilePath),
         report_error: impl FnOnce() + Send + 'static,
     ) -> Result<(), &'static str> {
         let _lifecycle = self.lifecycle.lock().await;
@@ -160,7 +160,7 @@ impl Recorder {
 
 async fn recorder(app: &AppHandle, id: &str) -> Option<std::sync::Arc<Recorder>> {
     let recorder = app.state::<crate::SshSessions>().recorder(id).await;
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     let recorder = recorder.or_else(|| app.state::<crate::local_terminal::Sessions>().recorder(id));
     recorder
 }

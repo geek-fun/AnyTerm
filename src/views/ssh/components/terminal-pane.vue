@@ -159,7 +159,7 @@ import { terminalOptions, defaultAnsi } from '@/common/terminalDisplay';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as TerminalIcon, TextCursorInput } from 'lucide-vue-next';
 import { useVaultStore } from '@/store/vaultStore';
-import { isIPad, touchTerminal } from '@/composables/usePlatform';
+import { isTablet, touchTerminal } from '@/composables/usePlatform';
 import { commandHighlight } from './command-highlight';
 import CommandInput from './command-input.vue';
 import { bindTouchSelection } from './touch-selection';
@@ -219,7 +219,7 @@ const vault = useVaultStore();
 const container = ref<HTMLElement>();
 const mountPoint = ref<HTMLElement>();
 const editor = ref<InstanceType<typeof CommandInput>>();
-const commandMode = ref(touchTerminal && !isIPad);
+const commandMode = ref(touchTerminal && !isTablet);
 const keySlot = computed(() => (commandMode.value ? undefined : props.keyTarget));
 const draftTarget = computed(() => {
   const session = props.session;

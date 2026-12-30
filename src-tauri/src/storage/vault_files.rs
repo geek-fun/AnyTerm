@@ -1,9 +1,12 @@
 //! Recovery Key files stay in the native process. The webview only receives vault status.
 use super::*;
 use crate::host_transfer::file_dialog;
+#[cfg(mobile)]
+use crate::mobile_files::FilePath;
 use std::io::Read;
 #[cfg(desktop)]
 use std::io::Write;
+#[cfg(desktop)]
 use tauri_plugin_dialog::FilePath;
 
 const FILE_ERROR: &str = "VAULT_FILE_ERROR";

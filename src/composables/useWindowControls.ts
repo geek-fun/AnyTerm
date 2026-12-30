@@ -1,4 +1,4 @@
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed } from '@/composables/usePlatform';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
@@ -15,7 +15,7 @@ export const useWindowControls = () => {
   let unlistenResize: (() => void) | null = null;
 
   const refreshState = async () => {
-    if (!isTauri() || touchTerminal) return;
+    if (!isTauri() || sandboxed) return;
     try {
       const appWindow = getCurrentWindow();
       const [maximized, fullscreen] = await Promise.all([
@@ -30,23 +30,23 @@ export const useWindowControls = () => {
   };
 
   const minimize = () => {
-    if (!isTauri() || touchTerminal) return;
+    if (!isTauri() || sandboxed) return;
     return getCurrentWindow().minimize();
   };
 
   const toggleMaximize = () => {
-    if (!isTauri() || touchTerminal) return;
+    if (!isTauri() || sandboxed) return;
     return getCurrentWindow().toggleMaximize();
   };
 
   const close = () => {
-    if (!isTauri() || touchTerminal) return;
+    if (!isTauri() || sandboxed) return;
     return getCurrentWindow().close();
   };
 
   onMounted(async () => {
     await refreshState();
-    if (!isTauri() || touchTerminal) return;
+    if (!isTauri() || sandboxed) return;
     try {
       unlistenResize = await getCurrentWindow().onResized(() => {
         void refreshState();

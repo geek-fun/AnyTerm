@@ -16,7 +16,7 @@ use uuid::Uuid;
 #[cfg(desktop)]
 type LocalDocument = PathBuf;
 #[cfg(mobile)]
-type LocalDocument = tauri_plugin_fs::FilePath;
+type LocalDocument = crate::mobile_files::FilePath;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -352,8 +352,19 @@ fn paths_overlap(a: &str, b: &str) -> bool {
         || b.strip_prefix(a).is_some_and(|part| part.starts_with('/'))
 }
 
+fn saved_transfers(jobs: &[Job]) -> Vec<Job> {
+    // A quick connection has no saved ID. Keep its paths and endpoint in memory only.
+    jobs.iter()
+        .filter(|job| !job.host_id.is_empty())
+        .cloned()
+        .collect()
+}
+
 async fn persist(app: &AppHandle, jobs: &[Job]) -> Result<(), String> {
-    let jobs = jobs.to_vec();
+    let jobs = saved_transfers(jobs);
+    if jobs.is_empty() {
+        return Ok(());
+    }
     storage::blocking(app.clone(), |store| {
         let tx = store.db.transaction().map_err(|_| storage::DB_ERROR)?;
         for job in jobs {
@@ -519,16 +530,21 @@ pub(crate) async fn transfer_upload(
         .collect::<Result<Vec<_>, String>>()?;
     #[cfg(mobile)]
     let paths = {
-        if dropped.is_some() {
-            return Err("SFTP_INVALID_PATH".into());
-        }
-        let picker = app.clone();
-        let files = tauri::async_runtime::spawn_blocking(move || {
-            file_dialog(&picker).blocking_pick_files()
-        })
-        .await
-        .map_err(super::detail)?
-        .unwrap_or_default();
+        let files = match dropped {
+            #[cfg(target_env = "ohos")]
+            Some(tokens) => crate::ohos::take_file_drop(&tokens)?,
+            #[cfg(not(target_env = "ohos"))]
+            Some(_) => return Err("SFTP_INVALID_PATH".into()),
+            None => {
+                let picker = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    file_dialog(&picker).blocking_pick_files()
+                })
+                .await
+                .map_err(super::detail)?
+                .unwrap_or_default()
+            }
+        };
         let mut paths = Vec::with_capacity(files.len());
         for file in files {
             let name = crate::mobile_files::name(&app, &file).await?;
@@ -729,9 +745,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn retry_after_pick_keeps_current_progress_and_rechecks_the_destination() {
-        let original = Job {
+    fn paused_upload() -> Job {
+        Job {
             id: Uuid::new_v4(),
             host_id: "id".into(),
             host: "host".into(),
@@ -746,7 +761,24 @@ mod tests {
             total: None,
             error: None,
             uncertain: false,
+        }
+    }
+
+    #[test]
+    fn quick_transfers_do_not_persist_endpoints_or_paths() {
+        let saved = paused_upload();
+        let quick = Job {
+            host_id: String::new(),
+            ..paused_upload()
         };
+        let jobs = saved_transfers(&[quick, saved.clone()]);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, saved.id);
+    }
+
+    #[test]
+    fn retry_after_pick_keeps_current_progress_and_rechecks_the_destination() {
+        let original = paused_upload();
         let mut latest = Job {
             bytes: 80,
             total: Some(100),

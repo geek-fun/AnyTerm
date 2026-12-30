@@ -145,7 +145,9 @@
             <Server :size="20" />
           </div>
           <h2>{{ $t('home.emptyTitle') }}</h2>
-          <p class="subtle">{{ $t('home.noHosts') }}</p>
+          <p class="subtle">
+            {{ $t('home.noHosts') }}
+          </p>
           <div class="home-empty-actions">
             <Button
               id="home-empty-add-host"
@@ -1577,12 +1579,12 @@ onMounted(load);
 .keychains-shell-header {
   position: relative;
   display: flex;
-  height: 40px;
+  height: var(--title-row-height, 40px);
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline: 16px 10px;
+  padding-inline: 16px calc(10px + var(--pane-controls-width, 0px));
 }
 
 .keychains-shell-header::after {

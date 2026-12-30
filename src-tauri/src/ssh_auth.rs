@@ -13,7 +13,6 @@ use std::{
     collections::HashMap,
     future::Future,
     io::Read,
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -223,6 +222,12 @@ pub(crate) struct AgentKey {
 
 type SystemAgent = AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin>>;
 
+#[cfg(target_env = "ohos")]
+pub(crate) mod ohos_agent;
+#[cfg(target_env = "ohos")]
+use ohos_agent::open_agent;
+
+#[cfg(not(target_env = "ohos"))]
 async fn open_agent(socket: Option<&str>) -> Result<SystemAgent, String> {
     #[cfg(unix)]
     let agent = match socket.filter(|s| !s.is_empty()) {
@@ -378,7 +383,8 @@ pub(crate) async fn password<H: Handler>(
     result.success().then_some(()).ok_or_else(|| NO_AUTH.into())
 }
 
-async fn read_key_file(path: PathBuf) -> Result<Zeroizing<String>, String> {
+#[cfg(not(target_env = "ohos"))]
+async fn read_key_file(path: std::path::PathBuf) -> Result<Zeroizing<String>, String> {
     tokio::task::spawn_blocking(move || {
         if !path
             .metadata()
@@ -616,15 +622,24 @@ pub(crate) async fn authenticate<H: Handler>(
         }
         AuthMethod::SavedKey | AuthMethod::KeyFile => {
             let text = if target.auth_method == AuthMethod::KeyFile {
-                let path = target
-                    .identity_file
-                    .as_ref()
-                    .ok_or("SSH_KEY_FILE_INVALID")?;
-                network(
-                    label,
-                    read_key_file(data_studio_agent::net::ssh_config::expand_home(path)),
-                )
-                .await??
+                // HarmonyOS grants access to a user-selected document for this connection.
+                // Never interpret a path from an imported host as a sandbox file.
+                #[cfg(target_env = "ohos")]
+                {
+                    import_key(app.clone()).await?
+                }
+                #[cfg(not(target_env = "ohos"))]
+                {
+                    let path = target
+                        .identity_file
+                        .as_ref()
+                        .ok_or("SSH_KEY_FILE_INVALID")?;
+                    network(
+                        label,
+                        read_key_file(data_studio_agent::net::ssh_config::expand_home(path)),
+                    )
+                    .await??
+                }
             } else {
                 let reference = credentials.primary.ok_or("SSH_CREDENTIAL_MISSING")?;
                 storage::private_key(app.clone(), reference).await?

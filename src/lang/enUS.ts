@@ -291,7 +291,10 @@ export const enUS = {
       hint: 'Copy files, a folder or an image here. Send it, then paste in the remote app. Text sync pauses during transfers.',
       send: 'Send clipboard',
       preparing: 'Preparing…',
+      image: 'Choose PNG as clipboard image…',
       pick: 'Choose files…',
+      chooseDestination: 'Choose a save location for each file you receive.',
+      exported: 'Saved to the selected location.',
       incoming:
         'Copy files on the remote desktop, then receive them here. AnyTerm saves a new folder in Downloads.',
       receive: 'Receive files',
@@ -368,6 +371,11 @@ export const enUS = {
     clipHint: 'Send the current clipboard and sync text both ways while this desktop is active.',
     sharing: 'Sharing clipboard text in both directions · Latin-1',
     clipUnavailable: 'The server has not enabled text sharing.',
+    keyboard: 'Remote keyboard',
+    typeText: 'Type or paste text',
+    sendText: 'Send text',
+    sendClipboard: 'Copy to remote',
+    ohosSharing: 'Use Remote keyboard to send text. Remote copies update the local clipboard.',
     clipEncoding: 'Sharing stopped. This VNC server requires Latin-1 clipboard text.',
     clipError: 'Text sharing stopped. Check clipboard access and the 1 MiB text limit.',
     errors: {
@@ -377,6 +385,8 @@ export const enUS = {
       VNC_RSA_LENGTH: 'The VNC username and password must each fit within 255 bytes.',
       RDP_LAYOUT:
         'Use two or more extended displays up to 8192 × 8192 and 16 megapixels combined, or disable multi-monitor mode.',
+      RDP_MIC_PERMISSION:
+        'Allow microphone access or turn off microphone sharing for this session.',
       RDP_FOLDER: 'Choose a local subfolder again. Home and disk roots cannot be shared.',
       DESKTOP_HOST_IN_USE: 'Change the SSH route in the desktop profiles that use this host first.',
       DESKTOP_KEYCHAIN_IN_USE:
@@ -600,6 +610,7 @@ export const enUS = {
     session: 'Session',
     noMatches: 'No matching hosts.',
     emptyTitle: 'No hosts yet',
+    noSshHosts: 'Add a host and an SSH connection to get started.',
     noHosts: 'Add a host with SSH, RDP or VNC connections to get started.',
     noKeychains: 'Add a keychain to reuse credentials across hosts.',
     linkedHosts: '{count} hosts | {count} host | {count} hosts',
@@ -773,6 +784,7 @@ export const enUS = {
     exportRepair: 'Resolve connections marked Needs repair before exporting hosts.',
     exportFailed: 'Could not export the hosts. Choose a writable location and try again.',
     invalidFile: 'This source does not contain a valid host configuration.',
+    invalidDesktop: 'Check the remote desktop protocol, address, port and TLS settings.',
     unsupportedVersion: 'This file uses an unsupported AnyTerm export version.',
     importTooLarge: 'This source is too large. Split it into smaller files and try again.',
   },
@@ -796,6 +808,12 @@ export const enUS = {
     browse: 'Browse…',
     desktopOnly:
       'SSH agents and local key files require a desktop. Edit the host and choose a different authentication method on this device.',
+    pickEachTime:
+      'Choose the private key in the system picker at each login. For automatic reconnects, import it into a keychain.',
+    agentMemory:
+      'AnyTerm holds agent keys in memory for up to one hour. Locking the vault or leaving the app clears them.',
+    agentLoad: 'Load key',
+    agentClear: 'Clear all keys',
     keyFileInvalid: 'Choose a readable private key file using its full path.',
     keyInvalid: 'Could not read this private key. Choose an OpenSSH or PEM key.',
     passphrase: 'Key passphrase',
@@ -868,6 +886,8 @@ export const enUS = {
     quickConnect: 'Quick connect',
     quickConnectNote: 'One-off connections are not saved unless you choose Save to Hosts.',
     saveToHosts: 'Save to Hosts',
+    savedHostRequired:
+      'Monitoring and port forwarding require a saved SSH connection. Choose Save to Hosts when connecting.',
     searchConnections: 'Search saved connections…',
     closeTab: 'Close {name}',
     closeView: 'Close view',
@@ -1080,6 +1100,10 @@ export const enUS = {
     enable: 'Enable local MCP clients',
     off: 'Off',
     listening: 'Listening',
+    httpHint:
+      'Use Streamable HTTP on this device. Paste the bearer token only into a trusted client. Turning access off or restarting AnyTerm revokes the token.',
+    copyToken: 'Copy bearer token',
+    tokenCopied: 'Token copied to this device. Clear the clipboard after use.',
     clientSetup: 'For an AnyTerm-only MCP client, run',
     hostAccess: 'Host permissions',
     noHosts: 'Save a host to grant access.',
@@ -1625,6 +1649,7 @@ export const enUS = {
     exists: 'This device already has a vault. Reopen AnyTerm to load it.',
   },
   setting: {
+    linkFailed: 'Could not open this link.',
     sections: 'Settings sections',
     general: 'General',
     generalDescription: 'Manage your app preferences.',
@@ -1827,6 +1852,7 @@ export const enUS = {
     recordHelp: 'Press the new combination. Press Escape to cancel.',
     conflict: 'Already assigned to {action}.',
     invalid: 'This combination is unavailable. Try a different shortcut.',
+    pasteHere: 'Paste text here to review it before sending.',
     pasteTitle: 'Paste multiline text?',
     pasteDescription:
       'Review the clipboard text before pasting it into {target}. Line breaks can run commands.',

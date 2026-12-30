@@ -1,4 +1,4 @@
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 use crate::local_terminal;
 use crate::{
     agent_provider,
@@ -1348,11 +1348,11 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                 )
                 .map_err(ToolExecutionError::Denied)?;
                 let output = if is_local {
-                    #[cfg(mobile)]
+                    #[cfg(all(mobile, not(target_env = "ohos")))]
                     return Err(ToolExecutionError::Denied(
                         "Local shells are unavailable.".into(),
                     ));
-                    #[cfg(desktop)]
+                    #[cfg(any(desktop, target_env = "ohos"))]
                     app.state::<local_terminal::Sessions>()
                         .output(&self.terminal_session_id)?
                 } else {
@@ -1440,11 +1440,11 @@ impl ToolExecutor for TerminalAgentExecutor<'_> {
                     .ok_or_else(|| "A command is required.".to_owned())?;
                 self.policy.validate(command)?;
                 if is_local {
-                    #[cfg(mobile)]
+                    #[cfg(all(mobile, not(target_env = "ohos")))]
                     return Err(ToolExecutionError::Denied(
                         "Local shells are unavailable.".into(),
                     ));
-                    #[cfg(desktop)]
+                    #[cfg(any(desktop, target_env = "ohos"))]
                     {
                         // Verify the local terminal session is still active.
                         app.state::<local_terminal::Sessions>()
@@ -1820,9 +1820,9 @@ async fn verify_terminal_output(
     session_id: &str,
 ) -> Result<terminal_context::Output, String> {
     if connection_id == LOCAL_CONNECTION_ID {
-        #[cfg(mobile)]
+        #[cfg(all(mobile, not(target_env = "ohos")))]
         return Err("Local shells are unavailable.".into());
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_env = "ohos"))]
         app.state::<local_terminal::Sessions>().output(session_id)
     } else {
         let identity = hosts::review_identity(app, connection_id)?;
@@ -2656,9 +2656,9 @@ pub(crate) async fn run_assistant_command_direct(
     let exec_result = if !still_allowed() {
         Err("Host access changed.".to_owned())
     } else if is_local {
-        #[cfg(mobile)]
+        #[cfg(all(mobile, not(target_env = "ohos")))]
         return Err("Local shells are unavailable.".into());
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_env = "ohos"))]
         local_terminal::exec_local_command(&args.command, &cancel_rx, 60, config.redact_secrets)
             .await
             .map(|(out, code, ms)| (out, code.map(i64::from), ms))

@@ -1,6 +1,6 @@
 <template>
   <section class="agents-page">
-    <Teleport v-if="isPageActive && !touchTerminal" to="#app-main-bar-actions" defer>
+    <Teleport v-if="isPageActive && supportsMcp" to="#app-main-bar-actions" defer>
       <SegmentedControl
         :model-value="view"
         :options="viewOptions"
@@ -14,9 +14,9 @@
     <div v-if="view === 'activity'" class="agents-columns">
       <section
         class="agent-pane"
-        :aria-labelledby="touchTerminal ? 'audit-title' : 'requests-title'"
+        :aria-labelledby="!supportsMcp ? 'audit-title' : 'requests-title'"
       >
-        <template v-if="!touchTerminal">
+        <template v-if="supportsMcp">
           <h2 id="requests-title">{{ $t('agents.requests') }}</h2>
           <p v-if="!mcpState.requests.length" class="subtle">{{ $t('agents.emptyRequests') }}</p>
           <ul class="request-list">
@@ -34,7 +34,7 @@
             </li>
           </ul>
         </template>
-        <AgentActivity v-if="touchTerminal && isPageActive" />
+        <AgentActivity v-if="!supportsMcp && isPageActive" />
         <div class="audit-header">
           <h2 id="audit-title" class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
           <div class="audit-export-actions">
@@ -63,7 +63,7 @@
 
         <div class="audit-filters" role="group" :aria-label="$t('agents.auditFilters')">
           <div
-            v-if="!touchTerminal"
+            v-if="supportsMcp"
             class="actor-filter-pills"
             role="group"
             :aria-label="$t('agents.filterByActor')"
@@ -122,7 +122,7 @@
         </ul>
       </section>
 
-      <section v-if="!touchTerminal" class="agent-pane agent-detail" aria-labelledby="review-title">
+      <section v-if="supportsMcp" class="agent-pane agent-detail" aria-labelledby="review-title">
         <h2 id="review-title" ref="reviewHeading" tabindex="-1">{{ $t('agents.review') }}</h2>
         <div v-if="active" :key="active.id" :data-request="active.id" class="grid gap-3">
           <dl class="review-details">
@@ -199,7 +199,17 @@
         {{ $t('mcp.enable') }}
       </label>
       <template v-if="mcpState.access.enabled">
-        <p class="subtle">{{ $t('mcp.clientSetup') }} <code>AnyTerm mcp-serve</code></p>
+        <template v-if="isOhos">
+          <code v-if="mcpState.port" class="select-text"
+            >http://127.0.0.1:{{ mcpState.port }}/mcp</code
+          >
+          <p class="subtle">{{ $t('mcp.httpHint') }}</p>
+          <Button size="sm" variant="outline" :disabled="busy || !mcpState.port" @click="copyToken">
+            {{ $t('mcp.copyToken') }}
+          </Button>
+          <p v-if="copied" role="status">{{ $t('mcp.tokenCopied') }}</p>
+        </template>
+        <p v-else class="subtle">{{ $t('mcp.clientSetup') }} <code>AnyTerm mcp-serve</code></p>
         <h3>{{ $t('mcp.hostAccess') }}</h3>
         <p class="subtle">{{ $t('agents.unifiedHostPolicyHint') }}</p>
         <p v-if="!hosts.length" class="subtle">{{ $t('mcp.noHosts') }}</p>
@@ -257,7 +267,7 @@
 </template>
 
 <script setup lang="ts">
-import { touchTerminal } from '@/composables/usePlatform';
+import { isOhos, supportsMcp } from '@/composables/usePlatform';
 
 import AgentActivity from '@/components/assistant/AgentActivity.vue';
 import { matchesSshTarget, savedSshTarget } from '@/common/hosts';
@@ -313,9 +323,7 @@ const isPageActive = useRouteActive();
 const { t, te } = useLang();
 const hostStore = useConnectionStore();
 const sessionStore = useSessionStore();
-const view = computed(() =>
-  !touchTerminal && route.query.view === 'access' ? 'access' : 'activity',
-);
+const view = computed(() => (supportsMcp && route.query.view === 'access' ? 'access' : 'activity'));
 const views = [
   { id: 'activity', label: 'agents.activity' },
   { id: 'access', label: 'agents.access' },
@@ -562,6 +570,18 @@ const save = (access: McpAccess) =>
   perform('mcp.saveFailed', async () => {
     applyMcpState(await invoke<McpStatus>('save_mcp_access', { access }));
     await hostStore.fetchConnections();
+  });
+
+const copied = ref(false);
+watch(
+  () => mcpState.value.port,
+  () => (copied.value = false),
+);
+const copyToken = () =>
+  perform('assistant.copyFailed', async () => {
+    copied.value = false;
+    await invoke('copy_mcp_token');
+    copied.value = true;
   });
 
 const updateEnabled = (event: Event) => save({ ...mcpState.value.access, enabled: checked(event) });

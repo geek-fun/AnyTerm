@@ -18,22 +18,22 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 mod account;
-#[cfg(mobile)]
+#[cfg(all(mobile, not(target_env = "ohos")))]
 #[path = "mobile_account.rs"]
 mod account;
 mod agent;
 mod agent_provider;
 mod ai_permissions;
 mod desktop;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 mod device_identity;
 mod host_system;
 mod host_transfer;
 mod hosts;
 mod jobs;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 mod local_terminal;
 mod mcp_bridge;
 #[cfg(desktop)]
@@ -46,6 +46,10 @@ mod mobile_files;
 #[cfg(any(mobile, test))]
 mod mobile_trust;
 mod monitoring;
+#[cfg(target_env = "ohos")]
+mod ohos;
+#[cfg(any(test, target_env = "ohos"))]
+mod ohos_bridge;
 mod otp;
 mod port_forwarding;
 mod screen_lock;
@@ -55,7 +59,9 @@ mod shell_integration;
 mod ssh_auth;
 mod storage;
 mod tasks;
-#[cfg(mobile)]
+#[cfg(target_env = "ohos")]
+use ohos as terminal_clipboard;
+#[cfg(all(mobile, not(target_env = "ohos")))]
 #[path = "mobile_clipboard.rs"]
 mod terminal_clipboard;
 #[cfg(desktop)]
@@ -753,7 +759,11 @@ const MIN_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
 
 #[tauri::command]
 fn host_platform() -> &'static str {
-    std::env::consts::OS
+    if cfg!(target_env = "ohos") {
+        "ohos"
+    } else {
+        std::env::consts::OS
+    }
 }
 
 #[cfg(desktop)]
@@ -805,7 +815,9 @@ pub fn run() {
     }
     data_studio_agent::capabilities::registry::init_registry(&[agent::register]);
     let builder = tauri::Builder::default();
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_env = "ohos")]
+    let builder = builder.plugin(ohos::plugin());
+    #[cfg(all(desktop, any(target_os = "linux", target_os = "windows")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_focus();
@@ -828,21 +840,26 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(updates::diagnostic_logger())
-        .manage(desktop::Folders::default())
-        .manage(local_terminal::Sessions::default())
         .manage(terminal_clipboard::TerminalClipboard::default());
-    #[cfg(mobile)]
+    #[cfg(any(desktop, target_env = "ohos"))]
+    let builder = builder
+        .manage(local_terminal::Sessions::default())
+        .manage(desktop::Folders::default());
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     let builder = builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_mobile_account::init())
         .plugin(tauri_plugin_clipboard_manager::init());
-    builder
-        .manage(desktop::Sessions::default())
-        .plugin(tauri_plugin_store::Builder::new().build())
+    #[cfg(not(target_env = "ohos"))]
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_deep_link::init());
+    builder
+        .manage(desktop::Sessions::default())
+        .manage(account::Runtime::default())
+        .plugin(tauri_plugin_store::Builder::new().build())
         .manage(storage::Runtime::default())
         .manage(SshSessions::default())
         .manage(monitoring::Runtime::default())
@@ -850,7 +867,6 @@ pub fn run() {
         .manage(terminal_files::Runtime::default())
         .manage(port_forwarding::RuleChanges::default())
         .manage(ssh_auth::Pending::default())
-        .manage(account::Runtime::default())
         .manage(agent::Runtime::default())
         .manage(jobs::Jobs::default())
         .manage(tasks::Tasks::default())
@@ -859,14 +875,14 @@ pub fn run() {
         .setup(|app| {
             #[cfg(desktop)]
             account::listen(app.handle());
-            #[cfg(mobile)]
+            #[cfg(all(mobile, not(target_env = "ohos")))]
             account::init(app.handle());
             tasks::restore(app.handle());
             storage::start(app.handle().clone());
             if terminal_context::CommandPolicy::restore(app.handle()).is_err() {
                 log::error!("Could not load custom AnyTerm command rules");
             }
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             mcp_bridge::restore(app.handle().clone());
             #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
@@ -885,7 +901,13 @@ pub fn run() {
             jobs::cancel_terminal_job,
             shell_integration::ssh_tmux_sessions,
             shell_integration::redact_terminal_block,
+            #[cfg(target_env = "ohos")]
+            ohos::request_terminal_notifications,
+            #[cfg(target_env = "ohos")]
+            ohos::notify_terminal_completion,
+            #[cfg(not(target_env = "ohos"))]
             shell_integration::request_terminal_notifications,
+            #[cfg(not(target_env = "ohos"))]
             shell_integration::notify_terminal_completion,
             storage::vault_status,
             storage::vault_setup,
@@ -913,11 +935,11 @@ pub fn run() {
             desktop::remove_desktop_profile,
             desktop::desktop_certificates,
             desktop::remove_desktop_certificate,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_offer,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_pick_folder,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_release_folder,
             #[cfg(desktop)]
             desktop::desktop_read_text,
@@ -955,20 +977,24 @@ pub fn run() {
             port_forwarding::remove_forwarding_rule,
             port_forwarding::set_forwarding_running,
             ssh_connect,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             local_terminal::list_local_shells,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             local_terminal::local_open,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             local_terminal::local_write,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             local_terminal::local_resize,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             local_terminal::local_disconnect,
             ssh_test_connection,
             ssh_auth::ssh_auth_answer,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             ssh_auth::ssh_agent_identities,
+            #[cfg(target_env = "ohos")]
+            ssh_auth::ohos_agent::load_ssh_agent_key,
+            #[cfg(target_env = "ohos")]
+            ssh_auth::ohos_agent::clear_ssh_agent,
             #[cfg(desktop)]
             ssh_auth::ssh_pick_key_file,
             monitoring::ssh_monitor_start,
@@ -1014,10 +1040,22 @@ pub fn run() {
             updates::check_app_update,
             #[cfg(desktop)]
             updates::install_app_update,
-            #[cfg(mobile)]
+            #[cfg(target_env = "ohos")]
+            ohos::open_ohos_link,
+            #[cfg(target_env = "ohos")]
+            ohos::ohos_folders_available,
+            #[cfg(target_env = "ohos")]
+            ohos::set_ohos_presentation,
+            #[cfg(target_env = "ohos")]
+            ohos::set_ohos_window_theme,
+            #[cfg(target_env = "ohos")]
+            ohos::ohos_title_button_area,
+            #[cfg(target_env = "ohos")]
+            ohos::set_ohos_back_enabled,
+            #[cfg(all(mobile, not(target_env = "ohos")))]
             account::mobile_account,
             account::get_anyterm_account,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             account::start_anyterm_sign_in,
             account::sign_out_anyterm,
             agent::assistant_terminal_excerpt,
@@ -1062,23 +1100,26 @@ pub fn run() {
             agent_provider::resolve_model_reasoning_capability,
             #[cfg(target_os = "macos")]
             use_webview_clipboard_shortcuts,
+            #[cfg(not(target_env = "ohos"))]
             terminal_clipboard::read_terminal_clipboard,
             terminal_clipboard::write_terminal_clipboard,
             terminal_context::get_assistant_command_rules,
             terminal_context::save_assistant_command_rules,
             mcp_bridge::get_mcp_state,
-            #[cfg(desktop)]
+            #[cfg(target_env = "ohos")]
+            mcp_bridge::copy_mcp_token,
+            #[cfg(any(desktop, target_env = "ohos"))]
             mcp_bridge::save_mcp_access,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             mcp_bridge::share_mcp_terminal,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_env = "ohos"))]
             mcp_bridge::resolve_mcp_request,
             mcp_bridge::get_mcp_audit
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            #[cfg(mobile)]
+            #[cfg(all(mobile, not(target_env = "ohos")))]
             if matches!(
                 event,
                 tauri::RunEvent::WindowEvent {
@@ -1092,10 +1133,13 @@ pub fn run() {
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<desktop::Sessions>().shutdown();
+                #[cfg(any(desktop, target_env = "ohos"))]
+                {
+                    app.state::<local_terminal::Sessions>().shutdown();
+                    app.state::<desktop::Folders>().clear();
+                }
                 #[cfg(desktop)]
                 {
-                    app.state::<desktop::Folders>().clear();
-                    app.state::<local_terminal::Sessions>().shutdown();
                     app.state::<terminal_clipboard::TerminalClipboard>()
                         .shutdown();
                 }

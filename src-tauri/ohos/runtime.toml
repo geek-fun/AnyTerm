@@ -1,0 +1,35 @@
+[lib]
+name = "anyterm_lib"
+path = "../src/lib.rs"
+crate-type = [ "cdylib" ]
+
+[build-dependencies]
+cc = "1"
+tauri-build = { git = "https://github.com/richerfu/tauri", rev = "c818cc1de4eae70a14273cf8a4f81283987a42b7" }
+napi-build-ohos = "1.1"
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+tauri = "=2.8.5"
+libc = "0.2"
+futures-util = "0.3"
+napi-ohos = "1.1"
+napi-derive-ohos = "1.1"
+bashkit = { version = "=0.25.0", default-features = false, features = ["terminal", "realfs"] }
+
+[patch.crates-io]
+nix = { path = "nix-compat" }
+nix-fs = { package = "nix", path = "nix-fs" }
+tauri = { git = "https://github.com/richerfu/tauri", rev = "c818cc1de4eae70a14273cf8a4f81283987a42b7" }
+
+[profile.dev]
+debug = 0
+
+# Portable AWS-LC builds support size optimization on the OHOS toolchain.
+[profile.release.package.aws-lc-sys]
+opt-level = "s"
+
+[profile.release.package.bashkit]
+opt-level = "s"
+
+[profile.release]
+strip = "symbols"

@@ -10,7 +10,7 @@ mod tiles;
 mod windows;
 
 pub(crate) use profiles::*;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 pub(crate) use rdp::devices::*;
 pub(crate) use rdp::files::*;
 #[cfg(desktop)]
@@ -673,6 +673,18 @@ impl Session {
 pub(crate) struct Sessions(pub(crate) Mutex<HashMap<String, Session>>);
 
 impl Sessions {
+    #[cfg(target_env = "ohos")]
+    pub(crate) fn suspend_microphones(&self) {
+        if let Ok(map) = self.0.lock() {
+            for session in map.values().filter(|s| s.protocol == Protocol::Rdp) {
+                let tx = session.tx.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tx.send(vec![Input::Microphone { enabled: false }]).await;
+                });
+            }
+        }
+    }
+
     pub(crate) fn shutdown(&self) {
         if let Ok(mut map) = self.0.lock() {
             for session in map.values_mut() {
@@ -973,7 +985,7 @@ pub(crate) async fn desktop_open(
     let view_only_for_conn = view_only.clone();
     let connection = async {
         let mut target = target;
-        #[cfg(mobile)]
+        #[cfg(all(mobile, not(target_env = "ohos")))]
         {
             // Preserve saved desktop preferences without granting peripherals on this device.
             target.profile.preferences.sound = false;
@@ -995,6 +1007,10 @@ pub(crate) async fn desktop_open(
         if initial_view_only {
             target.folder = None;
             target.microphone = false;
+        }
+        #[cfg(target_env = "ohos")]
+        if target.microphone && target.profile.protocol == Protocol::Rdp {
+            crate::ohos::microphone().await?;
         }
         if !target.profile.id.is_empty() {
             let conn_id = target.profile.id.clone();
@@ -1096,7 +1112,7 @@ pub(crate) async fn desktop_input(
     if events.len() > 128 {
         return Err("VNC_LIMIT".into());
     }
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     if events.iter().any(|event| {
         matches!(
             event,

@@ -1,3 +1,4 @@
+import { isOhos } from '@/composables/usePlatform';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useDebounceFn, useDocumentVisibility, useEventListener, useStorage } from '@vueuse/core';
@@ -65,7 +66,7 @@ export const useMonitoringStore = defineStore('monitoring', () => {
   let nativeCheck = 0;
   const refreshNativeVisibility = useDebounceFn(async () => {
     // A native minimize or hide can precede the webview's visibility change.
-    if (!isTauri()) return;
+    if (!isTauri() || isOhos) return;
     const check = ++nativeCheck;
     try {
       const window = getCurrentWindow();

@@ -1,4 +1,4 @@
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed, supportsLocalShell } from '@/composables/usePlatform';
 import { useHostLibrary } from './hostLibrary';
 import { defineStore } from 'pinia';
 import { ulid } from 'ulidx';
@@ -346,7 +346,7 @@ export const useSessionStore = defineStore('terminalSessions', {
         if (paneEntries.size >= MAX_TERMINAL_SESSIONS) break;
         const connId = pane.connectionId ?? pane.host;
         if (pane.kind === 'local') {
-          const shell = !touchTerminal && shells.find(s => s.id === pane.shell);
+          const shell = supportsLocalShell && shells.find(s => s.id === pane.shell);
           if (!shell) {
             skippedItems.push({ paneId: pane.id, kind: 'local', reason: 'unsupported' });
             continue;
@@ -625,7 +625,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       return this.openTab({ kind: 'ssh', connection: { ...connection } }, requestedSessionId);
     },
     openLocal(shell: LocalShell) {
-      if (touchTerminal) return false;
+      if (!supportsLocalShell) return false;
       return this.openTab({ kind: 'local', shell: { ...shell } });
     },
     openTab(target: SshTarget | LocalTarget, id = ulid()) {
@@ -994,7 +994,7 @@ export const useSessionStore = defineStore('terminalSessions', {
       const session = this.sessions.find(entry => entry.id === id);
       if (!session) return;
       if (
-        touchTerminal &&
+        sandboxed &&
         status === 'connected' &&
         session.status !== status &&
         session.kind === 'ssh' &&

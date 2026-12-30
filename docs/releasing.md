@@ -1,5 +1,7 @@
 # AnyTerm desktop releases
 
+HarmonyOS uses the separate [AppGallery build and signing process](harmony/appgallery.md).
+
 The [release workflow](../.github/workflows/release.yml) runs on pushes to `master` and
 manual dispatches from `master`. Pull requests run the application checks. A release
 requires a stable version in `package.json` newer than the latest stable tag.

@@ -1113,6 +1113,7 @@ impl Storage {
             AuthMethod::Password => kind.is_none() || kind == Some(SecretKind::Password),
             AuthMethod::SavedKey => kind == Some(SecretKind::SshKey),
             AuthMethod::KeyFile => {
+                #[cfg(not(target_env = "ohos"))]
                 if target.identity_file.as_ref().is_none_or(|path| {
                     !data_studio_agent::net::ssh_config::expand_home(path).is_absolute()
                 }) {

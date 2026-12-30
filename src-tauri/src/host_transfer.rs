@@ -15,6 +15,7 @@ use std::{
 use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::Manager;
+#[cfg(not(target_env = "ohos"))]
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
@@ -580,6 +581,9 @@ pub(crate) fn host_import_sources() -> Sources {
     }
 }
 
+#[cfg(target_env = "ohos")]
+pub(crate) use crate::ohos::file_dialog;
+#[cfg(not(target_env = "ohos"))]
 pub(crate) fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
     let dialog = app.dialog().file();
     #[cfg(mobile)]

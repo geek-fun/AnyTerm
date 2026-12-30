@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { touchTerminal } from '@/composables/usePlatform';
+import { touchTerminal, supportsLocalShell } from '@/composables/usePlatform';
 import { House, Command, SquareTerminal } from 'lucide-vue-next';
 import WindowControls from './WindowControls.vue';
 import { Button } from '@/components/ui/button';
@@ -91,7 +91,7 @@ const launch = (event: Event) => {
       :class="{ 'pr-1.5': showWindowControls }"
     >
       <TransferPopover />
-      <DropdownMenu v-if="!touchTerminal" @update:open="open => open && refreshLocalShells()">
+      <DropdownMenu v-if="supportsLocalShell" @update:open="open => open && refreshLocalShells()">
         <DropdownMenuTrigger as-child>
           <Button
             type="button"
@@ -146,7 +146,8 @@ const launch = (event: Event) => {
   grid-template-columns:
     var(--app-bar-inset, 14px) auto minmax(0, 1fr)
     auto auto auto;
-  padding-inline-end: 10px;
+  min-height: var(--title-row-height, 40px);
+  padding-inline-end: calc(10px + var(--bar-controls-width, 0px));
 }
 
 .app-main-bar::after {

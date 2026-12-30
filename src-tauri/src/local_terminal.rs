@@ -1,6 +1,24 @@
+#[cfg(target_env = "ohos")]
+mod embedded;
+#[cfg(any(test, target_env = "ohos"))]
+mod pending_input;
+#[cfg(not(target_env = "ohos"))]
+mod shells;
+#[cfg(target_env = "ohos")]
+#[path = "local_terminal/ohos.rs"]
 mod shells;
 
+#[cfg(target_env = "ohos")]
+use shells::{pty_io, size, Master};
+#[cfg(target_env = "ohos")]
+use std::process::{Child as ChildProcess, Command as CommandBuilder};
+#[cfg(not(target_env = "ohos"))]
+type Master = dyn MasterPty + Send;
+#[cfg(not(target_env = "ohos"))]
+type ChildProcess = dyn Child;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
+#[cfg(not(target_env = "ohos"))]
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 #[cfg(unix)]
 use std::io;
@@ -32,7 +50,7 @@ impl Drop for CloseSignal {
 }
 
 struct Session {
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Mutex<Option<Box<Master>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     stop: mpsc::Sender<()>,
     output: terminal_context::Output,
@@ -134,6 +152,7 @@ pub(crate) struct OpenArgs {
     rows: u16,
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
         // ConPTY takes signed 16-bit coordinates.
@@ -144,7 +163,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn pty_io(master: &dyn MasterPty) -> io::Result<(std::fs::File, Box<dyn Write + Send>)> {
     use std::os::fd::BorrowedFd;
 
@@ -253,7 +272,7 @@ fn read_output(
     }
 }
 
-fn reap(child: &mut dyn Child, stop: mpsc::Receiver<()>) {
+fn reap(child: &mut ChildProcess, stop: mpsc::Receiver<()>) {
     loop {
         match child.try_wait() {
             Ok(None) => {}
@@ -298,6 +317,15 @@ fn open(
     channel: Channel<Option<String>>,
 ) -> Result<(), String> {
     let id = args.session_id;
+    #[cfg(target_env = "ohos")]
+    let pair = match shells::openpty(size(args.cols, args.rows)) {
+        Ok(pair) => pair,
+        Err(error) if embedded::unavailable(&error) => {
+            return embedded::open(app, sessions, id, args.cols, args.rows, channel);
+        }
+        Err(error) => return Err(format!("LOCAL_TERMINAL_OPEN_FAILED: {error}")),
+    };
+    #[cfg(not(target_env = "ohos"))]
     let pair = native_pty_system()
         .openpty(size(args.cols, args.rows))
         .map_err(|e| format!("LOCAL_TERMINAL_OPEN_FAILED: {e}"))?;
@@ -326,6 +354,10 @@ fn open(
             drop(writer);
             drop(pair.master);
             sessions.remove(&id);
+            #[cfg(target_env = "ohos")]
+            if embedded::unavailable(&error) {
+                return embedded::open(app, sessions, id, args.cols, args.rows, channel);
+            }
             return Err(format!("LOCAL_TERMINAL_OPEN_FAILED: {error}"));
         }
     };
@@ -458,6 +490,9 @@ pub(crate) async fn exec_local_command(
         }
         #[cfg(not(windows))]
         {
+            #[cfg(target_env = "ohos")]
+            let mut c = tokio::process::Command::from(shells::shell().map_err(|e| e.to_string())?);
+            #[cfg(not(target_env = "ohos"))]
             let mut c = tokio::process::Command::new("/bin/sh");
             c.args(["-c", command]);
             c
@@ -468,9 +503,14 @@ pub(crate) async fn exec_local_command(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn local shell command: {e}"))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        #[cfg(target_env = "ohos")]
+        Err(error) if embedded::unavailable(&error) => {
+            return embedded::execute(command, cancel, timeout_secs, redact_secrets).await;
+        }
+        Err(error) => return Err(format!("Failed to spawn local shell command: {error}")),
+    };
     let mut cancel_rx = cancel.clone();
     let deadline = Duration::from_secs(timeout_secs.clamp(5, 120));
 

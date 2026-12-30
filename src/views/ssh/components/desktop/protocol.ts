@@ -116,8 +116,13 @@ export const createVncPresenter = (canvas: HTMLCanvasElement) => {
   const back = document.createElement('canvas');
   back.width = canvas.width;
   back.height = canvas.height;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) throw new Error('VNC_SIZE');
+  const context = (surface: HTMLCanvasElement) => {
+    const ctx = surface.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('VNC_SIZE');
+    return ctx;
+  };
+  let ctx = context(canvas);
+  let clock: Window = window;
   let pending: ReturnType<typeof drawFrame> | undefined;
   let request: number | undefined;
   const present = () => {
@@ -145,14 +150,30 @@ export const createVncPresenter = (canvas: HTMLCanvasElement) => {
           bottom: Math.max(pending.bottom, dirty.bottom),
         }
       : dirty;
-    request ??= requestAnimationFrame(present);
+    if (request === undefined) {
+      // Teleport can bind the canvas before moving it out of the closing window.
+      clock = canvas.ownerDocument.defaultView ?? window;
+      request = clock.requestAnimationFrame(present);
+    }
+  };
+  const cancel = () => {
+    if (request !== undefined) clock.cancelAnimationFrame(request);
+    request = pending = undefined;
+  };
+  const bind = (surface: HTMLCanvasElement) => {
+    // The back buffer includes pending deltas and the source pixels for future CopyRect updates.
+    cancel();
+    surface.width = back.width;
+    surface.height = back.height;
+    canvas = surface;
+    ctx = context(surface);
+    ctx.drawImage(back, 0, 0);
   };
   const dispose = () => {
-    if (request !== undefined) cancelAnimationFrame(request);
-    pending = undefined;
+    cancel();
     back.width = back.height = 0;
   };
-  return { paint, dispose };
+  return { paint, bind, dispose };
 };
 
 // Windows Set 1 scan codes, including extended non-printing keys.

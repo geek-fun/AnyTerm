@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { isOhos } from '@/composables/usePlatform';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   AlertTriangle,
@@ -117,6 +119,12 @@ const browse = async (target?: string) => {
 
 const toggleBookmark = async () => {
   if (!path.value || bookmarking.value) return;
+  if (!props.tab.hostId) {
+    bookmarks.value = saved.value
+      ? bookmarks.value.filter(item => item !== path.value)
+      : [...bookmarks.value, path.value];
+    return;
+  }
   bookmarking.value = true;
   error.value = '';
   try {
@@ -198,6 +206,7 @@ watch(transfers, (jobs, previous) => {
     jobs.some(
       job =>
         job.hostId === props.tab.hostId &&
+        (Boolean(job.hostId) || job.host === actualTargetLabel.value) &&
         job.direction === 'upload' &&
         job.status === 'complete' &&
         job.remote.slice(0, job.remote.lastIndexOf('/')) ===
@@ -339,35 +348,45 @@ watch(
 );
 let unmounted = false;
 let stopDrag: (() => void) | undefined;
+type FileDrag = { x: number; y: number; action: 'move' | 'leave' | 'drop'; ticket?: string };
+const handleDrag = (phase: FileDrag['action'], x: number, y: number, files?: string[]) => {
+  const hit = phase !== 'leave' && document.elementFromPoint(x, y);
+  const eligible =
+    props.active &&
+    path.value &&
+    hit &&
+    root.value?.contains(hit) &&
+    !editPath.value &&
+    !action.value &&
+    !blocked.value;
+  drag.value = !!eligible && phase === 'move';
+  if (eligible && phase === 'drop' && files?.length) void upload(files);
+};
+const listenForFiles = () => {
+  if (isOhos)
+    return listen<FileDrag>('ohos-file-drag', ({ payload: { action, x, y, ticket } }) => {
+      handleDrag(action, x, y, ticket ? [ticket] : undefined);
+    });
+  return getCurrentWindow().onDragDropEvent(({ payload }) => {
+    if (payload.type === 'leave') return handleDrag('leave', 0, 0);
+    // Wry reports Cocoa/GTK coordinates in logical units and WebView2 in physical units.
+    const point = navigator.platform.startsWith('Win')
+      ? payload.position.toLogical(window.devicePixelRatio)
+      : payload.position;
+    if (payload.type === 'drop') handleDrag('drop', point.x, point.y, payload.paths);
+    else handleDrag('move', point.x, point.y);
+  });
+};
 onMounted(async () => {
   followed = isMismatch.value || isUnknownContext.value ? '' : (props.cwd ?? '');
   void browse(followed || undefined);
-  void invoke<string[]>('sftp_bookmarks', { hostId: props.tab.hostId })
-    .then(result => (bookmarks.value = result))
-    .catch(cause => (error.value = describe(cause)));
+  if (props.tab.hostId) {
+    void invoke<string[]>('sftp_bookmarks', { hostId: props.tab.hostId })
+      .then(result => (bookmarks.value = result))
+      .catch(cause => (error.value = describe(cause)));
+  }
   const stop = await Promise.resolve()
-    .then(() =>
-      getCurrentWindow().onDragDropEvent(({ payload }) => {
-        if (payload.type === 'leave') {
-          drag.value = false;
-          return;
-        }
-        // Wry reports Cocoa/GTK coordinates in logical units and WebView2 in physical units.
-        const point = navigator.platform.startsWith('Win')
-          ? payload.position.toLogical(window.devicePixelRatio)
-          : payload.position;
-        const hit = document.elementFromPoint(point.x, point.y);
-        const eligible =
-          props.active &&
-          path.value &&
-          hit &&
-          root.value?.contains(hit) &&
-          !editPath.value &&
-          !action.value;
-        drag.value = !!eligible && payload.type !== 'drop';
-        if (eligible && payload.type === 'drop') void upload(payload.paths);
-      }),
-    )
+    .then(listenForFiles)
     .catch(() => undefined);
   if (unmounted) stop?.();
   else stopDrag = stop;

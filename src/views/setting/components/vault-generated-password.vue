@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { copyText } from '@/common/clipboard';
 import { Check, Copy } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -50,7 +51,7 @@ const copy = async () => {
   error.value = '';
   copying.value = true;
   try {
-    await navigator.clipboard.writeText(password);
+    await copyText(password);
     copied.value = true;
   } catch {
     copied.value = false;

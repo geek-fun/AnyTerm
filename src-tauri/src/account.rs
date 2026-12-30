@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(desktop)]
 use tauri_plugin_deep_link::DeepLinkExt;
+#[cfg(desktop)]
 use tauri_plugin_opener::OpenerExt;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tokio::sync::Mutex as AsyncMutex;
@@ -229,10 +231,12 @@ pub(crate) struct AccountView {
     error: Option<&'static str>,
 }
 
+#[cfg(desktop)]
 fn keychain(service: &str) -> Result<keyring::Entry, &'static str> {
     keyring::Entry::new(service, KEYCHAIN_ACCOUNT).map_err(|_| UNAVAILABLE)
 }
 
+#[cfg(desktop)]
 async fn load_lease(app: &AppHandle) -> Result<Option<String>, &'static str> {
     let service = app.config().identifier.clone();
     tokio::task::spawn_blocking(move || match keychain(&service)?.get_password() {
@@ -244,6 +248,7 @@ async fn load_lease(app: &AppHandle) -> Result<Option<String>, &'static str> {
     .map_err(|_| UNAVAILABLE)?
 }
 
+#[cfg(desktop)]
 async fn save_lease(app: &AppHandle, token: Option<String>) -> Result<(), &'static str> {
     let service = app.config().identifier.clone();
     tokio::task::spawn_blocking(move || {
@@ -259,6 +264,31 @@ async fn save_lease(app: &AppHandle, token: Option<String>) -> Result<(), &'stat
     })
     .await
     .map_err(|_| UNAVAILABLE)?
+}
+
+#[cfg(target_env = "ohos")]
+async fn load_lease(_: &AppHandle) -> Result<Option<String>, &'static str> {
+    let value = crate::ohos::account_asset(KEYCHAIN_ACCOUNT, crate::ohos_bridge::Asset::Read)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .strip_prefix("lease:")
+        .map(|token| Some(token.to_owned()))
+        .ok_or(UNAVAILABLE)
+}
+
+#[cfg(target_env = "ohos")]
+async fn save_lease(_: &AppHandle, token: Option<String>) -> Result<(), &'static str> {
+    use crate::ohos_bridge::Asset;
+    let lease = token.map(|token| format!("lease:{token}"));
+    let operation = lease.as_deref().map_or(Asset::Clear, Asset::Write);
+    crate::ohos::account_asset(KEYCHAIN_ACCOUNT, operation)
+        .await
+        .map(|_| ())
+        .map_err(|_| UNAVAILABLE)
 }
 
 async fn device(app: &AppHandle) -> Result<device_identity::DevicePayload, &'static str> {
@@ -367,7 +397,7 @@ fn parse_callback(url: &Url) -> Option<(String, String)> {
     Some((state?, token?))
 }
 
-async fn finish_sign_in(app: AppHandle, url: Url) {
+pub(crate) async fn finish_sign_in(app: AppHandle, url: Url) {
     let Some((auth_state, access_token)) = parse_callback(&url) else {
         return;
     };
@@ -400,11 +430,13 @@ async fn finish_sign_in(app: AppHandle, url: Url) {
     }
     drop(session);
     let _ = app.emit(AUTH_EVENT, ());
+    #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_focus();
     }
 }
 
+#[cfg(desktop)]
 pub(crate) fn listen(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     {
@@ -422,14 +454,18 @@ pub(crate) fn listen(app: &AppHandle) {
 
 #[tauri::command]
 pub(crate) async fn start_anyterm_sign_in(
-    app: AppHandle,
+    _app: AppHandle,
     runtime: State<'_, Runtime>,
 ) -> Result<(), String> {
     let mut session = runtime.session.lock().await;
     let state = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
     runtime.login.lock().unwrap().state = Some((state.clone(), Instant::now()));
     let url = format!("{CONSOLE}/login?source=anyterm&state={state}");
-    if app.opener().open_url(url, None::<&str>).is_err() {
+    #[cfg(desktop)]
+    let opened = _app.opener().open_url(url, None::<&str>).is_ok();
+    #[cfg(target_env = "ohos")]
+    let opened = crate::ohos::open_url(&url).await.is_ok();
+    if !opened {
         runtime.login.lock().unwrap().state = None;
         return Err("ACCOUNT_BROWSER_UNAVAILABLE".into());
     }

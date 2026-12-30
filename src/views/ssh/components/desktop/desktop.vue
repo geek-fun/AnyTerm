@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { touchTerminal } from '@/composables/usePlatform';
+import { sandboxed, supportsRdpDevices } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -216,7 +216,7 @@ const returnToWorkspace = async () => {
 };
 
 const recoverWindows = async () => {
-  await invoke('desktop_recover_windows').catch(() => {});
+  if (!sandboxed) await invoke('desktop_recover_windows').catch(() => {});
 };
 
 const receive = async (id: string, data: ArrayBuffer) => {
@@ -327,8 +327,8 @@ const connect = (target: Target, label: string) => {
     sessionStore.setDesktopViewOnly(props.sessionRecord.id, nextViewOnly);
   }
   resources.value = {
-    sound: !touchTerminal && target.preferences.sound,
-    span: !touchTerminal && target.preferences.span,
+    sound: supportsRdpDevices && target.preferences.sound,
+    span: supportsRdpDevices && target.preferences.span,
     folder: !nextViewOnly && !!target.folder,
     microphone: !nextViewOnly && target.microphone,
   };
@@ -357,7 +357,7 @@ const connect = (target: Target, label: string) => {
   output.onmessage = data => void receive(id, data);
   const effectiveTarget: Target = {
     ...target,
-    preferences: { ...target.preferences, viewOnly: nextViewOnly },
+    preferences: { ...target.preferences, span: resources.value.span, viewOnly: nextViewOnly },
     viewOnly: nextViewOnly,
   };
   void invoke('desktop_open', { id, target: effectiveTarget, output })
@@ -377,7 +377,7 @@ const connect = (target: Target, label: string) => {
 const isDetachedToNativeWindow = computed(() => connected.value && windowMode.value !== 'embedded');
 
 onMounted(async () => {
-  if (!touchTerminal && isTauri()) {
+  if (!sandboxed && isTauri()) {
     const restore = ({ payload }: { payload: DesktopWindowEvent }) => {
       void restoreEmbedded(payload);
     };

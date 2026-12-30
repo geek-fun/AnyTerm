@@ -5,7 +5,12 @@ use std::{
     path::Path,
 };
 use tauri::AppHandle;
-use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+#[cfg(not(target_env = "ohos"))]
+pub(crate) use tauri_plugin_fs::FilePath;
+#[cfg(not(target_env = "ohos"))]
+use tauri_plugin_fs::{FsExt, OpenOptions};
+#[cfg(target_env = "ohos")]
+pub(crate) type FilePath = std::path::PathBuf;
 
 pub(crate) struct Access {
     #[cfg(target_os = "ios")]
@@ -20,6 +25,18 @@ impl Drop for Access {
     }
 }
 
+#[cfg(target_env = "ohos")]
+pub(crate) fn open(_app: &AppHandle, path: &FilePath, write: bool) -> io::Result<(File, Access)> {
+    let file = File::options()
+        .read(!write)
+        .write(write)
+        .create(write)
+        .truncate(write)
+        .open(path)?;
+    Ok((file, Access {}))
+}
+
+#[cfg(not(target_env = "ohos"))]
 pub(crate) fn open(app: &AppHandle, path: &FilePath, write: bool) -> io::Result<(File, Access)> {
     let mut options = OpenOptions::new();
     options.read(!write).write(write).truncate(write);
@@ -46,12 +63,13 @@ pub(crate) async fn name(app: &AppHandle, path: &FilePath) -> Result<String, Str
             .map(str::to_owned)
             .ok_or_else(|| "SFTP_INVALID_PATH".to_string());
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(not(target_os = "android"))]
     let _ = app;
-    path.clone()
-        .into_path()
-        .ok()
-        .and_then(|p| p.file_name()?.to_str().map(str::to_owned))
+    #[cfg(not(target_env = "ohos"))]
+    let path = path.clone().into_path().ok();
+    #[cfg(target_env = "ohos")]
+    let path = Some(path);
+    path.and_then(|p| p.file_name()?.to_str().map(str::to_owned))
         .filter(|s| crate::terminal_files::safe_name(s))
         .ok_or_else(|| "SFTP_INVALID_PATH".to_string())
 }

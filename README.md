@@ -84,7 +84,8 @@ Add RDP or VNC directly to any host in **Hosts**, or open a quick connection fro
 - **Compact context** summarizes earlier messages for the model. The token count in the assistant panel shows the current context usage.
 - Add blocked command patterns in **Settings → Assistant → Command safety**. They apply to assistant suggestions and MCP command requests.
 - Enable the bridge in **Agents → Client access** and grant specific capabilities per saved host. Grant terminal output access to individual tabs. Approve or deny requests to open a terminal or run a command in **Agents → Activity**.
-- A local MCP client can launch the AnyTerm executable with the `mcp-serve` argument. Data Studio MCP builds with AnyTerm support discover the same bridge while the desktop app is running.
+- On HarmonyOS, enable **Agents → Client access** and configure a local client with the [Streamable HTTP endpoint](src-tauri/ohos/README.md#local-mcp-clients).
+- On desktop, a local MCP client can launch the AnyTerm executable with the `mcp-serve` argument. Data Studio MCP builds with AnyTerm support discover the same bridge while the desktop app is running.
 
 ### SSH authentication
 
@@ -168,6 +169,9 @@ APPLE_SIGNING_IDENTITY="<Apple Development identity>" npm run tauri build -- --d
 open src-tauri/target/debug/bundle/macos/AnyTerm.app
 ```
 
+For HarmonyOS on ARM64 PCs, phones and tablets, follow the
+[DevEco setup and emulator checks](src-tauri/ohos/README.md).
+
 ### Scripts
 
 | Command | Description |
@@ -179,6 +183,8 @@ open src-tauri/target/debug/bundle/macos/AnyTerm.app
 | `npm test` | Run frontend tests |
 | `npm run tauri dev` | Start Tauri development |
 | `npm run tauri build` | Build Tauri application |
+| `npm run ohos -- hap` | Assemble the HarmonyOS debug HAP |
+| `npm run ohos -- app` | Assemble the HarmonyOS release application |
 
 ## Tech Stack
 

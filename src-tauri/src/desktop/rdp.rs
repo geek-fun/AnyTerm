@@ -1,17 +1,19 @@
 //! Direct TLS + CredSSP sessions. No legacy RDP security or automatic broker redirects.
 mod clipboard;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 pub(crate) mod devices;
 
 pub(crate) mod files;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod loopback;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 mod microphone;
+#[cfg(any(test, target_env = "ohos"))]
+mod ohos_audio;
 mod platform;
 mod presentation;
 use super::{approve, security, Display, Input, Stream, Target};
-#[cfg(desktop)]
+#[cfg(any(desktop, target_env = "ohos"))]
 use devices::Devices;
 use ironrdp::{
     cliprdr::CliprdrClient,
@@ -43,7 +45,7 @@ use tokio::{
 };
 use x509_cert::der::Decode;
 
-#[cfg(mobile)]
+#[cfg(all(mobile, not(target_env = "ohos")))]
 struct Devices {
     app: Option<AppHandle>,
 }
@@ -75,11 +77,11 @@ fn displays(monitors: &[Monitor], size: DesktopSize) -> Result<Vec<Display>> {
 
 impl Devices {
     async fn next_microphone(&mut self) -> Option<Vec<ironrdp::svc::SvcMessage>> {
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_env = "ohos"))]
         {
             self.mic.recv().await
         }
-        #[cfg(mobile)]
+        #[cfg(all(mobile, not(target_env = "ohos")))]
         {
             None
         }
@@ -225,23 +227,23 @@ async fn connect(
     String,
     Option<&'static str>,
 )> {
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     let _ = devices;
     let cfg = config(&target)?;
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     let (cfg, destination) = {
         let mut cfg = cfg;
-        devices.configure(&target, &mut cfg)?;
+        devices.configure(&target, &mut cfg).await?;
         (cfg, devices.destination.clone())
     };
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     let destination = None;
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
         CliprdrClient::new(Box::new(clipboard::Clipboard::new(destination))),
     );
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     let connector = connector.with_static_channel(graphics_channels());
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     let connector = devices.attach(connector, &target)?;
     let mut connector = connector;
     let mut plain = TokioFramed::new(stream);
@@ -264,7 +266,7 @@ async fn connect(
     }
     let (tls, pin, der) = security::upgrade(stream, &target.profile.host).await?;
     verify(&pin, target.trust).await?;
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     devices.consume(target.folder)?;
     let cert = x509_cert::Certificate::from_der(&der).map_err(|_| protocol_error())?;
     let key = cert
@@ -434,9 +436,9 @@ pub(super) async fn run(
     ack: Arc<Notify>,
     input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     let mut devices = Devices::new(Some(app.clone()));
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     let mut devices = Devices {
         app: Some(app.clone()),
     };
@@ -469,12 +471,12 @@ fn revoke_view_only_channels(
     stage: &mut ironrdp::session::ActiveStage,
 ) -> Result<Option<Vec<u8>>> {
     clipboard::revoke(stage);
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     {
         devices.set_mic(false);
         devices.withdraw_folder(stage)
     }
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     {
         let _ = devices;
         Ok(None)
@@ -531,7 +533,7 @@ async fn drive(
         },
     )?)?;
     let layout = session.monitor_layout.as_ref().map(|data| &data.monitors);
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     let layout = layout.or_else(|| {
         devices
             .requested
@@ -548,7 +550,7 @@ async fn drive(
     }
     let mut state = Database::new();
     let mut buttons = 0;
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_env = "ohos"))]
     let mut mic_status = 0;
     let mut diag = super::DiagnosticsTracker::new();
     let mut tick = super::DiagnosticsTracker::timer();
@@ -580,12 +582,12 @@ async fn drive(
                 Ok(Vec::new())
             }
             Some(messages) = devices.next_microphone() => {
-                #[cfg(desktop)]
+                #[cfg(any(desktop, target_env = "ohos"))]
                 if !view_only.load(Ordering::Acquire) && devices.sending() {
                     let data = stage.encode_dvc_messages(messages).map_err(|_| protocol_error())?;
                     framed.write_all(&data).await?;
                 }
-                #[cfg(mobile)]
+                #[cfg(all(mobile, not(target_env = "ohos")))]
                 let _ = messages;
                 continue;
             }
@@ -609,7 +611,7 @@ async fn drive(
                         }
                         Input::RefreshFrame => video.refresh(&pixels)?,
                         other if locked && other.blocked_in_view_only() => continue,
-                        #[cfg(desktop)]
+                        #[cfg(any(desktop, target_env = "ohos"))]
                         Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
                         Input::Active { .. } | Input::Offer(_) | Input::ReceiveFiles
                         | Input::CancelTransfer | Input::Clipboard { .. } | Input::Sharing { .. } => {
@@ -694,7 +696,7 @@ async fn drive(
                 _ => {}
             }
         }
-        #[cfg(desktop)]
+        #[cfg(any(desktop, target_env = "ohos"))]
         if mic_status != devices.forwarding.status() {
             mic_status = devices.forwarding.status();
             video.drain(&ack).await?;

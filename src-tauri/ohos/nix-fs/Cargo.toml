@@ -1,0 +1,15 @@
+[package]
+name = "nix"
+version = "0.31.4"
+edition = "2021"
+publish = false
+
+[features]
+dir = ["nix/dir"]
+fs = ["nix/fs"]
+feature = ["nix/feature"]
+mman = ["nix/mman"]
+resource = ["nix/resource"]
+
+[dependencies]
+nix = { version = "0.32", default-features = false }

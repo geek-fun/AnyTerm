@@ -217,14 +217,14 @@ trait Keychain: Send {
 
 struct OsKeychain(String);
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 impl OsKeychain {
     fn entry(&self) -> Result<keyring::Entry> {
         keyring::Entry::new(&self.0, "credential-vault-key").map_err(|_| KEYCHAIN)
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 impl Keychain for OsKeychain {
     fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
         match self.entry()?.get_secret() {
@@ -243,6 +243,38 @@ impl Keychain for OsKeychain {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(KEYCHAIN),
         }
+    }
+}
+
+#[cfg(target_env = "ohos")]
+impl Keychain for OsKeychain {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let key = Zeroizing::new(
+            crate::ohos::asset(&self.0, crate::ohos_bridge::Asset::Read).map_err(|_| KEYCHAIN)?,
+        );
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let bytes = Zeroizing::new(STANDARD.decode(key.as_bytes()).map_err(|_| KEYCHAIN)?);
+        if bytes.len() != KEY_BYTES {
+            return Err(KEYCHAIN);
+        }
+        Ok(Some(bytes))
+    }
+
+    fn save(&self, key: &[u8]) -> Result<()> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let encoded = Zeroizing::new(STANDARD.encode(key));
+        crate::ohos::asset(&self.0, crate::ohos_bridge::Asset::Write(&encoded))
+            .map(|_| ())
+            .map_err(|_| KEYCHAIN)
+    }
+
+    fn remove(&self) -> Result<()> {
+        crate::ohos::asset(&self.0, crate::ohos_bridge::Asset::Clear)
+            .map(|_| ())
+            .map_err(|_| KEYCHAIN)
     }
 }
 
@@ -663,6 +695,8 @@ impl SecretBroker {
             return false;
         }
         self.manually_locked = true;
+        #[cfg(target_env = "ohos")]
+        crate::ssh_auth::ohos_agent::clear();
         true
     }
 

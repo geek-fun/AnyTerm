@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "rdp_microphone", "value": "Share microphone audio with the remote desktop when you enable it for an RDP session." },
+    { "name": "startup_failed", "value": "AnyTerm could not start. Close the app and reopen it. If the problem continues, check for an update." }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "rdp_microphone", "value": "在你为本次 RDP 会话开启麦克风共享后，向远程桌面发送语音。" },
+    { "name": "startup_failed", "value": "AnyTerm 启动失败。请关闭应用后重新打开。如果问题仍然存在，请检查应用更新。" }
+  ]
+}

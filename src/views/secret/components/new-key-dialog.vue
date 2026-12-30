@@ -59,7 +59,7 @@
                   :disabled="saveLoading"
                 />
               </div>
-              <label v-if="touchTerminal" class="flex gap-2 items-center min-h-10">
+              <label v-if="sandboxed" class="flex gap-2 items-center min-h-10">
                 <input
                   v-model="importFile"
                   class="ui-field"
@@ -279,7 +279,7 @@ import {
 import { keychainTypeLabels, SecretType, useSecretStore } from '@/store';
 import type { KeychainInput, OtpKind, Secret } from '@/store';
 import { useConnectionStore } from '@/store';
-import { touchTerminal } from '@/composables/usePlatform';
+import { touchTerminal, sandboxed } from '@/composables/usePlatform';
 import { saveKeychain } from '@/dataSource/secretDataSource';
 import { vaultErrorKey } from '@/common/vault';
 import { useLang } from '@/lang';
