@@ -1,33 +1,45 @@
-# AnyTerm releases
+# AnyTerm desktop releases
 
-The [release workflow](../.github/workflows/release.yml) follows the draft, build, and publish
-flow used by DocKit and SQLKit. It runs on pushes to `master` and on manual dispatches from
-`master`. The first job compares the version in `package.json` with the newest stable tag
-and skips packaging when the version has not advanced. Pull requests run app CI.
-
-For a new version, Tauri Action builds and uploads universal macOS, Windows x64, and Linux
-x64 packages to the draft and generates `latest.json`. The build jobs run one at a time
-because each updates the same manifest. The installed updater verifies the installer
-signature and signed version before installation.
+The [release workflow](../.github/workflows/release.yml) runs on pushes to `master` and
+manual dispatches from `master`. Pull requests run the application checks. A release
+requires a stable version in `package.json` newer than the latest stable tag.
 
 ## Publishing
 
-1. Use `npm version <version> --no-git-tag-version` to bump the version in `package.json` and
-   `package-lock.json`. Tauri reads the version from `package.json`. Open a pull request and
-   verify the app CI checks.
-2. Merge the version bump to `master`. The workflow creates a draft for that commit with
-   GitHub-generated release notes, builds and uploads the packages, and publishes the draft.
-   If a build or upload fails, rerun the workflow for that commit to reuse the draft.
-3. Download the first updater-enabled release from GitHub Releases and install it manually.
-   Older AnyTerm releases have no in-app updater.
+1. Review the [changelog](../CHANGELOG.md). Move the changes for this release under
+   `## [X.Y.Z] - YYYY-MM-DD` and keep `## [Unreleased]` for the next cycle. Bump
+   `package.json` and `package-lock.json` with `npm version X.Y.Z --no-git-tag-version`.
+   Tauri reads the app version from `package.json`.
+2. Run `bash scripts/build-release-notes.sh` in a checkout with tags and history.
+   Review `release-notes.md` before merging the version change. The script includes the
+   matching section, links to pull requests, contributor credits for multiple authors,
+   recent commits, platform downloads and an optional `.github/release-notes-footer.md`.
+   A missing version entry produces a warning and a history-based fallback.
+3. Open a pull request for the version change. Before merging, test a fresh install,
+   reopening the saved workspace and vault recovery on the selected platforms.
+   Historical data migration is outside the MVP scope.
+4. Merge the version change once release checks pass. The workflow creates a draft for
+   the exact commit, builds macOS Universal, Windows x64 and Linux x64 packages, then
+   publishes the draft automatically when all builds succeed. The builds update the
+   same `latest.json` in sequence. Rerun the same commit to resume a failed draft.
+5. Verify the published downloads and updater metadata against the tag. Repeat the
+   clean install and relaunch checks using the published artifacts.
 
-On macOS, releases use ad-hoc signing until the repository has a Developer ID Application
-certificate and notarization credentials.
-For Developer ID signing, set `APPLE_DEVELOPER_ID_CERTIFICATE` (base64-encoded PKCS#12),
-`APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`, and `APPLE_DEVELOPER_ID_SIGNING_IDENTITY`.
-Set the matching `APPLE_NOTARIZATION_ID`, `APPLE_NOTARIZATION_PASSWORD`, and
-`APPLE_NOTARIZATION_TEAM_ID` for notarization. These Apple credentials are separate from the
-Tauri updater signing key. Gatekeeper can require manual approval for ad-hoc-signed downloads.
+## macOS signing and notarization
+
+Use the following GitHub Actions secrets for the macOS runner.
+
+| Secret | Purpose |
+| --- | --- |
+| `APPLE_CERTIFICATE` | Base64-encoded Developer ID Application PKCS#12 export with its private key |
+| `APPLE_CERTIFICATE_PASSWORD` | Export password |
+| `APPLE_ID` | Apple account for notarization |
+| `APPLE_ID_PASSWORD` | App-specific password for notarization |
+| `APPLE_TEAM_ID` | Developer team that owns the signing identity |
+
+The runner resolves the Developer ID Application identity for the configured team
+in a temporary keychain. Tauri signs and notarizes the app. Missing credentials or
+an ambiguous identity stop the release. Updater signing uses a separate key pair.
 
 ## Updater signing and rotation
 

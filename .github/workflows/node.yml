@@ -38,6 +38,9 @@ jobs:
       - name: install frontend dependencies
         run: npm ci
       - run: npm run lint:check
+      - name: Test release helpers
+        if: runner.os != 'Windows'
+        run: bash tests/release.sh
       - name: Test desktop interactions in Chromium
         if: matrix.os == 'ubuntu-latest'
         run: |
