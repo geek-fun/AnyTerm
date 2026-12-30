@@ -70,6 +70,9 @@ impl CliprdrBackend for Clipboard {
         ""
     }
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        if cfg!(all(mobile, not(target_env = "ohos"))) {
+            return ClipboardGeneralCapabilityFlags::empty();
+        }
         ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED
             | ClipboardGeneralCapabilityFlags::FILECLIP_NO_FILE_PATHS
             | ClipboardGeneralCapabilityFlags::HUGE_FILE_SUPPORT_ENABLED
@@ -91,7 +94,8 @@ impl CliprdrBackend for Clipboard {
         self.announce = true;
     }
     fn on_process_negotiated_capabilities(&mut self, flags: ClipboardGeneralCapabilityFlags) {
-        self.files = flags.contains(ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED);
+        self.files = cfg!(desktop)
+            && flags.contains(ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED);
         self.report("idle", 0);
     }
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
@@ -360,7 +364,7 @@ pub(super) fn drain(stage: &mut ActiveStage, app: Option<&AppHandle>) -> Result<
                 (Some(download), Some(app)) => text.export = Some(download.export(app.clone())),
                 _ => text.stop("failed"),
             },
-            #[cfg(desktop)]
+            #[cfg(not(target_env = "ohos"))]
             Ok(None) => {
                 let completed = text
                     .download

@@ -36,6 +36,20 @@ If the vault is locked, open **Settings → Credential vault → Use Recovery Ke
 
 This operation requires the existing encrypted vault and its metadata. The key alone contains no credentials. If all unlock methods and the Recovery Key are lost, signing in to an account cannot recover the vault.
 
+## Local storage
+
+AnyTerm manages these files together in its application data directory.
+
+| File | Purpose |
+| --- | --- |
+| `anyterm.db` | SQLite workspace records, host settings and references to saved credentials |
+| `vault.snap` | Encrypted Stronghold snapshot containing the saved secrets |
+| `vault.meta.json` | Vault identity, protected key material for the available unlock methods and state for recovering interrupted changes |
+
+AnyTerm reads the metadata before it can unlock the snapshot. Keep both vault files
+private and together. The separate `vault.lock` guards against simultaneous writers.
+None of these files needs manual editing.
+
 ## Moving to another device
 
 **Export hosts** on Home writes connection settings to a JSON file. The file excludes saved passwords, private key material and OTP seeds. Importing it on another device requires you to provide credentials there. AnyTerm currently provides no cloud sync or vault backup. Keep access to your original credentials before replacing a device or removing its data.

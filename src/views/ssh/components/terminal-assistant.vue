@@ -391,6 +391,7 @@
       <!-- Docked confirmation card -->
       <ToolConfirmationCard
         v-if="pendingConfirmation"
+        :key="pendingConfirmation.requestId ?? pendingConfirmation.toolCallId"
         :request="pendingConfirmation"
         :submitting="confirmSubmitting"
         @decide="handleConfirmationDecision"
@@ -627,6 +628,7 @@ import {
   ToolPermissionReview,
   type PendingToolConfirmation,
 } from '@/components/assistant';
+import { agentAccessRevision, type ActivitySnapshot } from '@/common/agentTasks';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -844,6 +846,34 @@ const permissionReview = ref<{
 const stoppedBanner = ref<{ message: string; canContinue: boolean } | null>(null);
 
 const connected = computed(() => props.visible && props.session.status === 'connected');
+
+watch([pendingConfirmation, connected, agentAccessRevision], ([request, visible], _, cleanup) => {
+  if (!request?.direct || !request.requestId) return;
+  const dismiss = () => {
+    if (pendingConfirmation.value?.requestId !== request.requestId) return;
+    pendingConfirmation.value = null;
+    error.value = 'mcp.reviewFailed';
+  };
+  // A direct review has no streaming tool-result event to close its card.
+  let stale = false;
+  const timer = request.expiresAt
+    ? setTimeout(dismiss, Math.max(0, request.expiresAt - Date.now()))
+    : undefined;
+  cleanup(() => {
+    stale = true;
+    clearTimeout(timer);
+  });
+  if (!visible) return;
+  void invoke<ActivitySnapshot>('agent_activity')
+    .then(snapshot => {
+      if (stale || !snapshot) return;
+      const entry = snapshot.entries.find(item => item.requestId === request.requestId);
+      if (snapshot.paused || entry?.phase !== 'waitingApproval') dismiss();
+    })
+    .catch(() => {
+      // The command boundary still checks the original request on every decision.
+    });
+});
 
 const errorMessage = computed(() => {
   if (!error.value) return '';
@@ -1514,6 +1544,9 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
       if (!existing) turn.toolCalls.push(step);
       if (event.requiresConfirmation) {
         pendingConfirmation.value = {
+          requestId: event.requestId,
+          expiresAt: event.expiresAt,
+          target: event.target,
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           arguments: event.arguments,
@@ -1721,9 +1754,6 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
   if (!req || confirmSubmitting.value) return;
   confirmSubmitting.value = true;
   try {
-    if (decision === 'insert_instead' && typeof req.arguments.command === 'string') {
-      await insert(req.arguments.command);
-    }
     if (req.direct) {
       pendingConfirmation.value = null;
       const declined =
@@ -1743,13 +1773,21 @@ const handleConfirmationDecision = async (decision: ConfirmationDecision) => {
       return;
     }
     await confirmAssistantToolCall({
+      requestId: req.requestId,
       toolCallId: req.toolCallId,
       threadId: activeThreadId.value,
       toolName: req.toolName,
       riskLevel: req.riskLevel,
       decision,
     });
-    if (pendingConfirmation.value?.toolCallId === req.toolCallId) pendingConfirmation.value = null;
+    if (decision === 'insert_instead' && typeof req.arguments.command === 'string') {
+      await insert(req.arguments.command);
+    }
+    if (
+      pendingConfirmation.value?.requestId === req.requestId &&
+      pendingConfirmation.value?.toolCallId === req.toolCallId
+    )
+      pendingConfirmation.value = null;
     const step = turns.value[turns.value.length - 1]?.toolCalls.find(
       tc => tc.toolCallId === req.toolCallId,
     );
@@ -1800,12 +1838,15 @@ const executeDirectCommand = async (
       confirmationToken,
       declined,
     });
-    if (threadId !== activeThreadId.value || !turns.value.includes(origin) || declined) {
+    if (threadId !== activeThreadId.value || !turns.value.includes(origin)) {
       status.value = '';
       return;
     }
     if (result.status === 'needs_confirmation') {
       pendingConfirmation.value = {
+        requestId: result.confirmationToken ?? undefined,
+        target: result.target,
+        expiresAt: result.expiresAt,
         toolCallId: `direct-${Date.now()}`,
         toolName: 'anyterm__run_command',
         arguments: { command },
@@ -1821,6 +1862,11 @@ const executeDirectCommand = async (
       return;
     }
     if (result.status === 'denied') {
+      if (declined) {
+        status.value = '';
+        if (declined === 'insert_instead') await insert(command);
+        return;
+      }
       permissionReview.value = {
         toolName: 'anyterm__run_command',
         reason: result.reason ?? t('assistant.commandBlocked'),

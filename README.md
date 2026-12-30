@@ -162,6 +162,13 @@ npm run tauri dev
 npm run tauri build   # current platform
 ```
 
+For macOS LAN testing, use an Apple Development identity from `security find-identity -v -p codesigning`. [macOS tracks local network access by code signature](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). An ad hoc build can report “No route to host” even when Terminal reaches the same address. Check **System Settings → Privacy & Security → Local Network** and test the signed app directly.
+
+```bash
+APPLE_SIGNING_IDENTITY="<Apple Development identity>" npm run tauri build -- --debug --bundles app
+open src-tauri/target/debug/bundle/macos/AnyTerm.app
+```
+
 For HarmonyOS on ARM64 PCs, phones and tablets, follow the
 [DevEco setup and emulator checks](src-tauri/ohos/README.md).
 

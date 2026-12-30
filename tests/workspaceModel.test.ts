@@ -1,6 +1,8 @@
 import { enqueueDesktopInput, type InputEvent } from '@/views/ssh/components/desktop/protocol';
 import {
   buildTargetSummary,
+  connectionAccount,
+  connectionToDesktopProfile,
   savedSshTarget,
   matchesSshTarget,
   defaultDesktopPreferences,
@@ -21,6 +23,12 @@ import {
 } from '@/common/workspaceTree';
 import type { PaneTree, WorkspaceSession } from '@/store/sessionStore';
 
+const password = {
+  id: 'key-pw-1',
+  name: 'Studio',
+  username: 'designer',
+  type: 'PASSWORD',
+} as import('@/store/secretStore').Secret;
 const makeHost = (): HostRecord => ({
   id: 'host-ws03',
   name: 'Design workstation',
@@ -64,7 +72,7 @@ const makeHost = (): HostRecord => ({
       hostOverride: '127.0.0.1',
       effectiveHost: '127.0.0.1',
       port: 3389,
-      username: 'designer',
+      username: '',
       secretId: 'key-pw-1',
       authMethod: 'password',
       routeHops: [],
@@ -81,6 +89,31 @@ const makeHost = (): HostRecord => ({
 });
 
 describe('unified hosts and mixed workspace pure transforms', () => {
+  test('uses the linked password account across protocols and never guesses a missing account', () => {
+    const host = makeHost();
+    for (const protocol of ['ssh', 'rdp', 'vnc'] as const) {
+      const conn = { ...host.connections[1]!, protocol, username: 'obsolete' };
+      expect(connectionAccount(conn, [password])).toBe('designer');
+      expect(connectionAccount(conn, [])).toBe('');
+      expect(connectionAccount({ ...conn, secretId: null }, [password])).toBe('obsolete');
+      if (protocol === 'ssh') {
+        const previous = savedSshTarget(host, conn, [host], [password]);
+        const current = savedSshTarget(
+          host,
+          conn,
+          [host],
+          [{ ...password, username: 'different' }],
+        );
+        expect(matchesSshTarget(previous, current)).toBe(false);
+      } else {
+        expect(connectionToDesktopProfile(host, conn, [password])).toMatchObject({
+          username: 'designer',
+          keychainId: password.id,
+        });
+      }
+    }
+  });
+
   test('computes effective addresses, route summaries, and shell target mismatch hints', () => {
     const host = makeHost();
     const ssh = host.connections[0] as ConnectionRecord;
@@ -89,7 +122,7 @@ describe('unified hosts and mixed workspace pure transforms', () => {
     expect(effectiveHostAddress(host.address, ssh)).toBe('ws-03.example');
     expect(effectiveHostAddress(host.address, rdp)).toBe('127.0.0.1');
 
-    const rdpSummary = buildTargetSummary(host, rdp, [host]);
+    const rdpSummary = buildTargetSummary(host, rdp, [host], [password]);
     expect(rdpSummary.effectiveEndpoint).toBe('designer@127.0.0.1:3389');
     expect(rdpSummary.routeSummary).toContain('ops@Design workstation');
     expect(rdpSummary.environment).toBe('production');
@@ -295,19 +328,40 @@ test('desktop input coalesces motion without losing button transitions and bound
   const queue: InputEvent[] = [];
   const move = (x: number, mask: number) =>
     enqueueDesktopInput(queue, [{ kind: 'pointer', mask, x, y: 0 }]);
+  move(0, 0);
   move(1, 0);
   move(2, 0);
   move(3, 1);
   move(4, 0);
   expect(queue).toMatchObject([
+    { x: 0, mask: 0 },
     { x: 2, mask: 0 },
     { x: 3, mask: 1 },
     { x: 4, mask: 0 },
   ]);
   const key: InputEvent = { kind: 'key', keysym: 65, down: true };
-  expect(enqueueDesktopInput(queue, Array(1021).fill(key))).toBe(true);
+  expect(enqueueDesktopInput(queue, Array(1020).fill(key))).toBe(true);
   expect(enqueueDesktopInput(queue, [key])).toBe(false);
   expect(queue).toHaveLength(1024);
+});
+
+test('a drag keeps the initial press and release on both sides of a long motion burst', () => {
+  const queue: InputEvent[] = [];
+  const move = (x: number, mask: number) =>
+    enqueueDesktopInput(queue, [{ kind: 'pointer', mask, x, y: 0 }]);
+  for (let x = 0; x < 2000; x++) move(x, 1);
+  move(2000, 5);
+  move(2001, 1);
+  for (let x = 2002; x < 4000; x++) move(x, 0);
+  expect(queue).toMatchObject([
+    { x: 0, mask: 1 },
+    { x: 1, mask: 1 },
+    { x: 1999, mask: 1 },
+    { x: 2000, mask: 5 },
+    { x: 2001, mask: 1 },
+    { x: 2002, mask: 0 },
+    { x: 3999, mask: 0 },
+  ]);
 });
 
 test('saved SSH reuse checks the resolved account, route and jump snapshots', () => {

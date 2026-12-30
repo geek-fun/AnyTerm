@@ -28,12 +28,15 @@
             <Input
               id="secret-name"
               v-model="formData.name"
+              :placeholder="
+                suggestedName || (loginContext ? $t('home.defaultCredentialName') : undefined)
+              "
               :disabled="saveLoading"
               :aria-invalid="invalidField === 'name' || undefined"
               :aria-describedby="invalidField === 'name' ? 'secret-error' : undefined"
             />
           </div>
-          <div class="grid gap-1.5">
+          <div v-if="!loginContext" class="grid gap-1.5">
             <Label for="secret-type">{{ $t('secret.type') }}</Label>
             <Select v-model="formData.type" :disabled="saveLoading" @update:open="focusTypeTrigger">
               <SelectTrigger id="secret-type" class="text-left">
@@ -123,7 +126,15 @@
                   :aria-describedby="invalidField === 'username' ? 'secret-error' : undefined"
                 />
               </div>
-              <div class="grid gap-1.5">
+              <SavedPasswordField
+                v-if="keepMaterial && original"
+                :key="original.secretRef.id"
+                ref="savedPassword"
+                :saved="original"
+                :active="showModal"
+                :disabled="saveLoading"
+              />
+              <div v-else class="grid gap-1.5">
                 <Label for="secret-password">{{ $t('secret.password') }}</Label>
                 <input
                   id="secret-password"
@@ -134,7 +145,6 @@
                   :aria-invalid="invalidField === 'password' || undefined"
                   :aria-describedby="invalidField === 'password' ? 'secret-error' : undefined"
                   type="password"
-                  :placeholder="keepMaterial ? $t('vault.keepPassword') : undefined"
                 />
               </div>
             </template>
@@ -232,7 +242,7 @@
             ><Button
               type="submit"
               form="keychain-editor-form"
-              :disabled="saveLoading"
+              :disabled="saveLoading || savedPassword?.verifying"
               :pending="saveLoading"
               :pending-label="$t('common.saving')"
             >
@@ -247,6 +257,7 @@
 
 <script setup lang="ts">
 import { KeyRound } from 'lucide-vue-next';
+import SavedPasswordField from './saved-password-field.vue';
 import {
   Dialog,
   DialogContent,
@@ -267,6 +278,7 @@ import {
 } from '@/components/ui/select';
 import { keychainTypeLabels, SecretType, useSecretStore } from '@/store';
 import type { KeychainInput, OtpKind, Secret } from '@/store';
+import { useConnectionStore } from '@/store';
 import { touchTerminal, sandboxed } from '@/composables/usePlatform';
 import { saveKeychain } from '@/dataSource/secretDataSource';
 import { vaultErrorKey } from '@/common/vault';
@@ -301,7 +313,8 @@ const defaultFormData = (): Omit<KeychainInput, 'material'> => ({
   username: '',
 });
 const form = ref<HTMLFormElement>();
-const originalType = ref<SecretType>();
+const original = shallowRef<Secret>();
+const savedPassword = ref<InstanceType<typeof SavedPasswordField>>();
 const formData = ref(defaultFormData());
 const originalOtp = ref<OtpKind>();
 const otpKind = ref<OtpKind>('totp');
@@ -315,7 +328,7 @@ const showOtp = computed(
     formData.value.type === SecretType.OTP_SEED ||
     (formData.value.type === SecretType.PASSWORD && saveOtp.value),
 );
-const keepMaterial = computed(() => originalType.value === formData.value.type);
+const keepMaterial = computed(() => original.value?.type === formData.value.type);
 const keepOtp = computed(() => keepMaterial.value && originalOtp.value === otpKind.value);
 const hasPassphrase = computed(() => keepMaterial.value && storedPassphrase.value);
 
@@ -346,11 +359,20 @@ watch(
   },
 );
 
-const open = (secret?: Secret, type = SecretType.PASSWORD) => {
+type LoginContext = { username: string; host: string };
+const connections = useConnectionStore();
+const loginContext = ref<LoginContext>();
+const suggestedName = computed(() => {
+  if (!loginContext.value || !formData.value.username.trim()) return '';
+  const host = loginContext.value.host.trim();
+  return formData.value.username.trim() + (host ? '@' + host : '');
+});
+const open = (secret?: Secret, type = SecretType.PASSWORD, login?: LoginContext) => {
+  loginContext.value = login;
   importFile.value = false;
   invalidField.value = undefined;
   error.value = '';
-  originalType.value = secret?.type;
+  original.value = secret;
   originalOtp.value = secret?.otpKind ?? undefined;
   otpKind.value = originalOtp.value ?? 'totp';
   saveOtp.value = !!originalOtp.value;
@@ -360,13 +382,14 @@ const open = (secret?: Secret, type = SecretType.PASSWORD) => {
   clearPassphrase.value = false;
   formData.value = secret
     ? { id: secret.id, name: secret.name, type: secret.type, username: secret.username }
-    : { ...defaultFormData(), type };
+    : { ...defaultFormData(), type, username: login?.username.trim() ?? '' };
   modalTitle.value = secret ? t('home.editKeychain') : t('home.addKeychain');
   showModal.value = true;
 };
 
 const closeModal = () => {
   if (saveLoading.value) return;
+  savedPassword.value?.hide();
   showModal.value = false;
   form.value?.reset();
   formData.value = defaultFormData();
@@ -382,10 +405,14 @@ watch(
 );
 
 const submitSaveSecret = async () => {
-  if (saveLoading.value || !form.value) return;
+  if (saveLoading.value || !form.value || savedPassword.value?.verifying) return;
+  savedPassword.value?.hide();
   error.value = '';
   const fields = new FormData(form.value);
-  const keychain: KeychainInput = { ...formData.value, name: formData.value.name.trim() };
+  const keychain: KeychainInput = {
+    ...formData.value,
+    name: formData.value.name.trim() || suggestedName.value,
+  };
   const password = String(fields.get('password') ?? '');
   const privateKey = String(fields.get('privateKey') ?? '');
   const publicKey = String(fields.get('publicKey') ?? '');
@@ -437,7 +464,11 @@ const submitSaveSecret = async () => {
   saveLoading.value = true;
   try {
     const saved = await saveKeychain(keychain);
+    const previous = secretStore.secrets.find(entry => entry.id === saved.id);
     secretStore.upsertSecret(saved);
+    if (previous && previous.username !== saved.username) {
+      await connections.fetchConnections().catch(() => {});
+    }
     emit('saved', saved.id);
     form.value.reset();
     showModal.value = false;
@@ -463,6 +494,10 @@ defineExpose({ open });
 </script>
 
 <style scoped>
+.touch-form :deep(.password-action) {
+  min-width: 44px;
+  min-height: 44px;
+}
 .touch-form :deep(button),
 .touch-form :deep(input:not([type='checkbox'])),
 .touch-form label:has(input[type='checkbox']) {

@@ -62,6 +62,142 @@ for (const protocol of ['VNC', 'RDP']) {
   });
 }
 
+test('VNC presents one update per refresh and preserves unpresented CopyRect sources', async ({
+  page,
+}) => {
+  await standalone(page);
+  await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await packet(page, [1, 0, 80, 0, 64]);
+  const canvas = page.locator('canvas[data-desktop-input]');
+  await expect(canvas).toBeFocused();
+  const result = await canvas.evaluate(async (el: HTMLCanvasElement) => {
+    const calls = window.anytermFixture.arguments.filter(([cmd]) => cmd === 'desktop_open');
+    const { output } = calls[calls.length - 1][1] as {
+      output: { onmessage: (_bytes: ArrayBuffer) => void };
+    };
+    const send = (bytes: number[]) => output.onmessage(new Uint8Array(bytes).buffer);
+    const ctx = el.getContext('2d')!;
+    const read = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[0];
+    for (let y = 0; y < 64; y++) {
+      send([0, 0, 0, 0, 0, y, 0, 1, 0, 1, y + 1, 5, 6, 255]);
+    }
+    send([0, 1, 0, 79, 0, 0, 0, 1, 0, 64, 0, 0, 0, 0]);
+    send([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 72, 0, 0, 255]);
+    const before = [read(0, 0), read(79, 63)];
+    await new Promise(requestAnimationFrame);
+    const after = [read(0, 0), read(79, 0), read(79, 63)];
+    send([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 98, 0, 0, 255]);
+    send([1, 0, 80, 0, 64]);
+    await new Promise(requestAnimationFrame);
+    return { before, after, reset: read(0, 0) };
+  });
+  expect(result).toEqual({ before: [0, 0], after: [72, 1, 64], reset: 0 });
+});
+
+const pendingVncInput = async (page: Page) => {
+  await standalone(page);
+  await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
+  await page.getByLabel('Password', { exact: true }).fill('fixture');
+  await defer(page);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+  await packet(page, [1, 5, 0, 3, 32]);
+  const canvas = page.locator('canvas[data-desktop-input]');
+  await expect(canvas).toBeFocused();
+  await page.evaluate(() => window.anytermFixture.defer('desktop_input'));
+  await page.keyboard.press('a');
+  return canvas;
+};
+
+test('WebKit zero-button moves keep a drag held until release or lost capture', async ({
+  page,
+}) => {
+  const canvas = await pendingVncInput(page);
+  const box = (await canvas.boundingBox())!;
+  const send = (type: string, offset: number, buttons = 0) =>
+    canvas.dispatchEvent(type, {
+      pointerId: 7,
+      pointerType: 'mouse',
+      clientX: box.x + offset * box.width,
+      clientY: box.y + box.height / 2,
+      button: type === 'pointermove' ? -1 : 0,
+      buttons,
+    });
+  await send('pointerdown', 0.1);
+  await send('pointermove', 0.4);
+  await send('pointerup', 0.4);
+  await send('pointerdown', 0.5);
+  await send('pointermove', 0.6);
+  await send('lostpointercapture', 0.6);
+  await send('pointermove', 0.9, 1);
+  await page.evaluate(() => window.anytermFixture.settle('desktop_input'));
+  const points = (await events(page)).filter((e: any) => e.kind === 'pointer') as {
+    x: number;
+    mask: number;
+  }[];
+  expect(points.map(p => [p.mask, Math.round(p.x / 128)])).toEqual([
+    [1, 1],
+    [1, 4],
+    [0, 4],
+    [1, 5],
+    [1, 6],
+    [0, 6],
+    [0, 9],
+  ]);
+});
+
+test('a pending VNC write preserves drag origin and release before later motion', async ({
+  page,
+}) => {
+  const canvas = await pendingVncInput(page);
+  const box = (await canvas.boundingBox())!;
+  const move = async (part: number) =>
+    page.mouse.move(box.x + part * box.width, box.y + box.height / 2);
+  await move(0.1);
+  await page.mouse.down();
+  await move(0.2);
+  await move(0.4);
+  await move(0.6);
+  await page.mouse.up();
+  await move(0.9);
+  await page.evaluate(() => window.anytermFixture.settle('desktop_input'));
+  const points = (await events(page)).filter((e: any) => e.kind === 'pointer') as {
+    x: number;
+    mask: number;
+  }[];
+  expect(points.map(p => [p.mask, Math.round(p.x / 128)])).toEqual([
+    [0, 1],
+    [1, 1],
+    [1, 2],
+    [1, 6],
+    [0, 6],
+    [0, 9],
+  ]);
+});
+
+for (const failure of [undefined, 'DESKTOP_VIEW_ONLY']) {
+  test(`a pending VNC write cannot replay queued keys after takeover (${failure ?? 'sent'})`, async ({
+    page,
+  }) => {
+    const canvas = await pendingVncInput(page);
+    await page.keyboard.press('b');
+    await controls(page);
+    await page.getByRole('button', { name: 'Switch to view only' }).click();
+    await page.getByTestId('desktop-view-only-badge').click();
+    await expect(canvas).toBeFocused();
+    await page.keyboard.press('z');
+    await page.evaluate(error => window.anytermFixture.settle('desktop_input', error), failure);
+    const keys = (await events(page)).filter((e: any) => e.kind === 'key' && e.down) as {
+      keysym: number;
+    }[];
+    expect(keys.map(k => k.keysym)).toEqual([97, 122]);
+  });
+}
+
 test('signing out leaves an open desktop connected without a subscription', async ({ page }) => {
   await page.addInitScript(installDesktopFixture, { signedIn: true, ultimate: false });
   await page.goto('/');
@@ -270,7 +406,9 @@ for (const compact of [false, true]) {
       await page.getByRole('menuitem', { name: compact ? '远程桌面' : 'Remote desktop' }).click();
       const setup = page.locator('.setup');
       await expect(setup.getByLabel(compact ? '主机' : 'Host', { exact: true })).toBeDisabled();
-      await setup.getByRole('combobox').last().selectOption({ label: 'Example keychain' });
+      await setup.getByRole('button', { name: compact ? '使用钥匙串' : 'Use keychain' }).click();
+      await setup.getByRole('combobox', { name: compact ? '钥匙串' : 'Keychain' }).click();
+      await page.getByRole('option', { name: /Example keychain/ }).click();
       await defer(page);
       await setup.getByRole('button', { name: compact ? '连接' : 'Connect', exact: true }).click();
       await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
@@ -295,11 +433,13 @@ for (const compact of [false, true]) {
         ],
       );
       await expect(canvas).toHaveAttribute('width', '1536');
-      expect(
-        await canvas.evaluate((c: HTMLCanvasElement) => [
-          ...c.getContext('2d')!.getImageData(2, 2, 1, 1).data,
-        ]),
-      ).toEqual([20, 40, 60, 255]);
+      await expect
+        .poll(() =>
+          canvas.evaluate((c: HTMLCanvasElement) => [
+            ...c.getContext('2d')!.getImageData(2, 2, 1, 1).data,
+          ]),
+        )
+        .toEqual([20, 40, 60, 255]);
       const fitted = (await canvas.boundingBox())!;
       expect(fitted.width).toBeLessThan(1536);
       await canvas.click();
@@ -735,4 +875,175 @@ test('two desktops keep address, latency, controls and input with their own sess
   await lab.locator('.session-tab-select').click();
   await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
   await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
+});
+
+test.describe('iPad remote workspace', () => {
+  test.use({
+    viewport: { width: 1180, height: 820 },
+    hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
+  });
+
+  test('explains a local network permission error without starting a second connection', async ({
+    page,
+  }) => {
+    await standalone(page);
+    await page.getByLabel('Host', { exact: true }).fill('lab.example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture');
+    await defer(page);
+    await page.getByRole('button', { name: 'Connect', exact: true }).tap();
+    await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+    await reject(page, 'DESKTOP_NETWORK_PERMISSION');
+    await expect(page.getByText(/Local Network access/)).toBeVisible();
+    expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  });
+
+  for (const protocol of ['VNC', 'RDP']) {
+    test(
+      protocol +
+        ' supports touch, software keys, mouse and local zoom without sending pinch clicks',
+      async ({ page }) => {
+        await page.emulateMedia({
+          colorScheme: protocol === 'VNC' ? 'dark' : 'light',
+          reducedMotion: 'reduce',
+        });
+        await standalone(page);
+        await page.getByRole('button', { name: protocol, exact: true }).tap();
+        await page.getByLabel('Host', { exact: true }).fill('lab.example.test');
+        if (protocol === 'RDP') await page.getByLabel('Windows account').fill('example');
+        await expect(page.getByText('Play remote audio here')).toHaveCount(0);
+        await page.getByLabel('Password', { exact: true }).fill('fixture');
+        await defer(page);
+        await page.getByRole('button', { name: 'Connect', exact: true }).tap();
+        await expect.poll(() => calls(page, 'desktop_open')).toHaveLength(1);
+        await packet(page, [1, 5, 0, 3, 32]);
+        const canvas = page.locator('canvas[data-desktop-input]');
+        await expect(canvas).toBeVisible();
+        const masks = async () =>
+          ((await events(page)) as { kind: string; mask: number }[])
+            .filter(e => e.kind === 'pointer')
+            .map(e => e.mask)
+            // WebKit can send an unpressed mouse hover when the canvas resizes.
+            .filter((mask, i, all) => mask !== 0 || (i > 0 && all[i - 1] !== 0));
+        await canvas.tap();
+        await expect.poll(masks).toEqual([1, 0]);
+        const width = await canvas.evaluate(c => c.getBoundingClientRect().width);
+        const touch = async (type: string, pointerId: number, x: number, y = 250) =>
+          canvas.dispatchEvent(type, {
+            pointerId,
+            pointerType: 'touch',
+            clientX: x,
+            clientY: y,
+            buttons: type === 'pointerup' ? 0 : 1,
+          });
+        await touch('pointerdown', 1, 450);
+        await touch('pointerdown', 2, 650);
+        await touch('pointermove', 2, 800);
+        await touch('pointerup', 2, 800);
+        await touch('pointerup', 1, 450);
+        await expect
+          .poll(() => canvas.evaluate(c => c.getBoundingClientRect().width))
+          .toBeGreaterThan(width * 1.5);
+        expect(await masks()).toEqual([1, 0]);
+        await page.getByRole('button', { name: 'Fit to screen' }).tap();
+        await touch('pointerdown', 3, 480);
+        await touch('pointermove', 3, 510);
+        await touch('pointercancel', 3, 510);
+        await expect.poll(masks).toEqual([1, 0, 1, 1, 0]);
+        await touch('pointerdown', 7, 500);
+        await touch('pointermove', 7, 550);
+        await touch('lostpointercapture', 7, 550);
+        await touch('pointerup', 7, 550);
+        await expect.poll(masks).toEqual([1, 0, 1, 1, 0, 1, 1, 0]);
+        await touch('pointerdown', 4, 510);
+        await page.waitForTimeout(540);
+        await touch('pointerup', 4, 510);
+        await expect.poll(async () => (await masks()).slice(-2)).toEqual([4, 0]);
+        await touch('pointerdown', 5, 450);
+        await touch('pointerdown', 6, 550);
+        await touch('pointermove', 5, 450, 185);
+        await touch('pointermove', 6, 550, 185);
+        await touch('pointerup', 5, 450, 185);
+        await touch('pointerup', 6, 550, 185);
+        await expect.poll(async () => (await masks()).slice(-2)).toEqual([16, 0]);
+        await canvas.click({ button: 'right' });
+        await expect.poll(async () => (await masks()).slice(-2)).toEqual([4, 0]);
+        await page.keyboard.press('a');
+        const keyboard = page.getByRole('button', { name: 'Remote keyboard', exact: true });
+        await keyboard.tap();
+        const input = page.getByRole('textbox', { name: 'Remote keyboard' });
+        await expect(input).toBeFocused();
+        await page.keyboard.insertText('中b');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Enter');
+        const down = async () =>
+          ((await events(page)) as { kind: string; down: boolean; keysym: number }[])
+            .filter(e => e.kind === 'key' && e.down)
+            .map(e => e.keysym);
+        await expect.poll(down).toEqual([97, 0x1004e2d, 98, 0xff08, 0xff0d]);
+        await input.evaluate(el => {
+          el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+          el.dispatchEvent(new CompositionEvent('compositionend', { data: '文', bubbles: true }));
+          (el as HTMLTextAreaElement).value = ' 文';
+          el.dispatchEvent(
+            new InputEvent('input', {
+              inputType: 'insertFromComposition',
+              data: '文',
+              bubbles: true,
+            }),
+          );
+        });
+        await page.keyboard.press('Control+a');
+        await page.getByRole('button', { name: 'Alt', exact: true }).tap();
+        await page.getByRole('button', { name: 'Tab', exact: true }).tap();
+        await expect(input).toBeFocused();
+        await expect
+          .poll(down)
+          .toEqual([97, 0x1004e2d, 98, 0xff08, 0xff0d, 0x1006587, 0xffe3, 97, 0xffe9, 0xff09]);
+        const hide = page.getByRole('button', { name: 'Hide remote keyboard', exact: true });
+        // WKWebView may dismiss the keyboard before delivering the activating click.
+        await hide.evaluate(el => {
+          el.dispatchEvent(
+            new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+          );
+          (document.activeElement as HTMLElement)?.blur();
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        });
+        await expect(input).toBeHidden();
+        await keyboard.tap();
+        await expect(input).toBeFocused();
+        await hide.tap();
+        await expect(input).toBeHidden();
+        await page.setViewportSize({ width: 820, height: 1180 });
+        await page.evaluate(() =>
+          Object.defineProperty(window.visualViewport!, 'height', {
+            configurable: true,
+            value: 1180,
+          }),
+        );
+        await page.setViewportSize({ width: 1180, height: 820 });
+        const full = page.getByRole('button', { name: 'Full screen', exact: true });
+        await expect(full).toBeInViewport({ ratio: 1 });
+        await full.tap();
+        await expect(page.locator('.desktop.full')).toBeVisible();
+        await expect(page.locator('.desktop.full')).toHaveCSS('height', '820px');
+        await page.getByRole('button', { name: 'Exit full screen' }).tap();
+        await controls(page);
+        // Focusing the first select opens the native iPad picker and consumes the next tap.
+        await expect(page.locator('.desktop-menu')).toBeFocused();
+        await expect(page.getByRole('button', { name: 'Switch to view only' })).toHaveCSS(
+          'min-height',
+          '44px',
+        );
+        await expect(page.getByRole('button', { name: 'Move to window' })).toHaveCount(0);
+        await page.getByRole('button', { name: 'Switch to view only' }).tap();
+        await expect(page.getByTestId('desktop-view-only-badge')).toBeVisible();
+        await expect(keyboard).toHaveCount(0);
+        const old = await masks();
+        await canvas.tap();
+        expect(await masks()).toEqual(old);
+        expect(await calls(page, 'desktop_open')).toHaveLength(1);
+      },
+    );
+  }
 });

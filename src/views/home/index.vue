@@ -146,7 +146,7 @@
           </div>
           <h2>{{ $t('home.emptyTitle') }}</h2>
           <p class="subtle">
-            {{ $t(!supportsRemoteDesktop ? 'home.noSshHosts' : 'home.noHosts') }}
+            {{ $t('home.noHosts') }}
           </p>
           <div class="home-empty-actions">
             <Button
@@ -322,18 +322,15 @@
                         )
                       "
                     >
-                      <span
-                        v-if="group.status"
-                        class="proto-dot"
-                        :data-tone="sessionStatusTone(group.status)"
-                        aria-hidden="true"
-                      />
-                      <component
-                        :is="protocolIcons[group.protocol]"
-                        v-else
-                        :size="14"
-                        aria-hidden="true"
-                      />
+                      <span class="protocol-symbol">
+                        <SessionIcon :kind="group.protocol" />
+                        <span
+                          v-if="group.status"
+                          class="proto-dot"
+                          :data-tone="sessionStatusTone(group.status)"
+                          aria-hidden="true"
+                        />
+                      </span>
                       <span>{{ group.label }}</span>
                     </Button>
 
@@ -361,12 +358,15 @@
                             })
                           "
                         >
-                          <span
-                            v-if="group.status"
-                            class="proto-dot"
-                            :data-tone="sessionStatusTone(group.status)"
-                            aria-hidden="true"
-                          />
+                          <span class="protocol-symbol">
+                            <SessionIcon :kind="group.protocol" />
+                            <span
+                              v-if="group.status"
+                              class="proto-dot"
+                              :data-tone="sessionStatusTone(group.status)"
+                              aria-hidden="true"
+                            />
+                          </span>
                           <span>
                             {{
                               group.connections.length > 1
@@ -552,7 +552,7 @@
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
                       {{ $t(keychainTypeLabels[secret.type]) }}
-                      · {{ $t('home.linkedHosts', linkedConnections(secret).length) }}
+                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
                     </small>
                   </span>
                 </button>
@@ -642,7 +642,7 @@
                     <strong>{{ secret.name }}</strong>
                     <small class="subtle">
                       {{ $t(keychainTypeLabels[secret.type]) }}
-                      · {{ $t('home.linkedHosts', linkedConnections(secret).length) }}
+                      · {{ $t('home.linkedHosts', linkedHosts(secret).length) }}
                     </small>
                   </span>
                 </button>
@@ -774,13 +774,11 @@
 </template>
 
 <script setup lang="ts">
+import SessionIcon from '@/components/terminal/session-icon.vue';
 import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import {
   Check,
   ChevronDown,
-  Monitor,
-  ScreenShare,
-  SquareTerminal,
   Ellipsis,
   FileDown,
   FileUp,
@@ -838,7 +836,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useRouteActive, useShellRightPane } from '@/composables';
-import { touchTerminal, supportsRemoteDesktop } from '@/composables/usePlatform';
+import { touchTerminal } from '@/composables/usePlatform';
 import { useLang } from '@/lang';
 import {
   keychainTypeLabels,
@@ -1036,10 +1034,7 @@ const sessionsByConnection = computed(() => {
 });
 
 const sessionsForConnection = (id: string) => sessionsByConnection.value.get(id) ?? [];
-const protocolIcons = { ssh: SquareTerminal, rdp: Monitor, vnc: ScreenShare };
-const protocolOrder: ConnectionProtocol[] = !supportsRemoteDesktop
-  ? ['ssh']
-  : ['ssh', 'rdp', 'vnc'];
+const protocolOrder: ConnectionProtocol[] = ['ssh', 'rdp', 'vnc'];
 const statusPriority: SessionStatus[] = ['connected', 'connecting', 'error', 'disconnected'];
 const aggregateStatus = (entries: { status?: SessionStatus }[]) =>
   statusPriority.find(status => entries.some(entry => entry.status === status));
@@ -1399,13 +1394,13 @@ const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
   target?.focus();
 };
 
-const linkedConnections = (secret: Secret) =>
-  hostRecords.value.flatMap(host => host.connections.filter(c => c.secretId === secret.id));
+const linkedHosts = (secret: Secret) =>
+  hostRecords.value.filter(host => host.connections.some(c => c.secretId === secret.id));
 
 let removalRevision = 0;
 const removalReady = ref(false);
 const requestRemoval = async (opener: string, target: Removal) => {
-  if ('key' in target && linkedConnections(target.key).length) {
+  if ('key' in target && linkedHosts(target.key).length) {
     toast.error(t('home.keychainInUse', { name: target.key.name }));
     return;
   }
@@ -1721,6 +1716,17 @@ onMounted(load);
   font-size: 12px;
   font-weight: 500;
 }
+.protocol-symbol {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+}
+.protocol-symbol .proto-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  box-shadow: 0 0 0 1.5px hsl(var(--surface));
+}
 .protocol-btn[data-session-status='connected'] {
   color: hsl(var(--status-success));
   border-color: hsl(var(--status-success) / 0.4);
@@ -1745,8 +1751,12 @@ onMounted(load);
   }
 }
 @container (max-width: 214px) {
-  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn svg {
+  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn svg,
+  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-symbol:not(:has(.proto-dot)) {
     display: none;
+  }
+  .protocol-symbol .proto-dot {
+    position: static;
   }
 }
 .host-grid.touch .card-actions button {

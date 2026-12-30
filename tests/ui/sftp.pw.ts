@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
-import { installFileFixture } from './sftp-fixture';
+import { installFileFixture, replaceRemoteEditorText } from './sftp-fixture';
 
 const connected = async (page: Page) => {
   await page.addInitScript(installDesktopFixture, {});
@@ -119,7 +119,7 @@ test('SFTP editor retains changes after a failed save and returns focus to the f
   await expect(editor.getByRole('textbox', { name: 'Find' })).toBeFocused();
   await editor.getByRole('textbox', { name: 'Find' }).press('Escape');
   const input = editor.getByRole('textbox', { name: 'Remote file editor' });
-  await input.fill('const answer = 42;');
+  await replaceRemoteEditorText(input, 'const answer = 42;');
   const save = editor.getByRole('button', { name: /^(Save|Saving…)$/ });
   await page.evaluate(() => window.anytermFixture.defer('sftp_save_text'));
   const bounds = await save.boundingBox();
@@ -163,7 +163,10 @@ test('an editor opened before a shell hop checks the current destination at save
   await page.getByRole('button', { name: 'Open SFTP' }).click();
   await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
   const editor = page.getByRole('dialog', { name: 'Remote file editor' });
-  await editor.getByRole('textbox', { name: 'Remote file editor' }).fill('updated');
+  await replaceRemoteEditorText(
+    editor.getByRole('textbox', { name: 'Remote file editor' }),
+    'updated',
+  );
   await page.evaluate(() =>
     window.anytermFixture.terminalOutput('\x1b]7;file://other.example.test/tmp\x07'),
   );

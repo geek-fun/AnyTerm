@@ -255,6 +255,7 @@ test('HarmonyOS paste requires an explicit user paste and stays bound to its ter
 for (const [family, protocol, width] of [
   ['phone', 'VNC', 390],
   ['tablet', 'RDP', 768],
+  ['tablet', 'VNC', 768],
   ['2in1', 'RDP', 1100],
 ] as const) {
   test(`HarmonyOS ${family} verifies ${protocol} and sends remote keyboard events`, async ({
@@ -266,7 +267,14 @@ for (const [family, protocol, width] of [
     await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
     await page.getByRole('button', { name: protocol, exact: true }).click();
     await page.getByLabel('Host', { exact: true }).fill('desktop.test');
-    if (protocol === 'RDP') await page.getByLabel('Windows account').fill('demo');
+    if (protocol === 'RDP') {
+      await page.getByLabel('Windows account').fill('demo');
+      const resources = page.getByRole('button', { name: 'Displays, audio and folders' });
+      await resources.click();
+      await expect(page.getByRole('switch', { name: 'Share microphone' })).toBeEnabled();
+      await expect(page.getByRole('switch', { name: 'Play remote audio here' })).toBeEnabled();
+      await resources.click();
+    }
     await page.getByLabel('Password', { exact: true }).fill('fixture');
     await page.evaluate(() => window.anytermFixture.defer('desktop_open'));
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -354,6 +362,19 @@ for (const [family, protocol, width] of [
         await expect(surface).toBeVisible();
         await expect.poll(() => pixel(child)).toEqual([red, 133, 119, 255]);
         await expect(keyboard).toHaveCount(0);
+        if (protocol === 'VNC') {
+          // CopyRect must still see the previous framebuffer after rebinding the canvas.
+          await page.evaluate(() =>
+            window.anytermFixture.desktopPacket([0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]),
+          );
+          await expect
+            .poll(() =>
+              surface.evaluate((canvas: HTMLCanvasElement) => [
+                ...canvas.getContext('2d')!.getImageData(1, 0, 1, 1).data,
+              ]),
+            )
+            .toEqual([red, 133, 119, 255]);
+        }
         await surface.press('b');
         await expect
           .poll(events)
@@ -479,9 +500,9 @@ test('HarmonyOS loads an in-memory agent identity without exposing a socket or k
   await page.getByRole('button', { name: 'Actions for host Example host' }).click();
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit host' });
-  await dialog.getByLabel('Username').fill('demo');
   await dialog.getByLabel('Authentication').click();
   await page.getByRole('option', { name: 'SSH agent' }).click();
+  await dialog.getByLabel('Username').fill('demo');
   await expect(dialog.locator('#conn-agent-socket')).toHaveCount(0);
   const load = dialog.getByRole('button', { name: 'Load key' });
   await page.evaluate(() => window.anytermFixture.defer('load_ssh_agent_key'));

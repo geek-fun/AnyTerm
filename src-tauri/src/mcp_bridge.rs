@@ -1,3 +1,4 @@
+use crate::tasks::{Phase, Target, Tasks, Ticket};
 use crate::{
     agent, ai_permissions, hosts, monitoring, port_forwarding, sftp, terminal_context, SshSessions,
 };
@@ -30,6 +31,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+#[cfg(test)]
 use uuid::Uuid;
 
 #[cfg(any(test, target_env = "ohos"))]
@@ -88,8 +90,13 @@ impl Grant {
             return Self::default();
         }
         let allowed = |name| match p.capability_override(name) {
+            _ if p.access_level == terminal_context::AiAccessLevel::ReadOnly
+                && matches!(name, RUN | OPEN | SFTP_WRITE) =>
+            {
+                false
+            }
             Some("deny") => false,
-            Some("ask") => matches!(name, RUN | OPEN | SFTP_WRITE),
+            Some("ask") => matches!(name, RUN | OPEN | SFTP_WRITE | HOST_RESOURCES),
             _ => true,
         };
         Self {
@@ -164,6 +171,8 @@ struct Inner {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestView {
+    target: Target,
+    expires_at: u64,
     id: String,
     name: String,
     client: String,
@@ -172,7 +181,7 @@ struct RequestView {
     session_id: Option<String>,
     command: Option<String>,
     background: bool,
-    file_write: Option<sftp::FileWrite>,
+    file_write: Option<Value>,
 }
 
 impl Inner {
@@ -183,6 +192,20 @@ impl Inner {
         ) || session.is_some_and(|id| self.shared.get(id).is_some_and(|host| host == host_id))
     }
 
+    fn update_grants(&mut self, app: &AppHandle, access: Access) {
+        let tasks = app.state::<Tasks>();
+        if !access.enabled {
+            tasks.revoke_mcp(None, None);
+        } else {
+            for (host, grant) in &self.access.hosts {
+                if access.hosts.get(host) != Some(grant) {
+                    tasks.revoke_mcp(Some(host), None);
+                }
+            }
+        }
+        self.replace_access(access);
+        self.pending.retain(|_, p| p.ticket.active());
+    }
     fn replace_access(&mut self, access: Access) {
         self.shared.retain(|_, host| {
             access.shareable(host) && access.hosts.get(host) == self.access.hosts.get(host)
@@ -201,6 +224,7 @@ impl Inner {
 }
 
 struct Pending {
+    ticket: Ticket,
     view: RequestView,
     decision: oneshot::Sender<Option<String>>,
     audit: AuditEntry,
@@ -438,6 +462,36 @@ async fn invoke(
     }
     let client = header_value(&headers, "x-data-studio-client", 100);
     let client_id = header_value(&headers, "x-data-studio-session", 100);
+    if !matches!(
+        input.name.as_str(),
+        LIST | OPEN
+            | RUN
+            | READ
+            | SFTP_LIST
+            | SFTP_READ
+            | SFTP_WRITE
+            | HOST_RESOURCES
+            | LIST_FORWARDING
+            | crate::jobs::JOB
+    ) {
+        return Json(Response::error(400, "Unsupported operation."));
+    }
+    if client.trim().is_empty()
+        || client_id.trim().is_empty()
+        || ["x-data-studio-client", "x-data-studio-session"]
+            .iter()
+            .any(|k| {
+                headers.get_all(*k).iter().count() != 1
+                    || headers.get(*k).is_none_or(|h| {
+                        h.as_bytes().len() > 100 || h.as_bytes().iter().any(u8::is_ascii_control)
+                    })
+            })
+    {
+        return Json(Response::error(
+            403,
+            "An identified client session is required.",
+        ));
+    }
     let Ok(audit) = begin_audit(&app, &input, &client, &client_id).await else {
         return Json(Response::error(
             503,
@@ -446,7 +500,7 @@ async fn invoke(
     };
     let still_authorized = is_authenticated(&state.inner.lock().unwrap(), &headers);
     let response = if still_authorized {
-        dispatch(&app, &state, &headers, &input, &client, &audit).await
+        tracked_dispatch(&app, &state, &headers, &input, &client, &client_id, &audit).await
     } else {
         Response::error(403, "AnyTerm client access changed during the request.")
     };
@@ -459,7 +513,7 @@ async fn invoke(
             .args
             .get("command")
             .and_then(Value::as_str)
-            .map(|c| terminal_context::risk_level_str(terminal_context::classify_command_risk(c)))
+            .map(|c| terminal_context::risk_level_str(ai_permissions::shell_risk(c)))
             .unwrap_or("destructive"),
         OPEN | SFTP_WRITE | crate::jobs::JOB => "elevated",
         _ => "safe",
@@ -502,7 +556,7 @@ async fn invoke(
             actor_name: if client.is_empty() {
                 "External MCP Client".into()
             } else {
-                client
+                terminal_context::redact(&client)
             },
             target_id: input.connection_id.clone(),
             target_label,
@@ -549,13 +603,110 @@ fn job_request(
 }
 
 fn policy_allows_command(policy: &terminal_context::AiPermissionPolicy, cmd: &str) -> bool {
-    Grant::from_policy(policy).run_command
-        && policy.allows_risk(terminal_context::classify_command_risk(cmd))
+    Grant::from_policy(policy).run_command && policy.allows_risk(ai_permissions::shell_risk(cmd))
 }
 
 fn command_allowed(app: &AppHandle, id: &str, cmd: &str) -> bool {
     ai_permissions::effective_policy_for_target(app, id)
         .is_ok_and(|(_, _, policy)| policy_allows_command(&policy, cmd))
+}
+
+async fn tracked_dispatch(
+    app: &AppHandle,
+    state: &Runtime,
+    headers: &HeaderMap,
+    input: &Invocation,
+    client: &str,
+    client_id: &str,
+    audit: &AuditEntry,
+) -> Response {
+    let name = input.name.as_str();
+    let id = if name == LIST {
+        ""
+    } else {
+        input.connection_id.as_deref().unwrap_or_default()
+    };
+    let session = input.args.get("session_id").and_then(Value::as_str);
+    if name == HOST_RESOURCES
+        && (!input.args.as_object().is_some_and(|obj| obj.len() == 1)
+            || session.is_none_or(|s| s.trim().is_empty()))
+    {
+        return Response::error(400, "Resource checks accept only a session ID.");
+    }
+    if name != LIST
+        && !grants_request(
+            &state.inner.lock().unwrap(),
+            headers,
+            if name == crate::jobs::JOB { RUN } else { name },
+            id,
+            session,
+        )
+    {
+        return Response::error(403, "Client access denied.");
+    }
+    let label = if name == LIST {
+        String::new()
+    } else {
+        let Ok(host) = hosts::review_identity(app, id) else {
+            return Response::error(403, "Target unavailable.");
+        };
+        host.label()
+    };
+    let Ok(target) = Target::capture(app, id, session, &label) else {
+        return Response::error(403, "Target unavailable.");
+    };
+    let owner = crate::jobs::Owner::Mcp(client.to_owned(), client_id.to_owned());
+    let Ok(ticket) = app.state::<Tasks>().start(owner, target, name, &input.args) else {
+        return Response::error(403, "Client access revoked.");
+    };
+    let _guard = ticket.guard();
+    if !matches!(name, RUN | OPEN | SFTP_WRITE | HOST_RESOURCES) && ticket.dispatch().is_err() {
+        return Response::error(403, "Access revoked.");
+    }
+    let result = dispatch(app, state, headers, input, client, audit, &ticket).await;
+    if result.status == 200 {
+        let auth = {
+            let inner = state.inner.lock().unwrap();
+            if name == LIST {
+                is_authenticated(&inner, headers)
+            } else {
+                grants_request(
+                    &inner,
+                    headers,
+                    if name == crate::jobs::JOB { RUN } else { name },
+                    id,
+                    session,
+                )
+            }
+        };
+        if !auth || !ticket.releasable(app, name == RUN && input.args["background"] == true) {
+            ticket.interrupted("revoked");
+            return Response::error(403, "Access changed. Verify the outcome before retrying.");
+        }
+        if name != RUN || input.args["background"] != true {
+            ticket.running(None);
+            ticket.output();
+            if name == RUN {
+                let exit = result.data.as_ref().and_then(|d| d["exit_status"].as_i64());
+                ticket.complete(exit);
+                if exit.is_none() {
+                    return Response::error(
+                        409,
+                        "Outcome unknown. Inspect the target before retrying.",
+                    );
+                }
+            } else {
+                ticket.finish(Phase::Succeeded, "response")
+            }
+        }
+    } else if result.status == 403 {
+        ticket.interrupted("denied")
+    } else if matches!(name, RUN | SFTP_WRITE | OPEN) {
+        ticket.interrupted("unconfirmed")
+    } else {
+        ticket.finish(Phase::Failed, "error")
+    }
+    result
 }
 
 async fn dispatch(
@@ -565,6 +716,7 @@ async fn dispatch(
     input: &Invocation,
     client: &str,
     audit: &AuditEntry,
+    ticket: &Ticket,
 ) -> Response {
     let name = input.name.as_str();
     if name == LIST {
@@ -608,6 +760,9 @@ async fn dispatch(
     };
     let session_id = input.args.get("session_id").and_then(Value::as_str);
     let is_granted = || {
+        if !ticket.valid(app) {
+            return false;
+        }
         let inner = state.inner.lock().unwrap();
         grants_request(
             &inner,
@@ -723,16 +878,45 @@ async fn dispatch(
             )
             .await
             {
-                Ok(doc) if is_granted() && still_same_host() => Response::ok(json!({
-                    "path": path,
-                    "text": terminal_context::redact(&doc.text),
-                    "revision": doc.revision,
-                })),
+                Ok(doc) if is_granted() && still_same_host() => {
+                    ticket.remember_read(path, &doc);
+                    Response::ok(json!({
+                        "path": path,
+                        "text": terminal_context::redact(&doc.text),
+                        "revision": doc.revision,
+                    }))
+                }
                 Ok(_) => Response::error(403, "Host access was revoked."),
                 Err(error) => Response::error(409, error),
             };
         }
         if name == HOST_RESOURCES {
+            let leased = ticket.diagnostic();
+            if !leased {
+                let view = RequestView {
+                    id: ticket.request.clone(),
+                    target: ticket.target.clone(),
+                    expires_at: 0,
+                    name: name.into(),
+                    client: client.into(),
+                    connection_id: connection_id.into(),
+                    host_label: target.label(),
+                    session_id: Some(session_id.into()),
+                    command: None,
+                    background: false,
+                    file_write: None,
+                };
+                if let Err(e) = request_review(app, state, headers, view, audit, ticket).await {
+                    return e;
+                }
+            }
+            if !is_granted()
+                || !still_same_host()
+                || (leased && !ticket.diagnostic())
+                || ticket.dispatch().is_err()
+            {
+                return Response::error(403, "Access changed.");
+            }
             let (_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
             return match monitoring::sample_for_session(
                 &sessions,
@@ -743,7 +927,11 @@ async fn dispatch(
             )
             .await
             {
-                Ok(sample) if is_granted() && still_same_host() => Response::ok(json!(sample)),
+                Ok(sample)
+                    if is_granted() && still_same_host() && (!leased || ticket.diagnostic()) =>
+                {
+                    Response::ok(json!(sample))
+                }
                 Ok(_) => Response::error(403, "Host access was revoked."),
                 Err(error) => Response::error(409, error),
             };
@@ -781,16 +969,18 @@ async fn dispatch(
     let background = owner.is_some();
     let request = RequestView {
         background,
-        id: Uuid::new_v4().to_string(),
+        target: ticket.target.clone(),
+        expires_at: 0,
+        id: ticket.request.clone(),
         name: name.into(),
         client: client.into(),
         connection_id: connection_id.into(),
         host_label: target.label(),
         session_id: session_id.map(str::to_owned),
         command: command.filter(|_| name == RUN).map(str::to_owned),
-        file_write: file_write.clone(),
+        file_write: file_write.as_ref().map(|w| ticket.preview(&json!(w))),
     };
-    let approved_id = match request_review(app, state, headers, request, audit).await {
+    let approved_id = match request_review(app, state, headers, request, audit, ticket).await {
         Ok(approved_id) => approved_id,
         Err(response) => return response,
     };
@@ -800,7 +990,13 @@ async fn dispatch(
     {
         return Response::error(403, "Host access changed during review.");
     }
+    if ticket.dispatch().is_err() {
+        return Response::error(403, "Approval is no longer valid.");
+    }
     if name == OPEN {
+        if ticket.await_terminal(&approved_id).is_err() {
+            return Response::error(403, "Approval expired.");
+        }
         let connected = tokio::time::timeout(Duration::from_secs(16), async {
             loop {
                 if !is_granted() {
@@ -821,6 +1017,7 @@ async fn dispatch(
         .await
         .unwrap_or(false);
         return if connected {
+            ticket.running(None);
             Response::ok(json!({"connection_id":connection_id, "session_id":approved_id}))
         } else {
             Response::error(409, "The approved terminal did not connect.")
@@ -868,6 +1065,7 @@ async fn dispatch(
             &approved_id,
             target.clone(),
             command,
+            ticket.clone(),
             move |app| {
                 let state = app.state::<Runtime>();
                 let granted =
@@ -881,6 +1079,7 @@ async fn dispatch(
             Err(e) => Response::error(409, e),
         };
     }
+    ticket.running(None);
     match exec_approved(&sessions, &is_target, &is_allowed, &approved_id, command).await {
         Ok(data) => Response::ok(data),
         Err(error) => Response::error(409, error),
@@ -891,14 +1090,22 @@ async fn request_review(
     app: &AppHandle,
     state: &Runtime,
     headers: &HeaderMap,
-    view: RequestView,
+    mut view: RequestView,
     audit: &AuditEntry,
+    ticket: &Ticket,
 ) -> Result<String, Response> {
+    ticket
+        .waiting(REVIEW_TIMEOUT)
+        .map_err(|_| Response::error(403, "Request expired."))?;
+    view.expires_at = ticket
+        .expires_at()
+        .ok_or_else(|| Response::error(403, "Request expired."))?;
     let (decision, response) = oneshot::channel();
     let id = view.id.clone();
     {
         let mut inner = state.inner.lock().unwrap();
-        if inner.pending.len() >= 16
+        if !ticket.active()
+            || inner.pending.len() >= 16
             || !grants_request(
                 &inner,
                 headers,
@@ -918,6 +1125,7 @@ async fn request_review(
         inner.pending.insert(
             id.clone(),
             Pending {
+                ticket: ticket.clone(),
                 view,
                 decision,
                 audit: audit.clone(),
@@ -936,6 +1144,7 @@ async fn request_review(
         Ok(Ok(None)) => Err(Response::error(403, "The request was denied in AnyTerm.")),
         Ok(Err(_)) => Err(Response::error(403, "The request was canceled in AnyTerm.")),
         Err(_) => {
+            ticket.finish(Phase::Expired, "timeout");
             guard.unresolved = ReviewDecision::TimedOut;
             Err(Response::error(403, "The request expired in AnyTerm."))
         }
@@ -1134,10 +1343,13 @@ pub(crate) async fn save_mcp_access(
                 discard_server(&app, server);
             }
         }
-        inner.replace_access(Access {
-            enabled: access.enabled,
-            hosts,
-        });
+        inner.update_grants(
+            &app,
+            Access {
+                enabled: access.enabled,
+                hosts,
+            },
+        );
     }
     changed(&app);
     Ok(status(&runtime))
@@ -1169,7 +1381,7 @@ pub(crate) async fn refresh_grants(app: &AppHandle) {
     let hosts = ai_permissions::load_mcp_grants(app, &BTreeMap::new()).unwrap_or_default();
     let mut inner = state.inner.lock().unwrap();
     let enabled = inner.access.enabled;
-    inner.replace_access(Access { enabled, hosts });
+    inner.update_grants(app, Access { enabled, hosts });
     drop(inner);
 
     // Risk tiers are separate from the public grant switches. Never read storage under the bridge lock.
@@ -1219,10 +1431,8 @@ pub(crate) async fn share_mcp_terminal(
             inner.shared.insert(session_id, connection_id);
         } else {
             inner.shared.remove(&session_id);
-            inner.pending.retain(|_, pending| {
-                pending.view.name != SFTP_WRITE
-                    || pending.view.session_id.as_ref() != Some(&session_id)
-            });
+            app.state::<Tasks>().revoke_mcp(None, Some(&session_id));
+            inner.pending.retain(|_, pending| pending.ticket.active());
         }
     }
     changed(&app);
@@ -1238,7 +1448,21 @@ pub(crate) fn is_session_shared(app: &AppHandle, session_id: &str) -> bool {
         .contains_key(session_id)
 }
 
+pub(crate) fn prune_requests(app: &AppHandle, unshare: bool) {
+    let Some(state) = app.try_state::<Runtime>() else {
+        return;
+    };
+    let mut inner = state.inner.lock().unwrap();
+    inner.pending.retain(|_, pending| pending.ticket.active());
+    if unshare {
+        inner.shared.clear()
+    }
+    drop(inner);
+    changed(app);
+}
 pub(crate) fn remove_session(app: &AppHandle, session_id: &str) {
+    app.state::<Tasks>()
+        .interrupt(Some(session_id), "disconnected");
     let runtime = app.state::<Runtime>();
     let mut inner = runtime.inner.lock().unwrap();
     let was_shared = inner.shared.remove(session_id).is_some();
@@ -1259,7 +1483,21 @@ pub(crate) async fn resolve_mcp_request(
     runtime: State<'_, Runtime>,
     id: String,
     approved_session_id: Option<String>,
+    allow_diagnostics: Option<bool>,
 ) -> Result<(), String> {
+    let ticket = runtime
+        .inner
+        .lock()
+        .unwrap()
+        .pending
+        .get(&id)
+        .map(|p| p.ticket.clone())
+        .ok_or("MCP_REQUEST_EXPIRED")?;
+    if !ticket.valid(&app) {
+        ticket.interrupted("changed");
+        prune_requests(&app, false);
+        return Err("MCP_REQUEST_EXPIRED".into());
+    }
     let pending = {
         let mut inner = runtime.inner.lock().unwrap();
         let pending = inner.pending.get(&id).ok_or("MCP_REQUEST_EXPIRED")?;
@@ -1274,7 +1512,7 @@ pub(crate) async fn resolve_mcp_request(
                     &view.connection_id,
                     view.session_id.as_deref(),
                 )
-                || (matches!(view.name.as_str(), RUN | SFTP_WRITE)
+                || (matches!(view.name.as_str(), RUN | SFTP_WRITE | HOST_RESOURCES)
                     && view.session_id != approved_session_id)
             {
                 return Err("MCP_REQUEST_EXPIRED".into());
@@ -1285,9 +1523,18 @@ pub(crate) async fn resolve_mcp_request(
         } else {
             ReviewDecision::Denied
         };
+        if allow_diagnostics == Some(true)
+            && (pending.view.name != HOST_RESOURCES || approved_session_id.is_none())
+        {
+            return Err("MCP_REQUEST_EXPIRED".into());
+        }
+        ticket.decide(&id, approved_session_id.is_some())?;
         // Record the operator's decision before the caller can open a terminal or execute.
         if !pending.audit.end_review(decision)? {
             return Err("MCP_REQUEST_EXPIRED".into());
+        }
+        if allow_diagnostics == Some(true) {
+            ticket.allow_diagnostic()?
         }
         inner.pending.remove(&id).ok_or("MCP_REQUEST_EXPIRED")?
     };
@@ -1411,12 +1658,14 @@ fn insert_audit(
 ) -> Result<AuditEntry, String> {
     migrate_audit(db)?;
     let digest = format!("{:x}", Sha256::digest(input.args.to_string()));
+    let client_id = format!("{:x}", Sha256::digest(client_id));
+    let client = terminal_context::redact(client);
     let name: String = input.name.chars().take(128).collect();
     let target = input.connection_id.as_deref().filter(|id| id.len() <= 128);
     let connection = db.0.lock().map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
     connection.execute("INSERT INTO mcp_audit_log (timestamp, client, client_session, operation, connection_id, args_digest, status, decision)
       VALUES (unixepoch() * 1000, ?1, ?2, ?3, NULLIF(?4, ''), ?5, 0, 'not_required')",
-      [client, client_id, &name, target.unwrap_or_default(), &digest]
+      [&client, &client_id, &name, target.unwrap_or_default(), &digest]
     ).map_err(|_| "MCP_AUDIT_UNAVAILABLE")?;
     Ok(AuditEntry {
         db: db.clone(),
@@ -1461,8 +1710,11 @@ mod tests {
         );
         policy.mcp_run_command = true;
         policy.allow_safe = true;
+        policy.allow_elevated = false;
+        assert!(!policy_allows_command(&policy, "pwd"));
+        policy.allow_elevated = true;
         assert!(policy_allows_command(&policy, "pwd"));
-        policy.allow_safe = false;
+        policy.allow_elevated = false;
         assert!(!policy_allows_command(&policy, "pwd"));
         assert!(Grant::from_policy(&policy).run_command);
     }
@@ -1523,7 +1775,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(session, "client-session");
+        assert_eq!(session, format!("{:x}", Sha256::digest("client-session")));
         assert_eq!(
             digest,
             format!("{:x}", Sha256::digest(invocation.args.to_string()))
@@ -1853,6 +2105,54 @@ mod tests {
             },
         );
         let matches_host = |session: &SshSession| session.connection_id == "approved-host";
+        // Check foreground access while the server is still producing output.
+        let allowed = std::sync::atomic::AtomicBool::new(true);
+        let retained = || allowed.load(std::sync::atomic::Ordering::SeqCst);
+        let (revoked, ()) = tokio::join!(
+            exec_approved(
+                &sessions,
+                &matches_host,
+                &retained,
+                "active-tab",
+                "sleep 4; printf late"
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        );
+        assert_eq!(revoked.unwrap_err(), ai_permissions::REVOKED);
+        if std::env::var("ANYTERM_TEST_CODEX").as_deref() == Ok("1") {
+            let book = Tasks::default();
+            let request = || {
+                book.start(
+                    crate::jobs::Owner::Mcp("lab".into(), "isolated".into()),
+                    Target::default(),
+                    RUN,
+                    &json!({}),
+                )
+                .unwrap()
+            };
+            let first = request();
+            first.waiting(Duration::from_secs(30)).unwrap();
+            first.decide(&first.request, false).unwrap();
+            let second = request();
+            second.waiting(Duration::from_secs(30)).unwrap();
+            assert!(second.decide(&first.request, true).is_err());
+            assert!(second.dispatch().is_err());
+            second.decide(&second.request, true).unwrap();
+            second.dispatch().unwrap();
+            assert!(second.dispatch().is_err());
+            let (_sender, cancel) = tokio::sync::watch::channel(false);
+            let result=ai_permissions::exec_ssh_command(&sessions,&matches_host,&||second.active(),"active-tab",
+                "codex exec --skip-git-repo-check --ephemeral --sandbox read-only 'Reply only READY67. No tools.' 2>/dev/null",
+                &cancel,120,true).await.unwrap();
+            second.complete(result["exit_status"].as_i64());
+            assert_eq!(result["exit_status"], 0);
+            assert!(result["output"]
+                .as_str()
+                .is_some_and(|text| text.trim() == "READY67"));
+        }
         assert!(
             exec_approved(&sessions, &|_| false, &|| true, "active-tab", "pwd")
                 .await

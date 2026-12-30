@@ -34,6 +34,7 @@
             </li>
           </ul>
         </template>
+        <AgentActivity v-if="!supportsMcp && isPageActive" />
         <div class="audit-header">
           <h2 id="audit-title" class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
           <div class="audit-export-actions">
@@ -122,13 +123,23 @@
       </section>
 
       <section v-if="supportsMcp" class="agent-pane agent-detail" aria-labelledby="review-title">
-        <h2 id="review-title">{{ $t('agents.review') }}</h2>
-        <template v-if="active">
+        <h2 id="review-title" ref="reviewHeading" tabindex="-1">{{ $t('agents.review') }}</h2>
+        <div v-if="active" :key="active.id" :data-request="active.id" class="grid gap-3">
           <dl class="review-details">
             <dt>{{ $t('mcp.client') }}</dt>
             <dd>{{ active.client || $t('mcp.localClient') }}</dd>
             <dt>{{ $t('mcp.target') }}</dt>
             <dd>{{ active.hostLabel }}</dd>
+            <template v-if="active.target">
+              <dt>{{ $t('tasks.route') }}</dt>
+              <dd>{{ targetRoute(active.target) || $t('tasks.direct') }}</dd>
+              <dt>{{ $t('tasks.request') }}</dt>
+              <dd class="font-mono">{{ active.id.slice(0, 8) }}</dd>
+            </template>
+            <template v-if="active.expiresAt">
+              <dt>{{ $t('tasks.until') }}</dt>
+              <dd>{{ new Date(active.expiresAt).toLocaleTimeString() }}</dd>
+            </template>
             <dt>{{ $t('mcp.operation') }}</dt>
             <dd>
               {{ $t(mcpOperationKey(active.name)) }}
@@ -137,8 +148,10 @@
           </dl>
           <FileWritePreview v-if="active.fileWrite" v-bind="active.fileWrite" />
           <pre v-else-if="active.command" class="review-command">{{ active.command }}</pre>
-          <p v-if="!active.fileWrite">
-            {{ $t(active.command ? 'mcp.commandReview' : 'mcp.openReview') }}
+          <p v-if="active.command" class="text-xs text-muted-foreground">{{ $t('tasks.shell') }}</p>
+          <p v-if="active.name === 'anyterm__host_resources'">{{ $t('tasks.diagnostic') }}</p>
+          <p v-else-if="!active.fileWrite && !active.command">
+            {{ $t('mcp.openReview') }}
           </p>
           <div class="review-actions">
             <Button
@@ -149,14 +162,22 @@
             >
               {{ $t('mcp.deny') }}
             </Button>
+            <Button
+              v-if="active.name === 'anyterm__host_resources'"
+              variant="outline"
+              type="button"
+              :disabled="busy"
+              @click="resolve(active, true, true)"
+              >{{ $t('tasks.five') }}</Button
+            >
             <Button type="button" :disabled="busy" @click="resolve(active, true)">
               {{ $t(busy ? 'mcp.saving' : 'mcp.approveOnce') }}
             </Button>
           </div>
-        </template>
-        <template v-else>
-          <p>{{ $t('agents.reviewDescription') }}</p>
-        </template>
+        </div>
+        <p v-else-if="selected" role="status">{{ $t('tasks.phase.expired') }}</p>
+        <p v-else>{{ $t('agents.reviewDescription') }}</p>
+        <AgentActivity v-if="isPageActive" class="mt-5" @review="openRequest" />
       </section>
     </div>
 
@@ -248,6 +269,10 @@
 <script setup lang="ts">
 import { isOhos, supportsMcp } from '@/composables/usePlatform';
 
+import AgentActivity from '@/components/assistant/AgentActivity.vue';
+import { matchesSshTarget, savedSshTarget } from '@/common/hosts';
+import { useSecretStore } from '@/store';
+import { targetRoute } from '@/common/agentTasks';
 import FileWritePreview from '@/components/assistant/FileWritePreview.vue';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
@@ -336,6 +361,19 @@ const unifiedAudit = ref<AuditLogEntry[]>([]);
 const actorFilter = ref<'all' | 'assistant' | 'mcp'>('all');
 const riskFilter = ref('');
 const selected = ref('');
+const reviewHeading = ref<HTMLElement>();
+const openRequest = async (id: string) => {
+  selected.value = id;
+  await nextTick();
+  reviewHeading.value?.focus();
+};
+watch(
+  () => route.query.request,
+  id => {
+    if (typeof id === 'string') void openRequest(id);
+  },
+  { immediate: true },
+);
 
 const actorFilterOptions = computed(() => [
   { id: 'all', label: t('agents.filterAll') },
@@ -343,10 +381,10 @@ const actorFilterOptions = computed(() => [
   { id: 'mcp', label: t('agents.actorMcp') },
 ]);
 
-const active = computed(
-  () =>
-    mcpState.value.requests.find(request => request.id === selected.value) ??
-    mcpState.value.requests[0],
+const active = computed(() =>
+  selected.value
+    ? mcpState.value.requests.find(request => request.id === selected.value)
+    : mcpState.value.requests[0],
 );
 
 const riskBadgeVariant = (risk: string) => {
@@ -565,27 +603,56 @@ const share = (tab: SshSession, event: Event) => {
   });
 };
 
-const resolve = (request: McpRequest, allowed: boolean) =>
+const resolve = (request: McpRequest, allowed: boolean, allowDiagnostics = false) =>
   perform('mcp.reviewFailed', async () => {
     if (!allowed) {
       await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: null });
+      if (selected.value === request.id) selected.value = '';
+      reviewHeading.value?.focus();
       await loadAudit();
       return;
     }
     if (request.name !== 'anyterm__open_session') {
       if (!request.sessionId) throw new Error();
-      await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: request.sessionId });
+      await invoke('resolve_mcp_request', {
+        id: request.id,
+        approvedSessionId: request.sessionId,
+        ...(allowDiagnostics ? { allowDiagnostics: true } : {}),
+      });
+      if (selected.value === request.id) selected.value = '';
+      reviewHeading.value?.focus();
       await loadAudit();
       return;
     }
     await hostStore.fetchConnections();
     const host = hosts.value.find(host => host.id === request.connectionId);
+    const current = () => {
+      const row = hostStore.findConnectionById(request.connectionId);
+      if (!row) return undefined;
+      const target = savedSshTarget(
+        row.host,
+        row.connection,
+        hostStore.hostRecords,
+        useSecretStore().secrets,
+      );
+      if (
+        request.target &&
+        (request.target.hostId !== target.hostId ||
+          JSON.stringify(request.target.revisions) !== JSON.stringify(target.revisions))
+      )
+        return undefined;
+      return target;
+    };
+    const reviewed = current();
+    if (!reviewed) throw new Error();
     const existing = sessionStore.sshSessions.find(
-      tab => tab.connection.id === request.connectionId && tab.status === 'connected',
+      tab => tab.status === 'connected' && matchesSshTarget(tab, reviewed),
     );
     if (!host || (!existing && !sessionStore.canOpenTerminal)) throw new Error();
     const sessionId = existing?.id ?? ulid();
     await invoke('resolve_mcp_request', { id: request.id, approvedSessionId: sessionId });
+    if (selected.value === request.id) selected.value = '';
+    if (!current()) throw new Error();
     if (existing) sessionStore.activate(existing.id);
     else sessionStore.open(host, true, sessionId);
     await router.push({ name: 'Terminal', query: { session: sessionId } });

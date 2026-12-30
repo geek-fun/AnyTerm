@@ -1,4 +1,5 @@
 //! Delayed clipboard rendering. Only native selections may supply outbound bytes.
+#[cfg(any(desktop, target_env = "ohos"))]
 use crate::desktop::{Input, Protocol, Sessions, CLOSED};
 #[cfg(desktop)]
 use crate::terminal_clipboard::TerminalClipboard;
@@ -10,9 +11,11 @@ use std::{
     io::{Error, Read, Result, Seek, SeekFrom, Write},
     path::Path,
 };
+use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::Manager;
-use tauri::{AppHandle, State};
+#[cfg(any(desktop, target_env = "ohos"))]
+use tauri::State;
 
 const MAX_ITEMS: usize = 512;
 const MAX_TOTAL: u64 = 8 * 1024 * 1024 * 1024;
@@ -167,6 +170,7 @@ fn selected_image(file: impl Read) -> Result<Offer> {
         .map_err(|_| invalid())
 }
 
+#[cfg(any(desktop, target_env = "ohos"))]
 fn select(app: &AppHandle, picker: bool) -> std::result::Result<Option<Offer>, String> {
     #[cfg(target_env = "ohos")]
     let paths = {
@@ -212,6 +216,7 @@ fn select(app: &AppHandle, picker: bool) -> std::result::Result<Option<Offer>, S
     Ok(Some(Offer::Files(files)))
 }
 
+#[cfg(any(desktop, target_env = "ohos"))]
 #[tauri::command]
 pub(crate) async fn desktop_offer(
     app: AppHandle,
@@ -262,6 +267,10 @@ pub(super) struct Download {
 }
 
 impl Download {
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    pub fn finish(self, _: Option<&AppHandle>) -> Result<bool> {
+        Err(invalid())
+    }
     pub fn new(dir: &Path, files: &[FileDescriptor]) -> Result<Self> {
         if files.is_empty() || files.len() > MAX_ITEMS {
             return Err(invalid());
@@ -440,7 +449,7 @@ impl Download {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 

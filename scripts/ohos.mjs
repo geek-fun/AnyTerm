@@ -18,11 +18,14 @@ const generate = (name, content) => {
 
 // Resolve the OHOS runtime in its own Cargo graph, using the shared source and dependencies.
 const sections = readFileSync(join(native, 'Cargo.toml'), 'utf8').split(/(?=^\[\w)/m);
-// The shared transports are grouped with IronRDP. The order of platforms in cfg can change.
-const transports = sections.filter(s => s.startsWith('[target.') && /^\s*ironrdp\s*=/m.test(s));
-if (transports.length !== 1) throw new Error('Expected one shared IronRDP dependency table');
+// RDP peripherals are grouped with the native drive backend. The order of platforms in cfg can change.
+const peripherals = sections.filter(
+  s => s.startsWith('[target.') && /^\s*ironrdp-rdpdr-native\s*=/m.test(s),
+);
+if (peripherals.length !== 1)
+  throw new Error('Expected one shared RDP peripheral dependency table');
 const manifest = sections
-  .filter(s => /^\[(?:package|dependencies|features)\]/.test(s) || s === transports[0])
+  .filter(s => /^\[(?:package|dependencies|features)\]/.test(s) || s === peripherals[0])
   .join('');
 const runtime = readFileSync(join(project, 'runtime.toml'), 'utf8');
 generate('Cargo.toml', `${manifest.trimEnd()}\n\n${runtime}`);

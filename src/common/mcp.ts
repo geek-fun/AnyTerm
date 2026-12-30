@@ -10,9 +10,16 @@ export const mcpToolGrants = [
 ] as const;
 export type McpTools = Partial<Record<(typeof mcpToolGrants)[number]['id'], boolean>>;
 export type Grant = McpTools & { readOutput: boolean; openSession: boolean; runCommand: boolean };
-export type FileWrite = { path: string; content: string; revision?: string | null };
+export type FileWrite = {
+  previous?: string;
+  path: string;
+  content: string;
+  revision?: string | null;
+};
 export type McpAccess = { enabled: boolean; hosts: Record<string, Grant> };
 export type McpRequest = {
+  target?: import('./agentTasks').TaskTarget;
+  expiresAt?: number;
   id: string;
   name: string;
   client: string;

@@ -38,8 +38,31 @@ const startRecovery = () => {
 const current = props.action === 'mode' ? vault.status?.mode : undefined;
 const mode = ref<VaultMode>(current ?? props.initialMode ?? 'standard');
 const hasInput = ref(false);
+const feedbackId = `vault-${props.action}-feedback`;
+const feedback = ref<{ key: string; count?: number }>();
+const ruleError = computed(() => !!feedback.value && feedback.value.key !== 'vault.passwordValid');
+
+// Match the vault's Unicode scalar minimum and UTF-8 capacity without retaining
+// the password in reactive state or asking users to calculate byte lengths.
+const checkPassword = (value: string) => {
+  if (!value && props.action === 'setup') return undefined;
+  if (!value) return { key: 'vault.passphraseRequired' };
+  if (!value.trim()) return { key: 'vault.passwordSpaces' };
+  const { read } = new TextEncoder().encodeInto(value, new Uint8Array(1024));
+  if (read < value.length) {
+    return { key: 'vault.passwordLong', count: [...value.slice(read)].length };
+  }
+  const missing = 12 - [...value].length;
+  return missing > 0
+    ? { key: 'vault.passwordShort', count: missing }
+    : { key: 'vault.passwordValid' };
+};
 const updateInput = (event: Event) => {
-  hasInput.value = Boolean((event.target as HTMLInputElement).value);
+  const value = (event.target as HTMLInputElement).value;
+  hasInput.value = !!value;
+  if (!existingPassword.value && (event.type === 'blur' || feedback.value)) {
+    feedback.value = checkPassword(value);
+  }
 };
 const error = ref('');
 const invalid = ref('');
@@ -52,6 +75,7 @@ const needsPassword = computed(() => {
 const existingPassword = computed(
   () => props.action === 'unlock' || (props.action === 'mode' && vault.status?.hasPassphrase),
 );
+const replacing = computed(() => props.action === 'password' && vault.status?.hasPassphrase);
 const actions = computed(() => ({
   setup: hasInput.value ? 'vault.create' : 'vault.generate',
   recover: 'vault.chooseRecovery',
@@ -71,10 +95,13 @@ const clear = () => {
   error.value = '';
   invalid.value = '';
 };
-watch(mode, clear);
+watch(mode, () => {
+  clear();
+  feedback.value = undefined;
+});
 onMounted(() => {
   if (props.action !== 'setup' && props.action !== 'mode')
-    void focus(needsPassword.value ? 'passphrase' : '');
+    void focus(replacing.value ? 'currentPassphrase' : needsPassword.value ? 'passphrase' : '');
 });
 
 const submit = async () => {
@@ -83,6 +110,12 @@ const submit = async () => {
   const fields = new FormData(form.value);
   const password = String(fields.get('passphrase') ?? '');
   const { action } = props;
+  const current = String(fields.get('currentPassphrase') ?? '');
+  if (replacing.value && !current) {
+    invalid.value = 'currentPassphrase';
+    error.value = 'vault.passphraseRequired';
+    return focus(invalid.value);
+  }
   if (action === 'setup') {
     if (!password && !fields.get('confirmation')) {
       emit('generate', mode.value);
@@ -92,14 +125,9 @@ const submit = async () => {
     if (password) hasInput.value = true;
   }
   if (needsPassword.value) {
-    if (
-      !password ||
-      (!existingPassword.value &&
-        (!password.trim() ||
-          [...password].length < 12 ||
-          new TextEncoder().encode(password).length > 1024))
-    ) {
-      error.value = existingPassword.value ? 'vault.passphraseRequired' : 'vault.passphraseHelp';
+    if (!existingPassword.value) feedback.value = checkPassword(password);
+    if (!password || ruleError.value) {
+      if (existingPassword.value || !feedback.value) error.value = 'vault.passphraseRequired';
       invalid.value = 'passphrase';
     } else if (!existingPassword.value && password !== fields.get('confirmation')) {
       error.value = 'vault.passphraseMismatch';
@@ -114,14 +142,19 @@ const submit = async () => {
       if (action === 'recover') return recoverVault(password);
       if (action === 'unlock') return unlockVault(password);
       const target = action === 'password' ? vault.status!.mode : mode.value;
-      return changeVaultMode(target, password || undefined);
+      return changeVaultMode(target, password || undefined, current || undefined);
     });
     if (!ok) return focus('');
     form.value?.reset();
     emit('done');
   } catch (cause) {
     error.value = vaultErrorKey(cause, 'vault.unavailable');
-    if (error.value === 'vault.invalidPassphrase' || error.value === 'vault.passphraseHelp') {
+    if (replacing.value && error.value === 'vault.invalidPassphrase') {
+      invalid.value = 'currentPassphrase';
+    } else if (
+      error.value === 'vault.invalidPassphrase' ||
+      error.value === 'vault.passphraseHelp'
+    ) {
       invalid.value = 'passphrase';
     }
     await focus(invalid.value);
@@ -174,40 +207,77 @@ const submit = async () => {
         )
       }}
     </p>
+    <div v-if="replacing" class="vault-field">
+      <Label for="vault-current">{{ $t('vault.currentPassword') }}</Label>
+      <input
+        id="vault-current"
+        name="currentPassphrase"
+        :placeholder="$t('vault.enterCurrent')"
+        type="password"
+        class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+        autocomplete="off"
+        :disabled="vault.busy"
+        :aria-invalid="invalid === 'currentPassphrase' || undefined"
+        :aria-describedby="invalid === 'currentPassphrase' ? errorId : undefined"
+      />
+    </div>
     <template v-if="needsPassword">
       <div class="vault-field">
-        <Label :for="passwordId">{{
-          $t(
-            action === 'recover' || action === 'password'
-              ? 'vault.newPassword'
-              : 'vault.passphrase',
-          )
-        }}</Label>
+        <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+          <Label :for="passwordId">{{
+            $t(
+              action === 'recover' || action === 'password'
+                ? 'vault.newPassword'
+                : 'vault.passphrase',
+            )
+          }}</Label>
+          <span
+            v-if="feedback && !existingPassword"
+            :id="feedbackId"
+            class="text-xs"
+            :class="ruleError ? 'text-destructive-text' : 'valid-password'"
+            :role="ruleError ? 'alert' : 'status'"
+          >
+            {{ feedback.count ? $t(feedback.key, feedback.count) : $t(feedback.key) }}
+          </span>
+        </div>
+        <p v-if="!existingPassword" :id="helpId" class="hint">
+          {{ $t('vault.passphraseHelp') }}
+        </p>
         <input
           :id="passwordId"
-          :placeholder="action === 'setup' ? $t('vault.generateHint') : undefined"
+          :placeholder="
+            action === 'setup'
+              ? $t('vault.generateHint')
+              : existingPassword
+                ? $t('vault.enterCurrent')
+                : $t('vault.enterNew')
+          "
           name="passphrase"
           type="password"
           class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
           autocomplete="off"
           :disabled="vault.busy"
-          :aria-invalid="invalid === 'passphrase' || undefined"
+          :aria-invalid="invalid === 'passphrase' || ruleError || undefined"
           :aria-describedby="
-            invalid === 'passphrase' ? errorId : !existingPassword ? helpId : undefined
+            invalid === 'passphrase' && error
+              ? errorId
+              : feedback
+                ? feedbackId
+                : !existingPassword
+                  ? helpId
+                  : undefined
           "
           @input="updateInput"
+          @blur="updateInput"
         />
-        <p v-if="!existingPassword" :id="helpId" class="hint">
-          {{
-            $t(action === 'setup' && !hasInput ? 'vault.setupPasswordHelp' : 'vault.passphraseHelp')
-          }}
-        </p>
       </div>
       <div v-if="!existingPassword && (action !== 'setup' || hasInput)" class="vault-field">
         <Label :for="confirmId">{{ $t('vault.confirmPassphrase') }}</Label>
         <input
           :id="confirmId"
           name="confirmation"
+          :placeholder="$t('vault.repeatPassword')"
           type="password"
           class="ui-field h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
           autocomplete="off"
@@ -270,6 +340,7 @@ const submit = async () => {
   border-radius: 7px;
   font-size: 14px;
 }
+.valid-password,
 .current-mode {
   font-size: 12px;
   font-weight: 550;

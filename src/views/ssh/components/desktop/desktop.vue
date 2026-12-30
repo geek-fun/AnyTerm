@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { isOhos } from '@/composables/usePlatform';
+import { sandboxed, supportsRdpDevices } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -9,6 +9,7 @@ import { useSessionStore, type DesktopSession, type DesktopWindowMode } from '@/
 import { Button } from '@/components/ui/button';
 import DesktopScreen from './screen.vue';
 import DesktopSetup from './setup.vue';
+import { sendDesktopInputBatch } from './input';
 import { enqueueDesktopInput, latin1, type InputEvent } from './protocol';
 import {
   terminationFromError,
@@ -117,15 +118,9 @@ const input = async (events: InputEvent[]) => {
   if (sending) return;
   sending = true;
   try {
-    while (id === current && queue.length)
-      await invoke('desktop_input', { id, events: queue.splice(0, 128) });
-  } catch (error) {
-    // A mode change in another window can overtake input already in flight.
-    if (id === current) {
-      queue = [];
-      if ((error instanceof Error ? error.message : String(error)) !== 'DESKTOP_VIEW_ONLY')
-        stop('VNC_CLOSED');
-    }
+    while (id === current && queue.length) await sendDesktopInputBatch(id, queue);
+  } catch {
+    if (id === current) stop('VNC_CLOSED');
   } finally {
     if (id === current) sending = false;
   }
@@ -221,7 +216,7 @@ const returnToWorkspace = async () => {
 };
 
 const recoverWindows = async () => {
-  if (!isOhos) await invoke('desktop_recover_windows').catch(() => {});
+  if (!sandboxed) await invoke('desktop_recover_windows').catch(() => {});
 };
 
 const receive = async (id: string, data: ArrayBuffer) => {
@@ -303,6 +298,7 @@ const receive = async (id: string, data: ArrayBuffer) => {
           if (id === current && props.active && props.focusedPane) screen.value?.focus();
         }
         if (viewOnly.value) {
+          queue = [];
           resources.value.folder = false;
           resources.value.microphone = false;
         }
@@ -327,11 +323,12 @@ const connect = (target: Target, label: string) => {
   const nextViewOnly = Boolean(target.viewOnly ?? target.preferences.viewOnly ?? viewOnly.value);
   viewOnly.value = nextViewOnly;
   if (props.sessionRecord) {
+    sessionStore.setDesktopLogin(props.sessionRecord.id, target.username, target.keychainId);
     sessionStore.setDesktopViewOnly(props.sessionRecord.id, nextViewOnly);
   }
   resources.value = {
-    sound: target.preferences.sound,
-    span: target.preferences.span,
+    sound: supportsRdpDevices && target.preferences.sound,
+    span: supportsRdpDevices && target.preferences.span,
     folder: !nextViewOnly && !!target.folder,
     microphone: !nextViewOnly && target.microphone,
   };
@@ -380,7 +377,7 @@ const connect = (target: Target, label: string) => {
 const isDetachedToNativeWindow = computed(() => connected.value && windowMode.value !== 'embedded');
 
 onMounted(async () => {
-  if (!isOhos && isTauri()) {
+  if (!sandboxed && isTauri()) {
     const restore = ({ payload }: { payload: DesktopWindowEvent }) => {
       void restoreEmbedded(payload);
     };

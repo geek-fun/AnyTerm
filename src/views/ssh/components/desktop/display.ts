@@ -1,4 +1,4 @@
-import { isOhos } from '@/composables/usePlatform';
+import { isOhos, touchTerminal } from '@/composables/usePlatform';
 import { invoke } from '@tauri-apps/api/core';
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import { getCurrentWindow, availableMonitors } from '@tauri-apps/api/window';
@@ -94,6 +94,10 @@ export const useDisplays = (
         }
         if (disposed || !active()) return await exit();
         full.value = true;
+        return;
+      }
+      if (touchTerminal) {
+        full.value = active();
         return;
       }
       const win = getCurrentWindow();

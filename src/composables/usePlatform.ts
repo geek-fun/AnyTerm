@@ -34,7 +34,7 @@ export const supportsSshAuth = (method: string) =>
   isOhos || !touchTerminal || (method !== 'agent' && method !== 'keyFile');
 export const supportsLocalShell = isOhos || !touchTerminal;
 export const supportsMcp = isOhos || !touchTerminal;
-export const supportsRemoteDesktop = isOhos || !touchTerminal;
+export const supportsRdpDevices = isOhos || !touchTerminal;
 export const supportsSharedFolders = ref(!sandboxed || (isOhos && device === '2in1'));
 if (isOhos && isTauri()) {
   void invoke<boolean>('ohos_folders_available')

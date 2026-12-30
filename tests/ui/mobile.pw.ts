@@ -175,6 +175,74 @@ test.describe('tablet', () => {
     viewport: { width: 834, height: 1050 },
     userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)',
   });
+  test('iPad masks saved passwords when leaving the app and requires verification again', async ({
+    page,
+  }) => {
+    await page.addInitScript(installDesktopFixture, { hasVaultPassword: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Example keychain/ })
+      .first()
+      .tap();
+    const editor = page.locator('#keychain-editor-form');
+    const show = editor.getByRole('button', { name: 'Show saved password' });
+    const field = editor.getByLabel('Password', { exact: true });
+    await expect(field).toHaveAccessibleDescription('Saved');
+    const change = editor.getByRole('button', { name: 'Change password' });
+    for (const action of [show, change]) {
+      const bounds = (await action.boundingBox())!;
+      expect(Math.min(bounds.width, bounds.height)).toBeGreaterThanOrEqual(44);
+      await expect(action).toHaveText('');
+    }
+    await show.tap();
+    await editor.getByLabel('Master password').fill('test fixture passphrase');
+    await editor.getByRole('button', { name: 'Show for 15 seconds' }).tap();
+    await expect(field).toHaveValue('fixture saved password');
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect(field).toHaveValue('');
+    await show.tap();
+    await expect(editor.getByLabel('Master password')).toHaveValue('');
+    await editor.getByRole('button', { name: 'Cancel password verification' }).tap();
+    await expect(show).toBeVisible();
+    await expect(field).toHaveValue('');
+    expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_keychain');
+  });
+
+  test('iPad shows master password requirements before typing and after clearing', async ({
+    page,
+  }) => {
+    await page.addInitScript(installDesktopFixture, { freshVault: true });
+    await page.goto('/');
+    const setup = page.locator('.vault-setup');
+    const field = setup.getByLabel('Master password', { exact: true });
+    const requirements = setup.getByText(/at least 12 characters/i);
+    await expect(requirements).toBeInViewport({ ratio: 1 });
+    await expect(field).toHaveAccessibleDescription(
+      'At least 12 characters. Letters, numbers, symbols and spaces are allowed.',
+    );
+    await expect(field).toHaveAttribute('placeholder', /Leave blank/);
+    await field.tap();
+    await field.fill('a'.repeat(11));
+    const confirmation = setup.getByLabel('Confirm password');
+    await confirmation.tap();
+    await expect(confirmation).toBeFocused();
+    await expect(setup.getByRole('alert')).toHaveText('Add 1 more character.');
+    await expect(setup).not.toContainText(/bytes/i);
+    await field.fill('a'.repeat(12));
+    await expect(setup.getByText('Meets requirements')).toBeVisible();
+    await field.fill('a'.repeat(11));
+    await field.press('Enter');
+    await expect(field).toBeFocused();
+    await expect(requirements).toHaveCount(1);
+    await expect(setup.getByRole('alert')).toHaveText('Add 1 more character.');
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await field.clear();
+    await expect(setup.getByRole('button', { name: 'Generate master password' })).toBeVisible();
+    await expect(requirements).toBeInViewport({ ratio: 1 });
+    await expect(setup.getByRole('alert')).toHaveCount(0);
+    expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_setup');
+  });
+
   test('iPad joins the selected tab to the session and keeps compact connection feedback', async ({
     page,
   }) => {
@@ -916,20 +984,24 @@ test('the Chinese host editor explains unsupported authentication on a tablet', 
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
 });
 
-test('phone adds SSH directly when it is the only supported protocol', async ({ page }) => {
+test('phone chooses a protocol before editing an SSH connection', async ({ page }) => {
   await launch(page);
   await page.locator('#home-add-item').tap();
   await page.getByRole('menuitem', { name: 'Add host' }).tap();
   const editor = page.getByRole('region', { name: 'Add host' });
-  const add = editor.getByRole('button', { name: 'Add SSH' });
-  await expect(editor).not.toContainText(/multiple protocols|RDP|VNC|Ultimate/);
+  const add = editor.getByRole('button', { name: 'Add connection' });
+  await expect(editor).toContainText('multiple protocols');
   await add.tap();
+  await expect(page.getByRole('menuitem', { name: /RDP ·/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /VNC ·/ })).toBeVisible();
+  await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
   const details = page.getByRole('region', { name: 'SSH connection' });
   await expect(details.getByLabel('Username', { exact: true })).toBeFocused();
   await details.getByLabel('Username', { exact: true }).fill('alice');
   await details.getByRole('button', { name: 'Done' }).tap();
   await expect(editor.locator('.connection-entry')).toHaveCount(1);
   await add.tap();
+  await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
   await details.getByLabel('Port', { exact: true }).fill('70000');
   await details.getByRole('button', { name: 'Back' }).tap();
   await expect(editor.locator('.connection-entry')).toHaveCount(2);
@@ -1045,9 +1117,11 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   await expect(host).toHaveCSS('height', '844px');
   await host.getByLabel('Display name').fill('Build');
   await host.getByLabel('Host address').fill('192.0.2.87');
-  await host.getByRole('button', { name: 'Add SSH' }).tap();
+  await host.getByRole('button', { name: 'Add connection' }).tap();
+  await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
   const ssh = page.getByRole('region', { name: 'SSH connection' });
   await ssh.getByLabel('Username').fill('ops');
+  await ssh.getByRole('button', { name: 'Use keychain' }).tap();
   await ssh.getByRole('combobox', { name: 'Keychain' }).tap();
   const picker = page.getByRole('listbox');
   await expect(picker).toHaveAttribute('data-mobile-surface', 'sheet');
@@ -1056,12 +1130,13 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   });
   await androidBack(page);
   await expect(picker).toBeHidden();
-  await expect(ssh.getByLabel('Username')).toHaveValue('ops');
+  await expect(ssh.getByLabel('Username')).toHaveCount(0);
   await ssh.getByRole('button', { name: 'Add keychain' }).tap();
   const key = page.getByRole('region', { name: 'Add keychain' });
   await expectFrontPage(page, 'Add keychain');
   await key.getByLabel('Keychain name').fill('Build SSH');
-  await key.getByLabel('Username').fill('ops');
+  await expect(key.getByLabel('Username')).toHaveValue('ops');
+  await expect(key.getByLabel('Credential type')).toHaveCount(0);
   await key.getByLabel('Password', { exact: true }).fill('fixture-only');
   await page.setViewportSize({ width: 844, height: 320 });
   const saveKey = key.getByRole('button', { name: 'Save', exact: true });
@@ -1077,7 +1152,7 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   await expect(key.getByLabel('Keychain name')).toHaveValue('Build SSH');
   await page.setViewportSize({ width: 390, height: 844 });
   await saveKey.tap();
-  await expect(ssh.getByRole('combobox', { name: 'Keychain' })).toHaveText('Build SSH');
+  await expect(ssh.getByRole('combobox', { name: 'Keychain' })).toHaveText('Build SSH · ops');
   await expectFrontPage(page, 'SSH connection');
   await expect(ssh.getByRole('button', { name: 'Add keychain' })).toBeFocused();
   await androidBack(page);
@@ -1095,7 +1170,7 @@ test('phone pages keep the host draft, apply the new keychain and save the host 
   );
   expect(args).toHaveLength(1);
   expect(args[0][1]).toMatchObject({
-    host: { name: 'Build', connections: [{ username: 'ops', secretId: expect.any(String) }] },
+    host: { name: 'Build', connections: [{ username: '', secretId: expect.any(String) }] },
   });
 });
 
@@ -1179,6 +1254,7 @@ test.describe('iPhone', () => {
     const host = page.getByRole('region', { name: '添加主机' });
     await host.locator('#conn-name').fill('Build');
     await host.locator('#add-connection').tap();
+    await page.getByRole('menuitem', { name: /SSH ·/ }).tap();
     const swipe = (start: number, end: number, dy = 0) =>
       page
         .locator('[data-mobile-surface="page"]')
@@ -1278,7 +1354,8 @@ test('mobile quick connect is reachable without an open tab and never exposes a 
   await launch(page);
   const create = button(page, 'New session');
   await create.tap();
-  await expect(page.getByRole('menuitem', { name: /Default shell|Remote desktop/ })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: /Default shell/ })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'Remote desktop' })).toBeVisible();
   await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
   const dialog = page.getByRole('dialog', { name: /Quick connect/ });
   await expect(dialog).toHaveAttribute('data-mobile-surface', 'sheet');
@@ -1337,4 +1414,43 @@ test('a narrow phone keeps tabs, transfers and tools separate during an upload',
   await expect(page.locator('#workspace-switcher')).toHaveCount(0);
   await button(page, 'Transfers').tap();
   await expect(page.locator('.transfer-popover')).toContainText('sample.txt');
+});
+
+test('compact host keeps SSH, RDP and VNC drafts together with protocol-specific controls', async ({
+  page,
+}) => {
+  await launch(page);
+  await page.locator('#home-add-item').tap();
+  await page.getByRole('menuitem', { name: 'Add host' }).tap();
+  const host = page.getByRole('region', { name: 'Add host' });
+  await host.getByLabel('Display name').fill('Studio');
+  await host.getByLabel('Host address').fill('lab.example.test');
+  for (const method of ['SSH', 'VNC', 'RDP']) {
+    await host.getByRole('button', { name: 'Add connection' }).tap();
+    await page.getByRole('menuitem', { name: new RegExp('^' + method + ' ·') }).tap();
+    const editor = page.getByRole('region', { name: method + ' connection', exact: true });
+    await expect(editor).toBeVisible();
+    if (method === 'VNC') {
+      await editor.getByRole('combobox', { name: 'VNC security' }).tap();
+      await page.getByRole('option', { name: /RSA-AES.*Encrypted/ }).tap();
+    }
+    if (method !== 'SSH') {
+      await expect(
+        editor.getByText(/Forwarding|Test connection|Play remote audio|Use all local monitors/),
+      ).toHaveCount(0);
+      await editor.getByRole('button', { name: 'Use keychain' }).tap();
+      await editor.getByRole('combobox', { name: 'Keychain' }).tap();
+      await page.getByRole('option', { name: /Example keychain/ }).tap();
+      await expect(editor.getByRole('textbox', { name: /username|Windows account/i })).toHaveCount(
+        0,
+      );
+    } else await editor.getByLabel('Username', { exact: true }).fill('ops');
+    await editor.getByRole('button', { name: 'Done' }).tap();
+    await expect(host.locator('[data-protocol="' + method.toLowerCase() + '"]')).toHaveCount(1);
+  }
+  await host.getByRole('button', { name: 'Save', exact: true }).tap();
+  await expect(host).toBeHidden();
+  const card = page.getByRole('article', { name: 'Studio', exact: true });
+  await expect(card.getByRole('button', { name: /VNC/ })).toBeVisible();
+  await expect(card.getByRole('button', { name: /RDP/ })).toBeVisible();
 });

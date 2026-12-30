@@ -10,6 +10,7 @@ mod tiles;
 mod windows;
 
 pub(crate) use profiles::*;
+#[cfg(any(desktop, target_env = "ohos"))]
 pub(crate) use rdp::devices::*;
 pub(crate) use rdp::files::*;
 #[cfg(desktop)]
@@ -137,7 +138,7 @@ impl ViewHub {
         Arc::new(Mutex::new(hub))
     }
 
-    pub(super) fn broadcast(&mut self, bytes: Vec<u8>) -> Result<()> {
+    pub(super) fn broadcast(&mut self, mut bytes: Vec<u8>) -> Result<()> {
         match bytes.first().copied() {
             Some(1) => self.init = Some(bytes.clone()),
             Some(4) => self.clipboard_available = Some(bytes.clone()),
@@ -167,8 +168,14 @@ impl ViewHub {
         }
         let mut alive = false;
         let mut dead = Vec::new();
-        for (id, channel) in &self.views {
-            if channel.send(Response::new(bytes.clone())).is_ok() {
+        for (index, (id, channel)) in self.views.iter().enumerate() {
+            // The usual single-view case can move the pixel buffer straight into IPC.
+            let payload = if index + 1 == self.views.len() {
+                std::mem::take(&mut bytes)
+            } else {
+                bytes.clone()
+            };
+            if channel.send(Response::new(payload)).is_ok() {
                 alive = true;
             } else {
                 dead.push(id.clone());
@@ -460,7 +467,7 @@ async fn transport(
         let stream = TcpStream::connect((host.as_str(), port))
             .await
             .map_err(|err| {
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 if matches!(
                     err.raw_os_error(),
                     Some(libc::EHOSTUNREACH | libc::EACCES | libc::EPERM)
@@ -815,16 +822,17 @@ async fn run(
                 }
                 _ => return Err(invalid()),
             };
-            // Keep at most one unconsumed payload in the webview IPC queue.
-            await_consumer(&ack).await?;
+            // Request the next update while the webview paints. Do not decode it
+            // until the previous packet is consumed: CopyRect depends on order.
             if let Some(full) = full {
-                if std::mem::take(&mut desktop.layout_changed) {
-                    send(packet(5, &desktop.displays)?)?;
-                    await_consumer(&ack).await?;
-                }
                 tx.send(vec![Input::Request(request(&desktop, full))])
                     .await
                     .map_err(|_| Error::other(CLOSED))?;
+            }
+            await_consumer(&ack).await?;
+            if full.is_some() && std::mem::take(&mut desktop.layout_changed) {
+                send(packet(5, &desktop.displays)?)?;
+                await_consumer(&ack).await?;
             }
         }
     };
@@ -895,10 +903,6 @@ async fn run(
     }
 }
 
-fn valid_session_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 // Some desktop environments expose a file clipboard as a list of local paths
 // in text/plain too. A text-only share must never advertise those paths.
 #[cfg(desktop)]
@@ -922,6 +926,10 @@ pub(crate) async fn desktop_read_text(
             }
         })
         .map_err(|_| "RDP_CLIPBOARD".into())
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 #[tauri::command]
@@ -977,6 +985,14 @@ pub(crate) async fn desktop_open(
     let view_only_for_conn = view_only.clone();
     let connection = async {
         let mut target = target;
+        #[cfg(all(mobile, not(target_env = "ohos")))]
+        {
+            // Preserve saved desktop preferences without granting peripherals on this device.
+            target.profile.preferences.sound = false;
+            target.profile.preferences.span = false;
+            target.folder = None;
+            target.microphone = false;
+        }
         // Registration must precede the first await so a cancelled opener can close the slot.
         broadcast(
             &views_for_conn,
@@ -1011,15 +1027,18 @@ pub(crate) async fn desktop_open(
                 return Err(Error::other("CONNECTION_NEEDS_REPAIR"));
             }
         }
+        if let Some(id) = target.profile.keychain_id.clone() {
+            let (username, password) =
+                storage::desktop_credentials(app.clone(), id, target.profile.username.clone())
+                    .await
+                    .map_err(Error::other)?;
+            target.profile.username = username;
+            target.password = password;
+        }
         target
             .profile
             .validate()
             .map_err(|_| Error::other("DESKTOP_INVALID"))?;
-        if let Some(keychain) = target.profile.keychain_id.clone() {
-            target.password = storage::desktop_password(app.clone(), keychain)
-                .await
-                .map_err(Error::other)?;
-        }
         let (stream, endpoint, observer) = timeout(CONNECT_TIMEOUT, transport(&app, &ssh, &target))
             .await
             .map_err(|_| Error::other("VNC_TIMEOUT"))??;
@@ -1092,6 +1111,15 @@ pub(crate) async fn desktop_input(
 ) -> std::result::Result<(), String> {
     if events.len() > 128 {
         return Err("VNC_LIMIT".into());
+    }
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    if events.iter().any(|event| {
+        matches!(
+            event,
+            Input::ReceiveFiles | Input::Microphone { enabled: true }
+        )
+    }) {
+        return Err("RDP_PROTOCOL".into());
     }
     let (tx, is_view_only) = {
         let map = sessions.0.lock().map_err(|_| CLOSED)?;
@@ -1213,5 +1241,5 @@ pub(crate) fn desktop_close(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests;

@@ -22,7 +22,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { supportsLocalShell, supportsRemoteDesktop } from '@/composables/usePlatform';
+import { supportsLocalShell } from '@/composables/usePlatform';
 import {
   MAX_TERMINAL_SESSIONS,
   MAX_WORKSPACE_SESSIONS,
@@ -198,7 +198,7 @@ const submitQuickSsh = async () => {
       </div>
       <DropdownMenuSeparator />
 
-      <DropdownMenuItem v-if="supportsRemoteDesktop" @select="launch(() => openQuickDesktop())">
+      <DropdownMenuItem @select="launch(() => openQuickDesktop())">
         <Monitor :size="14" aria-hidden="true" /> {{ $t('desktop.open') }}
       </DropdownMenuItem>
       <DropdownMenuItem @select="launch(openQuickSshDialog)">

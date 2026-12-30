@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { supportsSharedFolders } from '@/composables/usePlatform';
+import { supportsRdpDevices, supportsSharedFolders } from '@/composables/usePlatform';
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import PasswordCredential from '../password-credential.vue';
 import Certificates from './certificates.vue';
 import { blank, type DesktopTerminationInfo, type Profile, type Target } from './profiles';
 
@@ -46,7 +47,11 @@ const secrets = useSecretStore();
 const hostStore = useConnectionStore();
 const form = useTemplateRef('form');
 const available = computed(() => sessions.sshSessions.filter(item => item.status === 'connected'));
-const passwords = computed(() => secrets.secrets.filter(key => key.type === SecretType.PASSWORD));
+const selected = computed(() =>
+  secrets.secrets.find(
+    key => key.type === SecretType.PASSWORD && key.id === draft.value.keychainId,
+  ),
+);
 
 const makeInitialDraft = (): Profile => {
   if (props.initialProfile) {
@@ -161,7 +166,7 @@ const trust = computed(() =>
 const missingSession = computed(() => !!route.value && !ssh.value);
 const temporaryTunnel = computed(() => !!ssh.value && !ssh.value.connection.id);
 const missingKey = computed(
-  () => !!draft.value.keychainId && !passwords.value.some(key => key.id === draft.value.keychainId),
+  () => draft.value.keychainId !== null && !selected.value?.username.trim(),
 );
 const disabled = computed(() => props.pending || saving.value || picking.value);
 const endpoint = computed(() =>
@@ -186,7 +191,11 @@ const normalize = (): Profile => ({
   host: route.value ? '127.0.0.1' : draft.value.host.trim(),
   port: Number(draft.value.port),
   preferences: { ...draft.value.preferences },
-  username: rdp.value || rsa.value ? draft.value.username.trim() : '',
+  username: draft.value.keychainId
+    ? draft.value.username.trim() || selected.value?.username.trim() || ''
+    : rdp.value || rsa.value
+      ? draft.value.username.trim()
+      : '',
   tls: rdp.value || (!rsa.value && draft.value.tls),
   sshHostId: ssh.value?.connection.id ?? draft.value.sshHostId ?? null,
 });
@@ -212,7 +221,7 @@ const focus = async () => {
   if (!props.active) return;
   const field = props.error.endsWith('_AUTH')
     ? draft.value.keychainId
-      ? 'select[name=credential]:enabled'
+      ? 'button[name=credential]:enabled'
       : 'input[type=password]:enabled'
     : 'input[name=address]:enabled, input[name=port]:enabled';
   const submit = form.value?.querySelector<HTMLElement>('button[type=submit]:enabled');
@@ -289,7 +298,9 @@ const saveToHosts = async () => {
   profile.id ||= ulid();
   profile.name = profile.name.trim() || endpoint.value;
   try {
-    await invoke('save_desktop_profile', { profile });
+    await invoke('save_desktop_profile', {
+      profile: { ...profile, username: profile.keychainId ? '' : profile.username },
+    });
     draft.value = { ...profile, preferences: { ...profile.preferences } };
     saved.value = true;
     await hostStore.fetchConnections().catch(() => {});
@@ -423,16 +434,12 @@ const connect = () => {
                 required
             /></label>
           </div>
-          <div v-if="rdp" class="pair">
-            <label
-              >{{ t('desktop.username')
-              }}<Input v-model="draft.username" required maxlength="128" placeholder="DOMAIN\user"
-            /></label>
+          <div v-if="rdp">
             <label
               >{{ t('desktop.resolution')
               }}<select
                 v-model="draft.resolution"
-                :disabled="draft.preferences.span"
+                :disabled="supportsRdpDevices && draft.preferences.span"
                 class="ui-field"
               >
                 <option
@@ -454,14 +461,7 @@ const connect = () => {
                 <option v-if="route" value="loginOnly">{{ t('desktop.loginOnly') }}</option>
               </select>
             </label>
-            <label v-if="rsa"
-              >{{ t('desktop.vncUser')
-              }}<Input
-                v-model="draft.username"
-                maxlength="128"
-                :placeholder="t('desktop.nameHint')"
-            /></label>
-            <label v-else class="tls self-end h-8"
+            <label v-if="!rsa" class="tls self-end h-8"
               >{{ t('desktop.encryption')
               }}<Switch
                 v-model:checked="draft.tls"
@@ -469,37 +469,26 @@ const connect = () => {
                 :disabled="disabled"
             /></label>
           </div>
-          <div class="pair">
+          <PasswordCredential
+            v-model:username="draft.username"
+            v-model:credential="draft.keychainId"
+            :host="draft.host"
+            :protocol="draft.protocol"
+            :disabled="disabled"
+            :needs-username="rdp || rsa"
+          >
             <label
-              >{{ t('desktop.credential')
-              }}<select v-model="draft.keychainId" name="credential" class="ui-field">
-                <option :value="null">{{ t('desktop.manual') }}</option>
-                <option v-if="missingKey" :value="draft.keychainId" disabled>
-                  {{ t('desktop.missing') }}
-                </option>
-                <option v-for="key in passwords" :key="key.id" :value="key.id">
-                  {{ key.name }}
-                </option>
-              </select></label
-            >
-            <label
-              >{{ t('desktop.password')
-              }}<Input
+              >{{ t('desktop.password') }}
+              <Input
                 v-model="password"
                 type="password"
-                :disabled="!!draft.keychainId"
                 autocomplete="new-password"
                 :aria-invalid="problem.endsWith('_PASSWORD')"
-                :placeholder="
-                  draft.keychainId
-                    ? t('desktop.vault')
-                    : rdp || rsa
-                      ? t('desktop.notStored')
-                      : t('desktop.optional')
-                "
+                :placeholder="rdp || rsa ? t('desktop.notStored') : t('desktop.optional')"
                 @input="problem = ''"
-            /></label>
-          </div>
+              />
+            </label>
+          </PasswordCredential>
           <label class="tls">
             <span class="inline-flex items-center gap-1.5">
               <Eye :size="14" aria-hidden="true" />
@@ -522,7 +511,10 @@ const connect = () => {
             </p>
           </div>
           <p v-else class="text-xs text-muted-foreground">{{ t('desktop.nlaHint') }}</p>
-          <div v-if="rdp" class="grid min-w-0 gap-2 border-t border-border pt-2">
+          <div
+            v-if="rdp && supportsRdpDevices"
+            class="grid min-w-0 gap-2 border-t border-border pt-2"
+          >
             <Button
               variant="ghost"
               size="sm"
@@ -609,12 +601,8 @@ const connect = () => {
           <p>{{ t(rsa ? 'desktop.checkKey' : 'desktop.check') }}</p>
           <code class="break-all select-text">SHA-256 {{ trust }}</code>
         </div>
-        <p
-          v-if="feedback || missingSession || missingKey"
-          class="text-destructive-text"
-          role="alert"
-        >
-          {{ feedback || t(missingSession ? 'desktop.errors.VNC_SSH' : 'desktop.missing') }}
+        <p v-if="feedback || missingSession" class="text-destructive-text" role="alert">
+          {{ feedback || t('desktop.errors.VNC_SSH') }}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">

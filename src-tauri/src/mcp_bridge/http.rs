@@ -3,6 +3,7 @@
 use super::*;
 use axum::{extract::DefaultBodyLimit, Extension};
 use std::{collections::HashMap, sync::Arc, time::Instant};
+use uuid::Uuid;
 
 const SESSION: &str = "mcp-session-id";
 const IDLE_LIMIT: Duration = Duration::from_secs(24 * 3600);

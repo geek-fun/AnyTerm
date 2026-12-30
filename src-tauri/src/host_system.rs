@@ -159,7 +159,6 @@ impl Target {
             tunnel: None,
         }
     }
-    #[cfg(any(desktop, target_env = "ohos"))]
     pub(crate) fn rdp(id: String, address: String, port: u16, tunnel: Option<String>) -> Self {
         Self {
             connection_id: id,

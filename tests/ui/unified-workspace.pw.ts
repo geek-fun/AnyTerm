@@ -190,7 +190,7 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   // Verify no implicit ~/.ssh/config read occurred on startup.
   expect(await calls(page, 'preview_host_import')).toHaveLength(0);
 
-  // Step 1: Create Design workstation with SSH (ops:22) + RDP (designer:3389) in the same form.
+  // Step 1: Create Design workstation with SSH (ops:22) + RDP (keychain:3389) in the same form.
   await page.getByRole('button', { name: 'Add or transfer hosts' }).click();
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   const editor = page.getByRole('dialog', { name: 'Add host' });
@@ -204,7 +204,9 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await editor.getByRole('button', { name: 'Add connection' }).click();
   await page.getByRole('menuitem', { name: /RDP/ }).click();
   await editor.getByLabel('Windows account', { exact: true }).fill('designer');
-  await editor.getByRole('combobox', { name: 'Password' }).click();
+  await editor.getByRole('button', { name: 'Use keychain' }).click();
+  await expect(editor.getByLabel('Windows account')).toHaveCount(0);
+  await editor.getByRole('combobox', { name: 'Keychain' }).click();
   await page.getByRole('option', { name: 'Example keychain' }).click();
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor).toBeHidden();
@@ -272,6 +274,11 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await expect(row.locator('button[data-protocol="ssh"]')).toContainText('SSH (2)');
   await expect(row.locator('button[data-protocol="rdp"]')).toBeVisible();
   await expect(row.locator('button[data-protocol="vnc"]')).toBeVisible();
+  // Protocols keep the same distinct silhouettes in the editor, cards and tabs.
+  const rdp = row.locator('[data-protocol="rdp"] .protocol-symbol');
+  await expect(rdp.locator('svg[fill="currentColor"]')).toBeVisible();
+  await expect(rdp.locator('.proto-dot')).toBeVisible();
+  await expect(row.locator('[data-protocol="vnc"] .lucide-screen-share')).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
 
   await row.locator('button[data-protocol="ssh"]').click();
@@ -570,6 +577,9 @@ test('regression 3: view-only desktop beside terminal blocks all remote input, c
     ],
   });
   await page.goto('/');
+
+  // Both connections share a credential on one logical host.
+  await expect(page.getByRole('button', { name: /^Example keychain/ })).toContainText('1 host');
 
   // Open view-only RDP desktop, then open SSH alongside it.
   await page.evaluate(() => window.anytermFixture.defer('desktop_open'));

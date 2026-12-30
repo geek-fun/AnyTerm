@@ -216,6 +216,14 @@ pub(crate) fn evaluate_confirmation(
     }
 }
 
+/// A shell can run arbitrary code even when the command resembles a diagnostic.
+pub(crate) fn shell_risk(command: &str) -> RiskLevel {
+    match terminal_context::classify_command_risk(command) {
+        RiskLevel::Safe => RiskLevel::Elevated,
+        risk => risk,
+    }
+}
+
 /// Evaluate hard command safety (built-in catastrophic patterns + operator regex rules)
 /// before running [`evaluate_confirmation`]. Independent of ApprovalMode.
 pub(crate) fn evaluate_command(
@@ -237,7 +245,22 @@ pub(crate) fn evaluate_command(
             ConfirmationOutcome::HardDenied { reason },
         );
     }
-    let risk = terminal_context::classify_command_risk(command);
+    let risk = if tool_name == crate::agent::RUN_COMMAND {
+        shell_risk(command)
+    } else {
+        terminal_context::classify_command_risk(command)
+    };
+    if tool_name == crate::agent::RUN_COMMAND && !policy.allows_risk(risk) {
+        return (
+            risk,
+            ConfirmationOutcome::PolicyDenied {
+                reason: "Shell execution requires command access.".into(),
+                source: "host_policy",
+            },
+        );
+    }
+    let session_rule =
+        session_rule.filter(|r| tool_name != crate::agent::RUN_COMMAND || *r != "allow_always");
     let outcome = evaluate_confirmation(mode, risk, tool_name, session_rule, policy);
     (risk, outcome)
 }
@@ -470,7 +493,7 @@ pub(crate) async fn run_channel<F: std::future::Future<Output = bool> + Send>(
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if let Err(reason) = check_access().await { break reason; }
             }
-        }, if progress.is_some() => Err(reason),
+        } => Err(reason),
         res = tokio::time::timeout(exec_timeout, async {
             channel
                 .exec(true, command)
@@ -512,6 +535,11 @@ pub(crate) async fn run_channel<F: std::future::Future<Output = bool> + Send>(
         return Err(DISCONNECTED.into());
     }
     let (output_text, exit_status) = result?;
+    // A final message may arrive between periodic checks.
+    check_access().await?;
+    if *cancel.borrow() {
+        return Err("cancelled".into());
+    }
     let duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     Ok(json!({
         "output": output_text,
@@ -521,7 +549,13 @@ pub(crate) async fn run_channel<F: std::future::Future<Output = bool> + Send>(
 }
 
 /// Record an immutable audit entry in `data-studio-agent`'s `agent_audit_log`.
-pub(crate) async fn record_audit(db: &AgentDb, entry: AuditLogEntry) {
+pub(crate) async fn record_audit(db: &AgentDb, mut entry: AuditLogEntry) {
+    // History records the capability and outcome. Free-form commands, paths
+    // and transport errors belong only in the initiating interactive view.
+    entry.command_or_summary = entry.tool_name.clone();
+    if entry.error.is_some() {
+        entry.error = Some("Operation did not complete".into())
+    }
     let store = SqliteSessionStore::new(db.clone());
     if let Err(err) = store.record_audit_entry(entry).await {
         log::error!("Failed to record immutable AI audit entry: {err}");
@@ -694,6 +728,8 @@ mod tests {
         let policy = terminal_context::CommandPolicy::default();
         let read_only = AiPermissionPolicy::from_level(AiAccessLevel::ReadOnly);
         for cmd in [
+            "pwd",
+            "ls",
             "git branch release-test",
             "sort -o report.txt data.txt",
             "sort /O out data",

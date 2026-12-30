@@ -1,16 +1,20 @@
 //! Direct TLS + CredSSP sessions. No legacy RDP security or automatic broker redirects.
 mod clipboard;
+#[cfg(any(desktop, target_env = "ohos"))]
 pub(crate) mod devices;
+
 pub(crate) mod files;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod loopback;
+#[cfg(any(desktop, target_env = "ohos"))]
 mod microphone;
 #[cfg(any(test, target_env = "ohos"))]
 mod ohos_audio;
 mod platform;
+mod presentation;
+use super::{approve, security, Display, Input, Stream, Target};
+#[cfg(any(desktop, target_env = "ohos"))]
 use devices::Devices;
-
-use super::{approve, security, Input, Stream, Target};
 use ironrdp::{
     cliprdr::CliprdrClient,
     connector::{
@@ -21,12 +25,13 @@ use ironrdp::{
     graphics::image_processing::PixelFormat,
     input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations},
     pdu::{
-        gcc::{ConnectionType, KeyboardType, RdpVersion},
+        gcc::{ConnectionType, KeyboardType, Monitor, RdpVersion},
         nego::{Cookie, NegoRequestData, SecurityProtocol},
         rdp::capability_sets::MajorPlatformType,
     },
     session::{image::DecodedImage, ActiveStageBuilder, ActiveStageOutput},
 };
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_tokio::{Framed, FramedWrite, NetworkClient, StreamWrapper, TokioFramed, TokioStream};
 use std::{
     io::{Error, Result},
@@ -39,6 +44,49 @@ use tokio::{
     time::timeout,
 };
 use x509_cert::der::Decode;
+
+#[cfg(all(mobile, not(target_env = "ohos")))]
+struct Devices {
+    app: Option<AppHandle>,
+}
+
+fn displays(monitors: &[Monitor], size: DesktopSize) -> Result<Vec<Display>> {
+    let fail = || Error::other("RDP_LAYOUT");
+    let left = monitors.iter().map(|m| m.left).min().ok_or_else(fail)?;
+    let top = monitors.iter().map(|m| m.top).min().ok_or_else(fail)?;
+    let coord =
+        |val: i32, base: i32| u16::try_from(i64::from(val) - i64::from(base)).map_err(|_| fail());
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let item = Display {
+                id: i as u32,
+                x: coord(m.left, left)?,
+                y: coord(m.top, top)?,
+                width: coord(m.right, m.left)?.checked_add(1).ok_or_else(fail)?,
+                height: coord(m.bottom, m.top)?.checked_add(1).ok_or_else(fail)?,
+            };
+            if !item.fits(size.width, size.height) {
+                return Err(fail());
+            }
+            Ok(item)
+        })
+        .collect()
+}
+
+impl Devices {
+    async fn next_microphone(&mut self) -> Option<Vec<ironrdp::svc::SvcMessage>> {
+        #[cfg(any(desktop, target_env = "ohos"))]
+        {
+            self.mic.recv().await
+        }
+        #[cfg(all(mobile, not(target_env = "ohos")))]
+        {
+            None
+        }
+    }
+}
 
 fn protocol_error() -> Error {
     Error::other("RDP_PROTOCOL")
@@ -55,6 +103,18 @@ impl NetworkClient for LocalAuth {
             "External authentication services are disabled"
         ))
     }
+}
+
+// ActiveStage composites completed graphics frames into DecodedImage. With
+// no external video decoder IronRDP only advertises codecs it can decode.
+struct Graphics;
+impl GraphicsPipelineHandler for Graphics {}
+
+fn graphics_channels() -> ironrdp::dvc::DrdynvcClient {
+    ironrdp::dvc::DrdynvcClient::new()
+        .with_dynamic_channel_factory(ironrdp_egfx::CHANNEL_NAME, || {
+            GraphicsPipelineClient::new(Box::new(Graphics), None)
+        })
 }
 
 #[allow(deprecated)]
@@ -130,7 +190,7 @@ fn config(target: &Target) -> Result<connector::Config> {
         dynamic_time_zone: None,
         compression_type: None,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
+        support_dyn_vc_gfx_protocol: true,
     })
 }
 
@@ -167,14 +227,25 @@ async fn connect(
     String,
     Option<&'static str>,
 )> {
-    let mut cfg = config(&target)?;
-    devices.configure(&target, &mut cfg).await?;
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    let _ = devices;
+    let cfg = config(&target)?;
+    #[cfg(any(desktop, target_env = "ohos"))]
+    let (cfg, destination) = {
+        let mut cfg = cfg;
+        devices.configure(&target, &mut cfg).await?;
+        (cfg, devices.destination.clone())
+    };
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    let destination = None;
     let connector = ClientConnector::new(cfg, ([127, 0, 0, 1], 0).into()).with_static_channel(
-        CliprdrClient::new(Box::new(clipboard::Clipboard::new(
-            devices.destination.clone(),
-        ))),
+        CliprdrClient::new(Box::new(clipboard::Clipboard::new(destination))),
     );
-    let mut connector = devices.attach(connector, &target)?;
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    let connector = connector.with_static_channel(graphics_channels());
+    #[cfg(any(desktop, target_env = "ohos"))]
+    let connector = devices.attach(connector, &target)?;
+    let mut connector = connector;
     let mut plain = TokioFramed::new(stream);
     let upgrade = ironrdp_tokio::connect_begin(&mut plain, &mut connector)
         .await
@@ -195,6 +266,7 @@ async fn connect(
     }
     let (tls, pin, der) = security::upgrade(stream, &target.profile.host).await?;
     verify(&pin, target.trust).await?;
+    #[cfg(any(desktop, target_env = "ohos"))]
     devices.consume(target.folder)?;
     let cert = x509_cert::Certificate::from_der(&der).map_err(|_| protocol_error())?;
     let key = cert
@@ -226,7 +298,7 @@ async fn connect(
     Ok((framed, connected, pin, handshake.system))
 }
 
-fn image(size: DesktopSize) -> Result<DecodedImage> {
+fn check_size(size: DesktopSize) -> Result<()> {
     if size.width == 0
         || size.height == 0
         || size.width > 8192
@@ -235,6 +307,11 @@ fn image(size: DesktopSize) -> Result<DecodedImage> {
     {
         return Err(Error::other("VNC_SIZE"));
     }
+    Ok(())
+}
+
+fn image(size: DesktopSize) -> Result<DecodedImage> {
+    check_size(size)?;
     Ok(DecodedImage::new(
         PixelFormat::RgbA32,
         size.width,
@@ -359,7 +436,12 @@ pub(super) async fn run(
     ack: Arc<Notify>,
     input: mpsc::Receiver<Vec<Input>>,
 ) -> Result<()> {
+    #[cfg(any(desktop, target_env = "ohos"))]
     let mut devices = Devices::new(Some(app.clone()));
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    let mut devices = Devices {
+        app: Some(app.clone()),
+    };
     let observation = crate::host_system::Target::rdp(
         target.profile.id.clone(),
         target.profile.host.clone(),
@@ -388,9 +470,29 @@ fn revoke_view_only_channels(
     devices: &mut Devices,
     stage: &mut ironrdp::session::ActiveStage,
 ) -> Result<Option<Vec<u8>>> {
-    devices.set_mic(false);
     clipboard::revoke(stage);
-    devices.withdraw_folder(stage)
+    #[cfg(any(desktop, target_env = "ohos"))]
+    {
+        devices.set_mic(false);
+        devices.withdraw_folder(stage)
+    }
+    #[cfg(all(mobile, not(target_env = "ohos")))]
+    {
+        let _ = devices;
+        Ok(None)
+    }
+}
+
+async fn notify_resize(
+    views: &Arc<std::sync::Mutex<super::ViewHub>>,
+    ack: &Notify,
+    (width, height): (u16, u16),
+) -> Result<()> {
+    let mut resize = vec![0, 2, 0, 0, 0, 0];
+    resize.extend(width.to_be_bytes());
+    resize.extend(height.to_be_bytes());
+    super::broadcast_resize(views, resize, width, height)?;
+    super::await_consumer(ack).await
 }
 
 async fn drive(
@@ -406,6 +508,7 @@ async fn drive(
 ) -> Result<()> {
     use std::sync::atomic::Ordering;
     let mut pixels = image(session.desktop_size)?;
+    let mut viewport = (pixels.width(), pixels.height());
     let mut stage = ActiveStageBuilder {
         static_channels: session.static_channels,
         user_channel_id: session.user_channel_id,
@@ -429,31 +532,37 @@ async fn drive(
             view_only: view_only.load(Ordering::Acquire),
         },
     )?)?;
-    let layout = session
-        .monitor_layout
-        .as_ref()
-        .map(|data| &data.monitors)
-        .or_else(|| {
-            devices
-                .requested
-                .as_ref()
-                .filter(|(_, s)| s.width == pixels.width() && s.height == pixels.height())
-                .map(|(data, _)| &data.monitors)
-        });
+    let layout = session.monitor_layout.as_ref().map(|data| &data.monitors);
+    #[cfg(any(desktop, target_env = "ohos"))]
+    let layout = layout.or_else(|| {
+        devices
+            .requested
+            .as_ref()
+            .filter(|(_, s)| s.width == pixels.width() && s.height == pixels.height())
+            .map(|(data, _)| &data.monitors)
+    });
     if let Some(displays) = layout
         .filter(|l| l.len() > 1)
-        .and_then(|l| devices::displays(l, session.desktop_size).ok())
+        .and_then(|l| displays(l, session.desktop_size).ok())
     {
         send(super::packet(5, &displays)?)?;
         super::await_consumer(&ack).await?;
     }
     let mut state = Database::new();
     let mut buttons = 0;
+    #[cfg(any(desktop, target_env = "ohos"))]
     let mut mic_status = 0;
     let mut diag = super::DiagnosticsTracker::new();
     let mut tick = super::DiagnosticsTracker::timer();
+    let mut video = presentation::Presentation::default();
     loop {
         let results = tokio::select! {
+            ready = video.ready(&ack) => {
+                ready?;
+                send(video.take(&pixels))?;
+                diag.record_frame();
+                continue;
+            }
             pdu = framed.read_pdu() => {
                 let (action, data) = pdu?;
                 // The native switch may arrive while the decoder is waiting on the socket.
@@ -467,15 +576,19 @@ async fn drive(
                 stage.process(&mut pixels, action, &data, framed.last_read_at())
             }
             _ = tick.tick() => {
+                video.drain(&ack).await?;
                 send(super::packet(9, &diag.sample(observer.as_ref()))?)?;
                 super::await_consumer(&ack).await?;
                 Ok(Vec::new())
             }
-            Some(messages) = devices.mic.recv() => {
+            Some(messages) = devices.next_microphone() => {
+                #[cfg(any(desktop, target_env = "ohos"))]
                 if !view_only.load(Ordering::Acquire) && devices.sending() {
                     let data = stage.encode_dvc_messages(messages).map_err(|_| protocol_error())?;
                     framed.write_all(&data).await?;
                 }
+                #[cfg(all(mobile, not(target_env = "ohos")))]
+                let _ = messages;
                 continue;
             }
             Some(events) = input.recv() => {
@@ -496,21 +609,9 @@ async fn drive(
                             }
                             send(super::packet(10, &super::ViewOnlyState { view_only: enabled })?)?;
                         }
-                        Input::RefreshFrame => {
-                            let w = pixels.width();
-                            let h = pixels.height();
-                            let mut full = vec![0, 0];
-                            for value in [0u16, 0u16, w, h] {
-                                full.extend(value.to_be_bytes());
-                            }
-                            for row in 0..h {
-                                let start = usize::from(row) * pixels.stride();
-                                full.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
-                            }
-                            send(full)?;
-                            super::await_consumer(&ack).await?;
-                        }
+                        Input::RefreshFrame => video.refresh(&pixels)?,
                         other if locked && other.blocked_in_view_only() => continue,
+                        #[cfg(any(desktop, target_env = "ohos"))]
                         Input::Microphone { enabled } => devices.set_mic(enabled && !locked),
                         Input::Active { .. } | Input::Offer(_) | Input::ReceiveFiles
                         | Input::CancelTransfer | Input::Clipboard { .. } | Input::Sharing { .. } => {
@@ -524,32 +625,19 @@ async fn drive(
             }
         }
         .map_err(|_| protocol_error())?;
+        if let Some((width, height)) = stage.take_graphics_output_reset() {
+            check_size(DesktopSize { width, height })?;
+            video.drain(&ack).await?;
+            video = presentation::Presentation::default();
+            if viewport != (width, height) {
+                viewport = (width, height);
+                notify_resize(&views, &ack, viewport).await?;
+            }
+        }
         for result in results {
             match result {
                 ActiveStageOutput::ResponseFrame(bytes) => framed.write_all(&bytes).await?,
-                ActiveStageOutput::GraphicsUpdate(rect) => {
-                    if rect.right >= pixels.width()
-                        || rect.bottom >= pixels.height()
-                        || rect.right < rect.left
-                        || rect.bottom < rect.top
-                    {
-                        return Err(protocol_error());
-                    }
-                    let w = rect.right - rect.left + 1;
-                    let h = rect.bottom - rect.top + 1;
-                    let mut bytes = vec![0, 0];
-                    for value in [rect.left, rect.top, w, h] {
-                        bytes.extend(value.to_be_bytes());
-                    }
-                    for row in rect.top..=rect.bottom {
-                        let start = usize::from(row) * pixels.stride() + usize::from(rect.left) * 4;
-                        bytes.extend_from_slice(&pixels.data()[start..start + usize::from(w) * 4]);
-                    }
-                    // The encoded PDU was already counted. RGBA is local rendering traffic.
-                    diag.record_frame();
-                    send(bytes)?;
-                    super::await_consumer(&ack).await?;
-                }
+                ActiveStageOutput::GraphicsUpdate(rect) => video.damage(&pixels, rect)?,
                 ActiveStageOutput::DeactivateAll => {
                     let mut sequence = session.activation_factory.create();
                     let mut buffer = WriteBuf::new();
@@ -580,20 +668,15 @@ async fn drive(
                             ) {
                                 return Err(protocol_error());
                             }
+                            video.drain(&ack).await?;
+                            video = presentation::Presentation::default();
                             pixels = image(desktop_size)?;
-                            let mut resize = vec![0, 2, 0, 0, 0, 0];
-                            resize.extend(pixels.width().to_be_bytes());
-                            resize.extend(pixels.height().to_be_bytes());
-                            super::broadcast_resize(
-                                &views,
-                                resize,
-                                pixels.width(),
-                                pixels.height(),
-                            )?;
-                            super::await_consumer(&ack).await?;
-                            if let Some(displays) = sequence.monitor_layout().and_then(|layout| {
-                                devices::displays(&layout.monitors, desktop_size).ok()
-                            }) {
+                            viewport = (pixels.width(), pixels.height());
+                            notify_resize(&views, &ack, viewport).await?;
+                            if let Some(displays) = sequence
+                                .monitor_layout()
+                                .and_then(|layout| displays(&layout.monitors, desktop_size).ok())
+                            {
                                 send(super::packet(5, &displays)?)?;
                                 super::await_consumer(&ack).await?;
                             }
@@ -613,8 +696,10 @@ async fn drive(
                 _ => {}
             }
         }
+        #[cfg(any(desktop, target_env = "ohos"))]
         if mic_status != devices.forwarding.status() {
             mic_status = devices.forwarding.status();
+            video.drain(&ack).await?;
             send(vec![7, mic_status])?;
             super::await_consumer(&ack).await?;
         }
@@ -623,6 +708,7 @@ async fn drive(
         }
         let updates = clipboard::drain(&mut stage, devices.app.as_ref())?;
         if let Some(status) = updates.status {
+            video.drain(&ack).await?;
             send(super::packet(6, &status)?)?;
             super::await_consumer(&ack).await?;
         }
@@ -630,19 +716,21 @@ async fn drive(
             framed.write_all(&message).await?;
         }
         if let Some(available) = updates.availability {
+            video.drain(&ack).await?;
             send(vec![4, u8::from(available)])?;
             super::await_consumer(&ack).await?;
         }
         if let Some(text) = updates.remote {
             let mut bytes = vec![3];
             bytes.extend(text.as_bytes());
+            video.drain(&ack).await?;
             send(bytes)?;
             super::await_consumer(&ack).await?;
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
     use crate::desktop::{Profile, Protocol, ViewHub};
@@ -670,6 +758,23 @@ mod tests {
             view_only: false,
             password: String::from("sample37").into(),
         }
+    }
+
+    #[test]
+    fn graphics_pipeline_is_registered_without_peripheral_redirection() {
+        let target = fixture();
+        assert!(config(&target).unwrap().support_dyn_vc_gfx_protocol);
+        assert!(graphics_channels().has_registered_dvc::<GraphicsPipelineClient>());
+        assert!(check_size(DesktopSize {
+            width: 8192,
+            height: 4096
+        })
+        .is_err());
+        assert!(check_size(DesktopSize {
+            width: 1920,
+            height: 1080
+        })
+        .is_ok());
     }
 
     #[test]

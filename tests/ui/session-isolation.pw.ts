@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
-import { installFileFixture } from './sftp-fixture';
+import { installFileFixture, replaceRemoteEditorText } from './sftp-fixture';
 
 const calls = (page: Page, name: string) =>
   page.evaluate(
@@ -461,7 +461,9 @@ test('a quick desktop follows the selected SSH route instead of the tab it was l
   await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
   const setup = page.locator('.setup:visible');
   await setup.getByRole('combobox').first().selectOption(selected);
-  await setup.getByRole('combobox').last().selectOption({ label: 'Example keychain' });
+  await setup.getByRole('button', { name: 'Use keychain' }).click();
+  await setup.getByRole('combobox', { name: 'Keychain' }).click();
+  await page.getByRole('option', { name: /Example keychain/ }).click();
   await defer(page, 'desktop_open');
   await setup.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect
@@ -598,7 +600,7 @@ test('tmux reconnect preserves the SFTP draft through a failed attachment and re
   await page.getByRole('button', { name: 'Open SFTP', exact: true }).click();
   await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
   const input = page.getByRole('textbox', { name: 'Remote file editor' });
-  await input.fill('preserve this change');
+  await replaceRemoteEditorText(input, 'preserve this change');
   await defer(page, 'sftp_attach');
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
@@ -616,7 +618,9 @@ test('tmux reconnect preserves the SFTP draft through a failed attachment and re
   await expect(input).toHaveText('preserve this change');
   expect(await calls(page, 'sftp_save_text')).toHaveLength(0);
   await save.click();
-  await expect.poll(() => calls(page, 'sftp_save_text')).toHaveLength(1);
+  await expect
+    .poll(() => calls(page, 'sftp_save_text'))
+    .toEqual([expect.objectContaining({ text: 'preserve this change', revision: 'original' })]);
 });
 test('a new split uses the edited address and the first pane keeps its original address', async ({
   page,
@@ -681,7 +685,7 @@ test.describe('tablet', () => {
     await page.getByRole('menuitem', { name: 'Open SFTP', exact: true }).tap();
     await page.getByRole('button', { name: 'example.js', exact: true }).press('Enter');
     const input = page.getByRole('textbox', { name: 'Remote file editor' });
-    await input.fill('synthetic content');
+    await replaceRemoteEditorText(input, 'synthetic content');
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
     await page.evaluate(() => {
       const vis = (v: boolean) => {
@@ -753,4 +757,35 @@ test('a destination conflict requires a fresh upload instead of retrying a stale
   await expect(page.getByText(/start a new upload/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Discard partial/ })).toBeEnabled();
+});
+
+test('a hidden live terminal follows an approval after the available height changes', async ({
+  page,
+}) => {
+  await start(page);
+  const screen = page.locator('.terminal-pane[data-focused=true] .xterm-rows');
+  const initial = await screen.locator('> div').count();
+  await newSsh(page);
+  await page.setViewportSize({ width: 1200, height: 380 });
+  await expect.poll(() => screen.locator('> div').count()).toBeLessThan(initial - 5);
+  await page.evaluate(
+    n =>
+      window.anytermFixture.terminalOutput(
+        Array.from({ length: n + 2 }, (_, i) => 'Working ' + i + '\r\n').join('') +
+          'Request pending',
+        0,
+      ),
+    initial,
+  );
+  await expect(page.locator('.xterm-rows').first()).toContainText('Request pending');
+  await tabs(page).first().click();
+  await expect.poll(() => screen.locator('> div').count()).toBeLessThan(initial - 5);
+  await page.evaluate(() =>
+    window.anytermFixture.terminalOutput('\r\nReview this command?\r\nPress Enter to approve', 0),
+  );
+  await expect(screen).toContainText('Press Enter to approve');
+  await tabs(page).last().click();
+  await expect(screen).not.toContainText('Review this command?');
+  expect(await calls(page, 'ssh_write')).toHaveLength(0);
+  expect(await calls(page, 'ssh_disconnect')).toHaveLength(0);
 });

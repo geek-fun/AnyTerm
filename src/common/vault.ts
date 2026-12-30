@@ -27,8 +27,8 @@ export const getVaultStatus = () => invoke<VaultStatus>('vault_status');
 export const unlockVault = (passphrase: string) =>
   invoke<VaultStatus>('vault_unlock', { passphrase });
 export const lockVault = () => invoke<VaultStatus>('vault_lock');
-export const changeVaultMode = (mode: VaultMode, passphrase?: string) =>
-  invoke<VaultStatus>('vault_change_mode', { mode, passphrase });
+export const changeVaultMode = (mode: VaultMode, passphrase?: string, currentPassphrase?: string) =>
+  invoke<VaultStatus>('vault_change_mode', { mode, passphrase, currentPassphrase });
 export const retryVaultKeychainCleanup = () => invoke<VaultStatus>('vault_retry_keychain_cleanup');
 
 const errorKeys: Record<string, string> = {

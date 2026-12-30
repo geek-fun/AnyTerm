@@ -723,10 +723,22 @@ impl SecretBroker {
         self.access().map(|_| ())
     }
 
+    // A device unlock authorizes connection use, but does not prove knowledge of the
+    // master password. Verify its slot without changing the active vault session.
+    pub(crate) fn verify_password(&mut self, password: &str) -> Result<()> {
+        self.require_unlocked()?;
+        if !self.status().has_passphrase {
+            return Err(INVALID_PASSPHRASE);
+        }
+        self.upgrade()?;
+        self.envelope()?.unlock_password(password).map(drop)
+    }
+
     pub(crate) fn change_mode(
         &mut self,
         mode: Mode,
         password: Option<Zeroizing<String>>,
+        current_passphrase: Option<Zeroizing<String>>,
     ) -> Result<()> {
         self.require_unlocked()?;
         let status = self.status();
@@ -738,6 +750,9 @@ impl SecretBroker {
             }
         } else if let Some(password) = password.as_deref() {
             validate_password(password)?;
+            if status.has_passphrase {
+                self.verify_password(&current_passphrase.ok_or(INVALID_PASSPHRASE)?)?;
+            }
         } else if mode == Mode::Hardened && !status.has_passphrase {
             return Err(INVALID_PASSPHRASE);
         }

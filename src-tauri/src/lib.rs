@@ -26,7 +26,6 @@ mod account;
 mod agent;
 mod agent_provider;
 mod ai_permissions;
-#[cfg(any(desktop, target_env = "ohos"))]
 mod desktop;
 #[cfg(any(desktop, target_env = "ohos"))]
 mod device_identity;
@@ -59,6 +58,7 @@ mod sftp;
 mod shell_integration;
 mod ssh_auth;
 mod storage;
+mod tasks;
 #[cfg(target_env = "ohos")]
 use ohos as terminal_clipboard;
 #[cfg(all(mobile, not(target_env = "ohos")))]
@@ -559,7 +559,6 @@ async fn ssh_connect(
                 _ => {}
             }
         }
-        #[cfg(any(desktop, target_env = "ohos"))]
         app.state::<desktop::Sessions>()
             .disconnect_by_ssh_session(&session_id);
         recorder.close(&app, &session_id).await;
@@ -651,12 +650,9 @@ async fn ssh_session_dependents(
     app: AppHandle,
     session_id: String,
 ) -> Result<SessionDependents, String> {
-    #[cfg(any(desktop, target_env = "ohos"))]
     let tunneled_desktops = app
         .state::<desktop::Sessions>()
         .dependents_of_ssh(&session_id);
-    #[cfg(not(any(desktop, target_env = "ohos")))]
-    let tunneled_desktops = Vec::new();
     let running_forwards = {
         let state = app.state::<port_forwarding::RuleChanges>();
         let map = state.0.lock().await;
@@ -681,7 +677,6 @@ async fn ssh_disconnect(
     runtime.cancel(&session_id);
     app.state::<jobs::Jobs>().disconnect_session(&session_id);
     mcp_bridge::remove_session(&app, &session_id);
-    #[cfg(any(desktop, target_env = "ohos"))]
     app.state::<desktop::Sessions>()
         .disconnect_by_ssh_session(&session_id);
     if let Some(recorder) = app.state::<SshSessions>().recorder(&session_id).await {
@@ -849,7 +844,6 @@ pub fn run() {
     #[cfg(any(desktop, target_env = "ohos"))]
     let builder = builder
         .manage(local_terminal::Sessions::default())
-        .manage(desktop::Sessions::default())
         .manage(desktop::Folders::default());
     #[cfg(all(mobile, not(target_env = "ohos")))]
     let builder = builder
@@ -863,6 +857,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init());
     builder
+        .manage(desktop::Sessions::default())
         .manage(account::Runtime::default())
         .plugin(tauri_plugin_store::Builder::new().build())
         .manage(storage::Runtime::default())
@@ -874,6 +869,7 @@ pub fn run() {
         .manage(ssh_auth::Pending::default())
         .manage(agent::Runtime::default())
         .manage(jobs::Jobs::default())
+        .manage(tasks::Tasks::default())
         .manage(mcp_bridge::Runtime::default())
         .manage(terminal_context::CommandPolicy::default())
         .setup(|app| {
@@ -881,6 +877,7 @@ pub fn run() {
             account::listen(app.handle());
             #[cfg(all(mobile, not(target_env = "ohos")))]
             account::init(app.handle());
+            tasks::restore(app.handle());
             storage::start(app.handle().clone());
             if terminal_context::CommandPolicy::restore(app.handle()).is_err() {
                 log::error!("Could not load custom AnyTerm command rules");
@@ -898,6 +895,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             host_platform,
+            tasks::agent_activity,
+            tasks::control_agent,
             jobs::terminal_jobs,
             jobs::cancel_terminal_job,
             shell_integration::ssh_tmux_sessions,
@@ -931,15 +930,10 @@ pub fn run() {
             storage::unified::move_connection_to_host,
             storage::unified::set_host_favorite,
             storage::unified::list_migration_map,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_profiles,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::save_desktop_profile,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::remove_desktop_profile,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_certificates,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::remove_desktop_certificate,
             #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_offer,
@@ -949,11 +943,8 @@ pub fn run() {
             desktop::desktop_release_folder,
             #[cfg(desktop)]
             desktop::desktop_read_text,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_open,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_input,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_set_view_only,
             #[cfg(desktop)]
             desktop::desktop_attach_view,
@@ -967,7 +958,6 @@ pub fn run() {
             desktop::desktop_return_to_workspace,
             #[cfg(desktop)]
             desktop::desktop_recover_windows,
-            #[cfg(any(desktop, target_env = "ohos"))]
             desktop::desktop_close,
             ssh_host_fingerprint,
             unpin_ssh_host,
@@ -980,6 +970,7 @@ pub fn run() {
             storage::remove_host,
             storage::list_keychains,
             storage::save_keychain,
+            storage::reveal_keychain_password,
             storage::remove_keychain,
             port_forwarding::list_forwarding_rules,
             port_forwarding::save_forwarding_rule,
@@ -1141,10 +1132,10 @@ pub fn run() {
                 app.state::<agent::Runtime>().cancel_all();
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<desktop::Sessions>().shutdown();
                 #[cfg(any(desktop, target_env = "ohos"))]
                 {
                     app.state::<local_terminal::Sessions>().shutdown();
-                    app.state::<desktop::Sessions>().shutdown();
                     app.state::<desktop::Folders>().clear();
                 }
                 #[cfg(desktop)]

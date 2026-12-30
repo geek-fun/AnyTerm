@@ -430,7 +430,6 @@
                     {{ $t('sessions.openFilesAlongside') }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    v-if="supportsRemoteDesktop"
                     :disabled="!canSplit('side')"
                     @select="openDesktopAlongside(activeSession.id)"
                   >
@@ -960,7 +959,9 @@
             class="picker-option ui-pressable"
             @click="chooseSshForDesktopAction(conn)"
           >
-            <div class="font-medium">{{ conn.label || conn.username || 'SSH' }}</div>
+            <div class="font-medium">
+              {{ conn.label || connectionAccount(conn, secretStore.secrets) || 'SSH' }}
+            </div>
             <div class="text-xs text-muted-foreground">
               {{
                 buildTargetSummary(sshPicker.host, conn, hostStore.hostRecords, secretStore.secrets)
@@ -1025,7 +1026,8 @@
 </template>
 
 <script setup lang="ts">
-import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
+import { reviewSession } from '@/common/agentTasks';
+import { connectionAccount, savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Activity,
@@ -1130,7 +1132,7 @@ import HostEditorDialog from './components/host-editor-dialog.vue';
 import RemoteDesktop from './components/desktop/desktop.vue';
 import FileBrowser from './components/file-browser.vue';
 import { useVaultStore } from '@/store/vaultStore';
-import { isOhos, touchTerminal, supportsRemoteDesktop } from '@/composables/usePlatform';
+import { isOhos, touchTerminal } from '@/composables/usePlatform';
 import TerminalPaneView from './components/terminal-pane.vue';
 import TerminalAssistant from './components/terminal-assistant.vue';
 import {
@@ -1531,6 +1533,17 @@ const paletteActions = inject(terminalPaletteActions);
 const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
 const tool = ref<'assistant' | 'activity'>('assistant');
+watch(
+  [reviewSession, isPageActive, () => sessionStore.activeId],
+  ([id, active, current]) => {
+    if (id && active && id === current) {
+      reviewSession.value = '';
+      dockOpen.value = true;
+      tool.value = 'assistant';
+    }
+  },
+  { flush: 'post', immediate: true },
+);
 const sessionTools = [
   { id: 'assistant', label: 'agents.assistant' },
   { id: 'activity', label: 'agents.activity' },

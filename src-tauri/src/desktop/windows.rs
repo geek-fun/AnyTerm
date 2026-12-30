@@ -1,7 +1,7 @@
 //! Native multi-window controls (Mini window, independent window, separate display windows)
 //! and offscreen monitor recovery for live desktop sessions.
 
-use super::{valid_session_id, Sessions, CLOSED};
+use super::{Sessions, CLOSED};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
@@ -241,7 +241,7 @@ pub(crate) fn desktop_update_window_mode(
 }
 
 pub(super) fn belongs_to_session(label: &str, session_id: &str) -> bool {
-    if !valid_session_id(session_id) {
+    if !super::valid_session_id(session_id) {
         return false;
     }
     let base = window_label_for(session_id, None);

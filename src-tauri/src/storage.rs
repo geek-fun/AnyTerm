@@ -426,6 +426,9 @@ fn open_db(path: &Path) -> Result<Connection> {
                 .map_err(|_| DB_ERROR)?;
         }
     }
+    // Older writers stored both accounts. Keep this data-only repair idempotent so
+    // a database shared with a v14 build never silently changes the login identity.
+    unified::normalize_password_links(&tx)?;
     // Some v14 databases were initialized without the history connection column.
     tx.execute_batch(terminal_data::SCHEMA)
         .map_err(|_| DB_ERROR)?;
@@ -540,7 +543,10 @@ impl Storage {
     }
 
     fn write_host(tx: &rusqlite::Transaction<'_>, host: Host) -> Result<()> {
-        let target = host.target;
+        let mut target = host.target;
+        if target.auth_method == AuthMethod::Password && target.secret_id.is_some() {
+            target.username.clear();
+        }
         let details = host.details;
         if host.id.is_empty()
             || host.name.trim().is_empty()
@@ -867,7 +873,29 @@ impl Storage {
             .ok_or("SSH_CREDENTIAL_MISSING")
     }
 
-    fn save_keychain(&mut self, input: SaveKeychain) -> Result<Keychain> {
+    fn reveal_keychain_password(
+        &mut self,
+        id: &str,
+        expected_secret_id: Uuid,
+        passphrase: Zeroizing<String>,
+    ) -> Result<Zeroizing<String>> {
+        self.broker.verify_password(&passphrase)?;
+        drop(passphrase);
+        let keychain = self.keychain(id)?;
+        // Resolve only a current password linked to this exact editor snapshot.
+        if keychain.kind != SecretKind::Password || keychain.secret_ref.id != expected_secret_id {
+            return Err(secrets::MISSING);
+        }
+        self.broker.read_text(&keychain.secret_ref)
+    }
+
+    fn save_keychain(&mut self, mut input: SaveKeychain) -> Result<Keychain> {
+        if input.kind == SecretKind::Password {
+            input.username = input.username.trim().to_owned();
+            if !unified::valid_metadata(&input.username, 256) {
+                return Err(secrets::INVALID_SECRET);
+            }
+        }
         if input.id.is_empty()
             || input.name.trim().is_empty()
             || !matches!(
@@ -890,6 +918,19 @@ impl Storage {
         let same_kind = previous.as_ref().is_some_and(|old| old.kind == input.kind);
         if !same_kind && previous.is_some() && self.desktop_uses_keychain(&input.id)? {
             return Err("DESKTOP_KEYCHAIN_IN_USE");
+        }
+        if !same_kind
+            && previous.is_some()
+            && self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM connections WHERE secret_id = ?1)",
+                    [&input.id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|_| DB_ERROR)?
+        {
+            return Err("SSH_KEYCHAIN_IN_USE");
         }
         let otp = input.otp.map(crate::otp::Input::prepare).transpose()?;
         if (otp.is_some() || input.clear_otp == Some(true))
@@ -927,6 +968,18 @@ impl Storage {
             ON CONFLICT (id) DO UPDATE SET name = excluded.name, username = excluded.username, kind = excluded.kind,
             revision = keychains.revision + 1, updated_at = unixepoch()",
             params![input.id, input.name, input.username, kind_name(input.kind)]).map_err(|_| DB_ERROR)?;
+        if previous
+            .as_ref()
+            .is_some_and(|old| old.username != input.username)
+        {
+            // Invalidate pending launches and jumps when the referenced login changes.
+            tx.execute(
+                "UPDATE connections SET revision = revision + 1, updated_at = unixepoch()
+                        WHERE secret_id = ?1",
+                [&input.id],
+            )
+            .map_err(|_| DB_ERROR)?;
+        }
         if !same_kind {
             tx.execute(
                 "DELETE FROM secret_refs WHERE keychain_id = ?1",
@@ -1076,9 +1129,14 @@ impl Storage {
         if !valid {
             return Err("SSH_CREDENTIAL_MISSING");
         }
-        let username =
-            Self::effective_username(target, credential.as_ref().map(|key| key.username.as_str()))
-                .to_owned();
+        let username = match (&target.auth_method, &credential) {
+            (AuthMethod::Password, Some(key)) => validate_password_account(&key.username, "")?,
+            _ => Self::effective_username(
+                target,
+                credential.as_ref().map(|key| key.username.as_str()),
+            )
+            .to_owned(),
+        };
         if username.is_empty() {
             return Err("SSH_USERNAME_REQUIRED");
         }
@@ -1142,6 +1200,10 @@ impl Storage {
         Ok(code)
     }
 
+    pub(crate) fn is_locked(&self) -> bool {
+        self.broker.status().locked
+    }
+
     pub(crate) fn require_unlocked(&mut self) -> Result<()> {
         self.broker.require_unlocked()
     }
@@ -1164,7 +1226,7 @@ impl Runtime {
     }
 }
 
-fn app_dir(app: &AppHandle) -> Result<PathBuf> {
+pub(crate) fn app_dir(app: &AppHandle) -> Result<PathBuf> {
     let dir = app.path().app_data_dir().map_err(|_| DB_ERROR)?;
     #[cfg(target_os = "android")]
     let dir = dir.join("no_backup").join("workspace");
@@ -1203,6 +1265,10 @@ fn with_status<T>(
     let result = operation(storage);
     runtime.apply_screen_lock(storage);
     let after = storage.broker.status();
+    drop(state);
+    if !before.locked && after.locked {
+        crate::tasks::invalidate(app);
+    }
     if before != after {
         let _ = app.emit("credential-vault-status", after);
     }
@@ -1237,18 +1303,44 @@ async fn vault_action(
         .map(|(_, status)| status)
 }
 
-pub(crate) async fn desktop_password(
+pub(crate) async fn desktop_credentials(
     app: AppHandle,
     id: String,
-) -> std::result::Result<Zeroizing<String>, String> {
+    expected_username: String,
+) -> std::result::Result<(String, Zeroizing<String>), String> {
     vault_value(app, move |storage| {
         let keychain = storage.keychain(&id)?;
         if keychain.kind != SecretKind::Password {
             return Err(secrets::MISSING);
         }
-        storage.broker.read_text(&keychain.secret_ref)
+        let account = validate_password_account(&keychain.username, &expected_username)?;
+        Ok((account, storage.broker.read_text(&keychain.secret_ref)?))
     })
     .await
+}
+
+pub(crate) fn validate_password_account(username: &str, expected: &str) -> Result<String> {
+    let user = username.trim();
+    if user.is_empty() || !unified::valid_metadata(user, 256) {
+        return Err("SSH_CREDENTIAL_MISSING");
+    }
+    if !expected.trim().is_empty() && expected.trim() != user {
+        return Err("CREDENTIAL_ACCOUNT_CHANGED");
+    }
+    Ok(user.to_owned())
+}
+
+pub(crate) fn password_account(db: &Connection, id: &str, expected: &str) -> Result<String> {
+    let username: String = db
+        .query_row(
+            "SELECT username FROM keychains WHERE id = ?1 AND kind = 'PASSWORD'",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| DB_ERROR)?
+        .ok_or("SSH_CREDENTIAL_MISSING")?;
+    validate_password_account(&username, expected)
 }
 
 pub(crate) async fn read_secret(
@@ -1321,7 +1413,10 @@ pub(crate) fn start(app: AppHandle) {
             };
             if let Some(storage) = state.as_mut() {
                 if storage.broker.expire(Instant::now()) {
-                    let _ = app.emit("credential-vault-status", storage.broker.status());
+                    let status = storage.broker.status();
+                    drop(state);
+                    crate::tasks::invalidate(&app);
+                    let _ = app.emit("credential-vault-status", status);
                 }
             }
         }
@@ -1341,7 +1436,10 @@ pub(crate) fn lock_on_screen_event(app: &AppHandle) {
         };
         if let Some(storage) = state.as_mut() {
             if runtime.apply_screen_lock(storage) {
-                let _ = app.emit("credential-vault-status", storage.broker.status());
+                let status = storage.broker.status();
+                drop(state);
+                crate::tasks::invalidate(&app);
+                let _ = app.emit("credential-vault-status", status);
             }
         }
     });
@@ -1423,9 +1521,12 @@ pub(crate) async fn vault_change_mode(
     app: AppHandle,
     mode: Mode,
     passphrase: Option<Zeroizing<String>>,
+    current_passphrase: Option<Zeroizing<String>>,
 ) -> std::result::Result<Status, String> {
     vault_action(app, move |storage| {
-        storage.broker.change_mode(mode, passphrase)?;
+        storage
+            .broker
+            .change_mode(mode, passphrase, current_passphrase)?;
         Ok(())
     })
     .await
@@ -1575,6 +1676,23 @@ pub(crate) async fn save_keychain(
 }
 
 #[tauri::command]
+pub(crate) async fn reveal_keychain_password(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+    expected_secret_id: Uuid,
+    passphrase: Zeroizing<String>,
+) -> std::result::Result<Zeroizing<String>, String> {
+    if window.label() != "main" {
+        return Err(secrets::UNAVAILABLE.into());
+    }
+    vault_value(app, move |storage| {
+        storage.reveal_keychain_password(&id, expected_secret_id, passphrase)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn remove_keychain(app: AppHandle, id: String) -> std::result::Result<(), String> {
     blocking(app, move |storage| storage.remove_keychain(&id)).await
 }
@@ -1648,6 +1766,84 @@ mod tests {
     }
 
     #[test]
+    fn revealing_a_saved_password_requires_fresh_proof_and_the_current_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage {
+            db: open_db(&dir.path().join(DB_FILENAME)).unwrap(),
+            broker: MemoryKeychain::default().open_broker(dir.path(), false),
+            legacy_provider_absent: false,
+        };
+        let input = |id: &str, material: SecretInput| SaveKeychain {
+            #[cfg(mobile)]
+            import_file: false,
+            id: id.into(),
+            name: "Example".into(),
+            username: "example".into(),
+            kind: material.kind(),
+            material: Some(material),
+            passphrase: None,
+            clear_passphrase: None,
+            otp: None,
+            clear_otp: None,
+        };
+        let save = || {
+            input(
+                "login",
+                SecretInput::Password {
+                    password: FIXTURE.to_owned().into(),
+                },
+            )
+        };
+        let first = storage.save_keychain(save()).unwrap().secret_ref.id;
+        let proof = || Zeroizing::new(PASSPHRASE.to_owned());
+        assert_eq!(
+            storage
+                .reveal_keychain_password("login", first, proof())
+                .unwrap()
+                .as_str(),
+            FIXTURE
+        );
+        assert_eq!(
+            storage
+                .reveal_keychain_password("login", first, "wrong".to_owned().into())
+                .err(),
+            Some("VAULT_INVALID_PASSPHRASE")
+        );
+        let next = storage.save_keychain(save()).unwrap().secret_ref.id;
+        assert!(storage
+            .reveal_keychain_password("login", first, proof())
+            .is_err());
+        let other = storage
+            .save_keychain(input(
+                "other",
+                SecretInput::KeyPassphrase {
+                    passphrase: FIXTURE.to_owned().into(),
+                },
+            ))
+            .unwrap()
+            .secret_ref
+            .id;
+        assert!(storage
+            .reveal_keychain_password("other", other, proof())
+            .is_err());
+        assert!(storage
+            .reveal_keychain_password("login", other, proof())
+            .is_err());
+        storage
+            .broker
+            .change_mode(Mode::Hardened, Some(proof()), None)
+            .unwrap();
+        assert!(storage.broker.lock());
+        assert_eq!(
+            storage
+                .reveal_keychain_password("login", next, proof())
+                .err(),
+            Some(secrets::LOCKED)
+        );
+        assert!(storage.broker.status().locked);
+    }
+
+    #[test]
     fn sqlite_references_vault_records_and_does_not_store_credential_material() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DB_FILENAME);
@@ -1710,6 +1906,20 @@ mod tests {
         );
         let mut storage = storage;
         storage.save_host(host).unwrap();
+        let saved = storage.host("host").unwrap();
+        assert_eq!(saved.target.username, "");
+        let revision = storage.connection_record("host").unwrap().revision;
+        let mut changed = input("Renamed", None);
+        changed.username = "renamed".into();
+        storage.save_keychain(changed).unwrap();
+        assert_eq!(
+            storage.ssh_credentials(&saved.target).unwrap().username,
+            "renamed"
+        );
+        assert_eq!(
+            crate::hosts::verify_revisions(&storage, "host", &[], &[revision]),
+            Err("SSH_TARGET_CHANGED")
+        );
         assert_eq!(
             storage.remove_keychain("keychain"),
             Err("SSH_KEYCHAIN_IN_USE")
@@ -2359,7 +2569,7 @@ mod tests {
             .unwrap();
         storage
             .broker
-            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
             .unwrap();
         assert!(storage.broker.lock());
 
@@ -2503,7 +2713,7 @@ mod tests {
         storage2.broker.auto_unlock().unwrap();
         storage2
             .broker
-            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
             .unwrap();
         assert!(storage2.broker.lock());
 
@@ -2562,7 +2772,7 @@ mod tests {
         storage3.broker.auto_unlock().unwrap();
         storage3
             .broker
-            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()))
+            .change_mode(Mode::Hardened, Some(PASSPHRASE.to_owned().into()), None)
             .unwrap();
         assert!(storage3.broker.lock());
         assert!(storage3

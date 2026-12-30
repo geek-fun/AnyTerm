@@ -21,13 +21,26 @@
       <span class="confirmation-target-label">{{ $t('assistant.targetHost') }}</span>
       <code>{{ request.targetLabel }}</code>
     </div>
+    <p v-if="request.target" class="text-xs text-muted-foreground break-words">
+      {{ $t('tasks.route') }} · {{ targetRoute(request.target) || $t('tasks.direct') }} ·
+      {{ request.requestId?.slice(0, 8) }}
+    </p>
+    <p v-if="request.expiresAt" class="text-xs text-muted-foreground">
+      {{ $t('tasks.until') }} {{ new Date(request.expiresAt).toLocaleTimeString() }}
+    </p>
     <FileWritePreview
       v-if="request.toolName === 'anyterm__sftp_write'"
+      :previous="
+        typeof request.arguments.previous === 'string' ? request.arguments.previous : undefined
+      "
       :path="String(request.arguments.path)"
       :content="String(request.arguments.content)"
       :revision="typeof request.arguments.revision === 'string' ? request.arguments.revision : null"
     />
     <pre v-else-if="previewText" class="confirmation-preview">{{ previewText }}</pre>
+    <p v-if="request.toolName === 'anyterm__run_command'" class="text-xs text-muted-foreground">
+      {{ $t('tasks.shell') }}
+    </p>
     <p v-if="request.explanation" class="confirmation-explanation">{{ request.explanation }}</p>
     <p v-if="request.riskLevel === 'destructive'" class="confirmation-destructive-note">
       {{ $t('assistant.destructiveAlwaysConfirm') }}
@@ -97,6 +110,7 @@
 
 <script setup lang="ts">
 import FileWritePreview from './FileWritePreview.vue';
+import { targetRoute } from '@/common/agentTasks';
 import { ShieldAlert } from 'lucide-vue-next';
 import { computed } from 'vue';
 import { Badge } from '@/components/ui/badge';
@@ -104,6 +118,9 @@ import { Button } from '@/components/ui/button';
 import type { CommandRiskLevel, ConfirmationDecision } from '@/common/assistant';
 
 export type PendingToolConfirmation = {
+  requestId?: string;
+  expiresAt?: number;
+  target?: import('@/common/agentTasks').TaskTarget;
   toolCallId: string;
   toolName: string;
   arguments: Record<string, unknown>;

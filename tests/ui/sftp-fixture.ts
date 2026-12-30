@@ -1,3 +1,14 @@
+import { expect, type Locator } from '@playwright/test';
+
+export const replaceRemoteEditorText = async (input: Locator, text: string) => {
+  // CodeMirror can reset a DOM-only selection when the language extension loads.
+  // Select through the editor so its own state tracks the replacement range.
+  await expect(input).toBeFocused();
+  await input.press('ControlOrMeta+a');
+  await input.page().keyboard.insertText(text);
+  await expect(input).toHaveText(text);
+};
+
 export const installFileFixture = () => {
   type Args = { path?: string; hostId?: string; text?: string; dropped?: string[] };
   const desktop = window as unknown as {

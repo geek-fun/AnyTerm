@@ -162,17 +162,18 @@ export const sameSshTarget = (a: Connection, b: Connection) =>
 export const formatEndpoint = (host: string, port: number) =>
   host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`;
 
+export const usesPasswordLogin = (conn: Pick<ConnectionRecord, 'protocol' | 'authMethod'>) =>
+  conn.protocol !== 'ssh' || conn.authMethod === 'password';
+
 export const connectionAccount = (
   conn: Pick<ConnectionRecord, 'username' | 'secretId' | 'authMethod' | 'protocol'>,
   secrets: readonly Secret[] = [],
 ) => {
   const linked = conn.secretId ? secrets.find(s => s.id === conn.secretId) : undefined;
-  if (
-    linked?.username?.trim() &&
-    ((conn.protocol === 'ssh' && conn.authMethod === 'password') || !conn.username.trim())
-  ) {
-    return linked.username.trim();
+  if (usesPasswordLogin(conn) && conn.secretId !== null) {
+    return linked?.type === 'PASSWORD' ? linked.username.trim() : '';
   }
+  if (!conn.username.trim() && linked?.username?.trim()) return linked.username.trim();
   return conn.username.trim();
 };
 
@@ -318,13 +319,17 @@ export const legacyConnectionToHostRecord = (conn: Connection): HostRecord => {
   };
 };
 
-export const connectionToDesktopProfile = (host: HostRecord, conn: ConnectionRecord): Profile => ({
+export const connectionToDesktopProfile = (
+  host: HostRecord,
+  conn: ConnectionRecord,
+  secrets: readonly Secret[] = [],
+): Profile => ({
   id: conn.id,
   name: conn.label.trim() ? `${host.name} · ${conn.label.trim()}` : host.name,
   protocol: conn.protocol === 'rdp' ? 'rdp' : 'vnc',
   host: conn.desktopSshConnectionId ? '127.0.0.1' : effectiveHostAddress(host.address, conn),
   port: conn.port,
-  username: conn.username,
+  username: connectionAccount(conn, secrets),
   resolution: conn.desktopResolution || '1920x1080',
   sshHostId: conn.desktopSshConnectionId ?? null,
   keychainId: conn.secretId ?? null,

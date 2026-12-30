@@ -394,6 +394,9 @@ export type AssistantEvent =
   | { kind: 'suggestion'; suggestion: Suggestion }
   | {
       kind: 'toolCall';
+      requestId?: string;
+      expiresAt?: number;
+      target?: import('./agentTasks').TaskTarget;
       toolCallId: string;
       toolName: string;
       arguments: Record<string, unknown>;
@@ -509,6 +512,8 @@ export type ConfirmationDecision =
   'allow_once' | 'allow_always' | 'insert_instead' | 'deny' | 'deny_always' | 'cancel';
 
 export type DirectRunResult = {
+  target?: import('./agentTasks').TaskTarget;
+  expiresAt?: number;
   status: 'completed' | 'needs_confirmation' | 'denied' | 'error';
   riskLevel: CommandRiskLevel;
   output?: string | null;
@@ -973,6 +978,7 @@ export const exportAssistantSessionMarkdown = (scopeId: string, threadId: string
   invoke<string>('export_assistant_session_markdown', { scopeId, threadId });
 
 export const confirmAssistantToolCall = (args: {
+  requestId?: string;
   toolCallId: string;
   threadId: string;
   toolName: string;

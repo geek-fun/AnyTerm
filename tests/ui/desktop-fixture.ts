@@ -1,4 +1,6 @@
 type Fixture = {
+  setTasks: (_tasks: unknown[]) => void;
+  setReview: (_items: unknown[]) => void;
   androidBack: () => void;
   calls: string[];
   updateChecks: boolean[];
@@ -39,6 +41,7 @@ declare global {
 export const installDesktopFixture = ({
   failInitialHostLoad = false,
   assistant = false,
+  directReviewTtl = 300000,
   assistantConfig = undefined as
     | {
         kind: 'openai' | 'anthropic' | 'deepseek' | 'ollama';
@@ -49,6 +52,7 @@ export const installDesktopFixture = ({
     | undefined,
   hardenedVault = false,
   freshVault = false,
+  deferVaultStatus = false,
   autoUnlockError = null as string | null,
   hasVaultPassword = hardenedVault,
   hasRecovery = false,
@@ -620,6 +624,9 @@ export const installDesktopFixture = ({
   let access = { enabled: false, hosts: {} };
   let revision = 0;
   let requests: unknown[] = [];
+  let tracked: unknown[] | undefined;
+  let paused = false;
+  let blocked: string[] = [];
   const audit: unknown[] = [];
   const aiAuditLog: Record<string, unknown>[] = [];
   const assistantSessions = new Map<
@@ -750,6 +757,13 @@ export const installDesktopFixture = ({
       vault = { ...vault, locked: true };
       announceVault();
     },
+    setTasks: items => {
+      tracked = items;
+    },
+    setReview: items => {
+      requests = items;
+      announceMcp();
+    },
     requestCommand: fileWrite => {
       requests = [
         {
@@ -771,6 +785,8 @@ export const installDesktopFixture = ({
       streamMarkdownResponse = cfg.markdown ?? null;
     },
   };
+
+  if (deferVaultStatus) window.anytermFixture.defer('vault_status');
 
   Object.assign(window, {
     isTauri: true,
@@ -1268,6 +1284,16 @@ export const installDesktopFixture = ({
             return;
           case 'list_keychains':
             return Array.from(keychains.values());
+          case 'reveal_keychain_password':
+            if (
+              args.id !== 'key-1' ||
+              args.expectedSecretId !== 'vault-password-1' ||
+              args.passphrase !== 'test fixture passphrase' ||
+              vault.locked
+            ) {
+              throw new Error('VAULT_INVALID_PASSPHRASE');
+            }
+            return 'fixture saved password';
           case 'save_keychain': {
             if (!args.keychain) return;
             const {
@@ -1460,6 +1486,7 @@ export const installDesktopFixture = ({
               ? [
                   {
                     job_id: 'job1',
+                    session_id: sshTabs.keys().next().value,
                     target: 'Example host',
                     command: 'make test',
                     status: 'running',
@@ -2096,6 +2123,7 @@ export const installDesktopFixture = ({
                 reason: null,
                 policySource: null,
                 targetLabel,
+                expiresAt: Date.now() + directReviewTtl,
                 confirmationToken: `tok-${Date.now()}`,
               };
             }
@@ -2199,6 +2227,32 @@ export const installDesktopFixture = ({
             return [];
           case 'delete_assistant_confirmation_rule':
             return;
+          case 'agent_activity':
+            return tracked
+              ? {
+                  version: 1,
+                  generatedAt: Date.now(),
+                  restricted: blocked,
+                  taken: [],
+                  entries: tracked,
+                  paused,
+                  blocked,
+                  temporary: {},
+                }
+              : null;
+          case 'control_agent': {
+            const op = args as { action?: string; id?: string };
+            const item = (tracked as { id: string; callerId: string }[] | undefined)?.find(
+              t => t.id === op.id,
+            );
+            if (op.action === 'revokeAll') paused = true;
+            if (op.action === 'resumeAll') paused = false;
+            if (item && ['revoke', 'takeOver'].includes(op.action ?? ''))
+              blocked = [...blocked, item.callerId];
+            if (item && op.action === 'resume')
+              blocked = blocked.filter(id => id !== item.callerId);
+            return;
+          }
           case 'list_ai_audit_log':
             return aiAuditLog.map(row => ({ ...row }));
           case 'export_ai_audit_log':

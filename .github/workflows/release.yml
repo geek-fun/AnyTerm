@@ -13,15 +13,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
+  check-version:
     name: Check Version Bump
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
       is_new_version: ${{ steps.version.outputs.is_new_version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: Check if version is new
         id: version
         shell: bash
@@ -34,8 +36,8 @@ jobs:
           fi
 
           latest_version=$(
-            git ls-remote --refs --tags origin 'refs/tags/v*' |
-              sed -nE "s@^[^[:space:]]+[[:space:]]+refs/tags/v($stable_version)\$@\1@p" |
+            git tag --list 'v*' |
+              sed -nE "s/^v($stable_version)\$/\1/p" |
               sort -V | tail -n 1
           )
           newest_version=$(printf '%s\n' "$latest_version" "$version" | sort -V | tail -n 1)
@@ -47,43 +49,47 @@ jobs:
             echo "Version v$version does not advance v$latest_version. Skipping release."
           fi
 
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "is_new_version=$is_new_version" >> "$GITHUB_OUTPUT"
 
   prepare:
-    name: Prepare draft release
-    needs: plan
-    if: needs.plan.outputs.is_new_version == 'true'
+    name: Prepare Release
+    needs: check-version
+    if: needs.check-version.outputs.is_new_version == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     outputs:
       release_id: ${{ steps.draft.outputs.release_id }}
-      release_notes: ${{ steps.draft.outputs.release_notes }}
+      release_body: ${{ steps.draft.outputs.release_body }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Build release notes
+        run: bash scripts/build-release-notes.sh
       - name: Create or resume draft
         id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_TAG: v${{ needs.check-version.outputs.version }}
         run: |
           if ! release=$(gh release view "$RELEASE_TAG" --json databaseId,isDraft,targetCommitish,body); then
-            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AnyTerm $RELEASE_TAG" --generate-notes --draft
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AnyTerm $RELEASE_TAG" --notes-file release-notes.md --draft
             release=$(gh release view "$RELEASE_TAG" --json databaseId,isDraft,targetCommitish,body)
           fi
           release_id=$(jq -er --arg sha "$GITHUB_SHA" 'select(.isDraft and .targetCommitish == $sha) | .databaseId' <<< "$release")
           delimiter="notes_$(openssl rand -hex 16)"
           {
             echo "release_id=$release_id"
-            echo "release_notes<<$delimiter"
+            echo "release_body<<$delimiter"
             jq -r '.body // ""' <<< "$release"
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
   build:
     name: Package ${{ matrix.platform }}
-    needs: [plan, prepare]
+    needs: [check-version, prepare]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     permissions:
@@ -125,19 +131,12 @@ jobs:
       - run: npm run lint:check
       - run: npm audit --audit-level=critical
       - run: npm run test:ci
-      - name: Configure release signing
-        id: signing
+      - name: Configure updater signing
         shell: bash
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_DEVELOPER_ID_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_NOTARIZATION_ID || '' }}
-          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_NOTARIZATION_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_NOTARIZATION_TEAM_ID || '' }}
         run: |
           : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
           : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
@@ -150,18 +149,16 @@ jobs:
           printf '{"bundle":{"createUpdaterArtifacts":true},"plugins":{"updater":{"pubkey":"%s"}}}\n' \
             "$key" > updater-config.local.json
 
-          if [[ "$RUNNER_OS" == macOS && ( -n "$APPLE_CERTIFICATE" || -n "$APPLE_SIGNING_IDENTITY" ) ]]; then
-            : "${APPLE_CERTIFICATE:?Missing Developer ID certificate}"
-            : "${APPLE_CERTIFICATE_PASSWORD:?Missing Developer ID certificate password}"
-            [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application:"* ]] || {
-              echo "::error::macOS signing requires a Developer ID Application identity"
-              exit 1
-            }
-            : "${APPLE_ID:?Missing Apple notarization account}"
-            : "${APPLE_PASSWORD:?Missing Apple notarization password}"
-            : "${APPLE_TEAM_ID:?Missing Apple notarization team ID}"
-            echo "developer_id=true" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Resolve Developer ID for macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/macos-signing-identity.sh
 
       - name: Build and upload artifacts
         uses: tauri-apps/tauri-action@v0
@@ -169,25 +166,25 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && (steps.signing.outputs.developer_id == 'true' && secrets.APPLE_DEVELOPER_ID_SIGNING_IDENTITY || '-') || '' }}
-          APPLE_ID: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_NOTARIZATION_ID || '' }}
-          APPLE_PASSWORD: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_NOTARIZATION_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ steps.signing.outputs.developer_id == 'true' && secrets.APPLE_NOTARIZATION_TEAM_ID || '' }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ env.CERT_ID }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_ID_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           # Use the locked aws-lc-sys crate's packaged assembly on Windows runners without NASM.
           AWS_LC_SYS_PREBUILT_NASM: ${{ runner.os == 'Windows' && '1' || '' }}
         with:
           releaseId: ${{ needs.prepare.outputs.release_id }}
-          tagName: ${{ needs.plan.outputs.tag }}
-          releaseBody: ${{ needs.prepare.outputs.release_notes }}
+          tagName: v${{ needs.check-version.outputs.version }}
+          releaseBody: ${{ needs.prepare.outputs.release_body }}
           includeUpdaterJson: true
           args: --ci --target ${{ matrix.target }} --config updater-config.local.json -- --locked
 
   publish:
-    name: Publish draft release
-    needs: [plan, prepare, build]
+    name: Publish Release
+    needs: [check-version, prepare, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -196,7 +193,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_TAG: v${{ needs.check-version.outputs.version }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,targetCommitish |

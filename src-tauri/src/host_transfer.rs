@@ -177,7 +177,11 @@ impl PortableHost {
             .map_or(22, |c| c.port);
         let fallback_user = first_ssh
             .and_then(|c| usernames.get(&c.id).cloned())
-            .or_else(|| host.connections.first().map(|c| c.username.clone()))
+            .or_else(|| {
+                host.connections
+                    .first()
+                    .and_then(|c| usernames.get(&c.id).cloned())
+            })
             .unwrap_or_default();
         let connections = host
             .connections
@@ -741,7 +745,11 @@ fn host_archive(storage: &storage::Storage) -> Result<Archive, &'static str> {
                 };
                 usernames.insert(conn.id.clone(), storage.export_username(&target)?);
             } else {
-                usernames.insert(conn.id.clone(), conn.username.clone());
+                let username = match &conn.secret_id {
+                    Some(id) => storage::password_account(&storage.db, id, &conn.username)?,
+                    None => conn.username.clone(),
+                };
+                usernames.insert(conn.id.clone(), username);
             }
         }
     }
