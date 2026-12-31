@@ -98,7 +98,7 @@
       <TerminalSettings v-else-if="activeSection.id === 'terminal'" />
       <AssistantProvider v-else-if="activeSection.id === 'assistant'" />
       <VaultSettings v-else-if="activeSection.id === 'vault'" />
-      <AccountSettings v-else-if="activeSection.id === 'account'" />
+      <AccountSettings v-else-if="PLATFORM_ACCOUNT_ENABLED && activeSection.id === 'account'" />
 
       <template v-else>
         <div class="setting-row">
@@ -179,6 +179,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { PLATFORM_ACCOUNT_ENABLED } from '@/common/account';
 import { useLiquidIndicator } from '@/composables';
 import { lang } from '@/lang';
 import { useAppStore } from '@/store';
@@ -232,13 +233,18 @@ const sections: readonly {
     showDescription: true,
     icon: ShieldCheck,
   },
-  {
-    id: 'account',
-    title: 'account.title',
-    showDescription: true,
-    description: touchTerminal && !isOhos ? 'account.mobileDescription' : 'account.description',
-    icon: UserRound,
-  },
+  ...(PLATFORM_ACCOUNT_ENABLED
+    ? [
+        {
+          id: 'account',
+          title: 'account.title',
+          showDescription: true,
+          description:
+            touchTerminal && !isOhos ? 'account.mobileDescription' : 'account.description',
+          icon: UserRound,
+        },
+      ]
+    : []),
   { id: 'about', title: 'setting.about', description: 'setting.aboutDescription', icon: Info },
 ];
 const activeSection = computed(

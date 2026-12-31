@@ -96,7 +96,7 @@ test('HarmonyOS About uses system links and keeps a failed launch retryable', as
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await launch(page, 'phone');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByRole('link', { name: 'Account' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Account' })).toHaveCount(0);
   await page.getByRole('link', { name: 'About', exact: true }).press('Enter');
   await expect(page.getByRole('button', { name: 'Check now' })).toHaveCount(0);
   const privacy = page.getByRole('button', { name: 'Privacy Policy' });
@@ -448,16 +448,19 @@ for (const [family, protocol, width] of [
   });
 }
 
-test('HarmonyOS uses the browser and native account lease on a touch device', async ({ page }) => {
+test('HarmonyOS hides platform account settings and skips account IPC on a touch device', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 800 });
   await launch(page, 'phone');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await page.getByRole('link', { name: 'Account', exact: true }).click();
-  await page.getByRole('button', { name: 'Sign in with GEEKFUN' }).click();
-  await expect
-    .poll(() => page.evaluate(() => window.anytermFixture.calls))
-    .toContain('start_anyterm_sign_in');
-  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('mobile_account');
+  await expect(page.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Account', exact: true })).toHaveCount(0);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const calls = await page.evaluate(() => window.anytermFixture.calls);
+  expect(calls).not.toContain('get_anyterm_account');
+  expect(calls).not.toContain('start_anyterm_sign_in');
+  expect(calls).not.toContain('mobile_account');
 });
 
 test('HarmonyOS requests a private key at login without accepting an arbitrary path', async ({

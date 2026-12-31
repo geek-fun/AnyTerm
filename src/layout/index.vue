@@ -98,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { refreshAccount } from '@/common/account';
+import { PLATFORM_ACCOUNT_ENABLED, refreshAccount } from '@/common/account';
 import { touchTerminal, sandboxed, supportsLocalShell, isOhos } from '@/composables/usePlatform';
 import { useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -552,7 +552,7 @@ const onVisibility = () => {
   if (!isTauri()) return;
   if (document.hidden) return vault.suspend();
   void vault.refresh();
-  if (route.name === 'Settings' && route.query.section === 'account')
+  if (PLATFORM_ACCOUNT_ENABLED && route.name === 'Settings' && route.query.section === 'account')
     void refreshAccount(true).catch(() => {});
 };
 if (sandboxed) {

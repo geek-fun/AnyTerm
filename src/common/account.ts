@@ -12,11 +12,13 @@ export type AccountStatus = {
   error: string | null;
 };
 
+export const PLATFORM_ACCOUNT_ENABLED = false;
+
 export const accountStatus = shallowRef<AccountStatus>();
 let lastRequest = 0;
 
 export const refreshAccount = async (force = false) => {
-  if (!isTauri()) return;
+  if (!PLATFORM_ACCOUNT_ENABLED || !isTauri()) return;
   const request = ++lastRequest;
   const status = await invoke<AccountStatus>('get_anyterm_account', { force });
   if (request === lastRequest) accountStatus.value = status;

@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 const APP: &str = "anyterm";
 const BASE: &str = "https://geekfun-api.wentsen.com";
+const ACCOUNT_DISABLED: &str = "account_disabled";
+pub(crate) const PLATFORM_ACCOUNT_ENABLED: bool = false;
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -400,12 +402,18 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
         Request::Appearance { dark } => {
             return native(app()?, "appearance", json!({"dark":dark})).await
         }
+        Request::Legal { document } => {
+            return native(app()?, "legal", json!({"document":document})).await
+        }
+        Request::Cancel => {
+            LOCK.lock().await.reset();
+            return Ok(Value::Null);
+        }
+        Request::Restore if !PLATFORM_ACCOUNT_ENABLED => return Ok(Value::Null),
+        _ if !PLATFORM_ACCOUNT_ENABLED => return Err(ACCOUNT_DISABLED.into()),
         Request::Providers => {
             let config = providers().await?;
             return Ok(json!({"apple":config["apple"],"google":config["google"]}));
-        }
-        Request::Legal { document } => {
-            return native(app()?, "legal", json!({"document":document})).await
         }
         Request::Code { email, register } => {
             return post(
@@ -474,10 +482,6 @@ pub async fn mobile_account(request: Request) -> Result<Value, String> {
                 Provider::Password => unreachable!(),
             };
             return finish(&mut flow, &mut vault, String::new(), result).await;
-        }
-        Request::Cancel => {
-            LOCK.lock().await.reset();
-            return Ok(Value::Null);
         }
         request => request,
     };
@@ -590,9 +594,13 @@ async fn plan(vault: &mut Vault, handle: &str) -> Result<Plan, String> {
 
 #[tauri::command]
 pub(crate) async fn get_anyterm_account(app: AppHandle, force: bool) -> Result<Value, String> {
+    let signed_out = || json!({"signedIn":false, "signingIn":false, "ultimate":false, "expiresAt":null,"error":null});
+    if !PLATFORM_ACCOUNT_ENABLED {
+        invalidate(&app);
+        return Ok(signed_out());
+    }
     let mut flow = LOCK.lock().await;
     let mut vault = read().await?;
-    let signed_out = || json!({"signedIn":false, "signingIn":false, "ultimate":false, "expiresAt":null,"error":null});
     let Some(session) = &vault.session else {
         invalidate(&app);
         return Ok(signed_out());
@@ -630,6 +638,9 @@ pub(crate) async fn get_anyterm_account(app: AppHandle, force: bool) -> Result<V
 
 #[tauri::command]
 pub(crate) async fn sign_out_anyterm(handle: String) -> Result<(), String> {
+    if !PLATFORM_ACCOUNT_ENABLED {
+        return Ok(());
+    }
     let mut flow = LOCK.lock().await;
     let vault = read().await?;
     if current(&vault, &handle).is_ok() {

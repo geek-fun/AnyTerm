@@ -198,15 +198,13 @@ for (const failure of [undefined, 'DESKTOP_VIEW_ONLY']) {
   });
 }
 
-test('signing out leaves an open desktop connected without a subscription', async ({ page }) => {
+test('remote desktop works with a legacy session present and makes no account requests', async ({
+  page,
+}) => {
   await page.addInitScript(installDesktopFixture, { signedIn: true, ultimate: false });
   await page.goto('/');
-  const account = async () => {
-    await page.getByRole('link', { name: 'Settings', exact: true }).click();
-    await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).click();
-    await expect(page.getByText('Signed in with GEEKFUN.', { exact: true })).toBeVisible();
-  };
-  await account();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('.settings-sidebar a').filter({ hasText: 'Account' })).toHaveCount(0);
   await page.getByRole('button', { name: 'New session', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
   await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
@@ -217,14 +215,13 @@ test('signing out leaves an open desktop connected without a subscription', asyn
   await packet(page, [1, 5, 0, 3, 32]);
   const screen = page.locator('canvas[data-desktop-input]');
   await expect(screen).toBeVisible();
-  await account();
-  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign in with GEEKFUN' })).toBeVisible();
-  await page.locator('.session-tab-select').click();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(screen).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
   expect(await calls(page, 'desktop_open')).toHaveLength(1);
+  expect(await calls(page, 'get_anyterm_account')).toHaveLength(0);
   expect(await calls(page, 'start_anyterm_sign_in')).toHaveLength(0);
+  expect(await calls(page, 'sign_out_anyterm')).toHaveLength(0);
 });
 
 const readyToShare = async (page: Page) => {

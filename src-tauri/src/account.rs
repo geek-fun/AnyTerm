@@ -23,6 +23,8 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(600);
 const UNAVAILABLE: &str = "ACCOUNT_UNAVAILABLE";
 const SIGN_IN_REQUIRED: &str = "ACCOUNT_SIGN_IN_REQUIRED";
+const ACCOUNT_DISABLED: &str = "ACCOUNT_DISABLED";
+pub(crate) const PLATFORM_ACCOUNT_ENABLED: bool = false;
 
 static API: LazyLock<Api> = LazyLock::new(|| {
     #[cfg(debug_assertions)]
@@ -231,6 +233,18 @@ pub(crate) struct AccountView {
     error: Option<&'static str>,
 }
 
+impl AccountView {
+    fn disabled() -> Self {
+        Self {
+            signed_in: false,
+            signing_in: false,
+            ultimate: false,
+            expires_at: None,
+            error: None,
+        }
+    }
+}
+
 #[cfg(desktop)]
 fn keychain(service: &str) -> Result<keyring::Entry, &'static str> {
     keyring::Entry::new(service, KEYCHAIN_ACCOUNT).map_err(|_| UNAVAILABLE)
@@ -398,6 +412,9 @@ fn parse_callback(url: &Url) -> Option<(String, String)> {
 }
 
 pub(crate) async fn finish_sign_in(app: AppHandle, url: Url) {
+    if !PLATFORM_ACCOUNT_ENABLED {
+        return;
+    }
     let Some((auth_state, access_token)) = parse_callback(&url) else {
         return;
     };
@@ -438,6 +455,9 @@ pub(crate) async fn finish_sign_in(app: AppHandle, url: Url) {
 
 #[cfg(desktop)]
 pub(crate) fn listen(app: &AppHandle) {
+    if !PLATFORM_ACCOUNT_ENABLED {
+        return;
+    }
     #[cfg(target_os = "linux")]
     {
         if app.deep_link().register_all().is_err() {
@@ -457,6 +477,9 @@ pub(crate) async fn start_anyterm_sign_in(
     _app: AppHandle,
     runtime: State<'_, Runtime>,
 ) -> Result<(), String> {
+    if !PLATFORM_ACCOUNT_ENABLED {
+        return Err(ACCOUNT_DISABLED.into());
+    }
     let mut session = runtime.session.lock().await;
     let state = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
     runtime.login.lock().unwrap().state = Some((state.clone(), Instant::now()));
@@ -479,6 +502,9 @@ pub(crate) async fn get_anyterm_account(
     runtime: State<'_, Runtime>,
     force: bool,
 ) -> Result<AccountView, String> {
+    if !PLATFORM_ACCOUNT_ENABLED {
+        return Ok(AccountView::disabled());
+    }
     let mut session = runtime.session.lock().await;
     if !session.loaded || session.refresh_token.is_some() {
         let _ = sync(&app, &mut session, force).await;
@@ -498,6 +524,9 @@ pub(crate) async fn sign_out_anyterm(
     app: AppHandle,
     runtime: State<'_, Runtime>,
 ) -> Result<(), String> {
+    if !PLATFORM_ACCOUNT_ENABLED {
+        return Ok(());
+    }
     let mut session = runtime.session.lock().await;
     let refresh = if session.loaded {
         session.refresh_token.clone()
@@ -585,6 +614,17 @@ mod tests {
         assert!(!view.signed_in);
         assert!(!view.ultimate);
         assert!(view.expires_at.is_none());
+    }
+
+    #[test]
+    fn platform_account_is_disabled_before_v1() {
+        assert!(!PLATFORM_ACCOUNT_ENABLED);
+        let view = AccountView::disabled();
+        assert!(!view.signed_in);
+        assert!(!view.signing_in);
+        assert!(!view.ultimate);
+        assert!(view.expires_at.is_none());
+        assert!(view.error.is_none());
     }
 
     #[tokio::test]
