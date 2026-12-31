@@ -1,6 +1,6 @@
 [package]
 name = "anyterm"
-version = "0.0.0"
+version = "0.1.0"
 description = "Lightweight SSH client & terminal for macOS, Windows and Linux. Save hosts and credentials once, then run commands over SSH in multi-tab xterm.js sessions."
 authors = ["geekfun"]
 license = "Apache-2.0"
