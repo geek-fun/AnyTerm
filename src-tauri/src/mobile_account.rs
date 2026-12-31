@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     sync::{LazyLock, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_mobile_account::native;
@@ -577,7 +577,7 @@ pub(crate) fn invalidate(app: &AppHandle) {
 }
 
 async fn plan(vault: &mut Vault, handle: &str) -> Result<Plan, String> {
-    let path = "/api/v1/subscriptions";
+    let path = Plan::ENDPOINT;
     let result = match get(path, Some(&current(vault, handle)?.tokens.access_token)).await {
         Err(e) if e == expired() => {
             renew(vault, handle).await?;
@@ -585,11 +585,7 @@ async fn plan(vault: &mut Vault, handle: &str) -> Result<Plan, String> {
         }
         other => other?,
     };
-    Ok(Plan {
-        handle: handle.into(),
-        checked: Instant::now(),
-        expiry: result["ultimateExpiresAt"].as_str().map(String::from),
-    })
+    Ok(Plan::from_entitlements(handle, &result))
 }
 
 #[tauri::command]
