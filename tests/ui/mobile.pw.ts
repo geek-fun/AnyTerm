@@ -1,4 +1,3 @@
-import { focusStep } from './keyboard';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -17,10 +16,6 @@ const launch = async (page: Page, options: Parameters<typeof installDesktopFixtu
 const connect = async (page: Page) => {
   await button(page, 'Connect to Example host').tap();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-};
-const account = async (page: Page) => {
-  await page.locator('.sidebar-footer a').tap();
-  await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).tap();
 };
 test.use({
   hasTouch: true,
@@ -150,25 +145,26 @@ test('touch selection opens the existing terminal copy menu', async ({ page, bro
     page.locator('.terminal-context-menu').getByText('Copy', { exact: true }),
   ).toBeVisible();
 });
-test('in-app login, registration and recovery stay reachable on a narrow phone', async ({
+test('mobile hides platform account UI and makes no account requests with a legacy profile', async ({
   page,
 }) => {
-  await launch(page);
-  await account(page);
-  await button(page, 'Log in').tap();
-  const sheet = page.locator('.account-sheet');
-  await expect(sheet.locator('input[type=password]')).toBeVisible();
-  await sheet.getByText('Forgot password?').tap();
-  await expect(button(page, 'Send reset link')).toBeVisible();
-  await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
-  await expect(sheet.locator('input[type=password]')).toBeVisible();
-  await button(page, 'Create account').tap();
-  await expect(sheet.locator('button[aria-pressed=true]')).toHaveText('Create account');
-  await expect(sheet.locator('input[type=email]')).toBeVisible();
-  expect(await sheet.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
-  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
-    'start_anyterm_sign_in',
+  await launch(page, { mobileProfile: true });
+  await page.locator('.sidebar-footer a').tap();
+  await expect(page.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
+  await expect(page.locator('.settings-sidebar a').filter({ hasText: 'Account' })).toHaveCount(0);
+  await expect(page.locator('.account-sheet')).toHaveCount(0);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const accountCalls = await page.evaluate(() =>
+    window.anytermFixture.arguments.filter(
+      ([cmd, args]) =>
+        cmd === 'get_anyterm_account' ||
+        cmd === 'start_anyterm_sign_in' ||
+        cmd === 'sign_out_anyterm' ||
+        (cmd === 'mobile_account' &&
+          (args as { request?: { action?: string } })?.request?.action !== 'appearance'),
+    ),
   );
+  expect(accountCalls).toEqual([]);
 });
 test.describe('tablet', () => {
   test.use({
@@ -669,25 +665,6 @@ test.describe('tablet', () => {
     await expect(editor.getByRole('button', { name: 'Cancel' })).toBeVisible();
     await expect(page.locator('[data-mobile-surface]')).toHaveCount(0);
   });
-  test('keeps account management and device verification inside the app', async ({ page }) => {
-    await launch(page, { mobileProfile: true });
-    await account(page);
-    await button(page, 'demo@example.test').tap();
-    await expect(button(page, 'Merge accounts')).toBeVisible();
-    await button(page, 'Manage devices').tap();
-    await expect(page.getByText(/Test tablet/)).toBeVisible();
-    await button(page, 'Sign out other devices').tap();
-    await expect(page.locator('.account-sheet input[type=password]')).toBeVisible();
-    expect(
-      await page.evaluate(() =>
-        window.anytermFixture.arguments.filter(
-          ([name, args]) =>
-            name === 'mobile_account' &&
-            (args as { request: { action: string } }).request.action === 'security',
-        ),
-      ),
-    ).toHaveLength(1);
-  });
   test('keeps agent activity and desktop navigation available alongside a session', async ({
     page,
   }) => {
@@ -833,135 +810,6 @@ for (const importedAuth of ['keyFile', 'agent'] as const) {
     expect(calls).not.toContain('ssh_agent_identities');
   });
 }
-
-test('provider retry and keyboard activation work without reopening the sheet', async ({
-  page,
-  browserName,
-}) => {
-  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
-  await launch(page, { mobileGoogle: true });
-  await account(page);
-  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
-  await button(page, 'Log in').tap();
-  const sheet = page.locator('.account-sheet');
-  await expect(sheet).toBeVisible();
-  await page.evaluate(() => window.anytermFixture.settle('mobile_account', 'network'));
-  const retry = button(page, 'Retry sign-in options');
-  await expect(retry).toBeVisible();
-  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
-  await retry.tap();
-  await expect(sheet.locator('button:disabled')).not.toHaveCount(0);
-  await page.evaluate(() => window.anytermFixture.settle('mobile_account'));
-  const google = button(page, 'Sign in with Google');
-  await expect(google).toBeVisible();
-  for (const result of ['cancelled', 'unavailable']) {
-    await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
-    await google.tap();
-    await expect(google).toBeHidden();
-    await page.evaluate(status => window.anytermFixture.settle('mobile_account', status), result);
-    await expect(google).toBeVisible();
-    if (result === 'cancelled') await expect(sheet.getByRole('alert')).toHaveCount(0);
-    else await expect(sheet.getByRole('alert')).toHaveText('Unavailable on this device');
-  }
-  const register = sheet.locator('button[aria-pressed=false]');
-  await register.focus();
-  await page.keyboard.press(focusStep(browserName));
-  await page.keyboard.press(focusStep(browserName, true));
-  await expect(register).toBeFocused();
-  await expect(register).toHaveCSS('outline-style', 'solid');
-  await page.keyboard.press('Enter');
-  await sheet.locator('input[type=email]').fill('demo@example.test ');
-  await expect(button(page, 'Send code')).toBeEnabled();
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
-  await expect(button(page, 'Log in')).toBeFocused();
-});
-
-test('verification iframe can reload and only the latest port submits', async ({ page }) => {
-  await launch(page);
-  await page.route('https://console.geekfun.club/mobile-verification.html', route =>
-    route.fulfill({
-      contentType: 'text/html',
-      body: '<script>onmessage = e => { window.ports = [...(window.ports || []),e.ports[0]] }</script>',
-    }),
-  );
-  await account(page);
-  await button(page, 'Log in').tap();
-  const sheet = page.locator('.account-sheet');
-  await sheet.locator('input[type=email]').fill('demo@example.test');
-  await sheet.locator('input[type=password]').fill('test-password');
-  await sheet.locator('button[type=submit]').tap();
-  const frame = sheet.frameLocator('iframe').locator('body');
-  const count = () =>
-    frame.evaluate(() => (window as Window & { ports?: MessagePort[] }).ports?.length);
-  await expect.poll(count).toBe(1);
-  await sheet.locator('iframe').dispatchEvent('load');
-  await expect.poll(count).toBe(2);
-  await frame.evaluate(() => {
-    const ports = (window as Window & { ports?: MessagePort[] }).ports!;
-    ports[0].postMessage({ status: 'failed' });
-    ports[1].postMessage({ status: 'verified', token: 'fixture-verification' });
-    ports[1].postMessage({ status: 'verified', token: 'duplicate' });
-  });
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        window.anytermFixture.arguments
-          .filter(([cmd]) => cmd === 'mobile_account')
-          .map(([, args]) => (args as { request: { verification?: string } }).request.verification)
-          .filter(Boolean),
-      ),
-    )
-    .toEqual(['fixture-verification']);
-});
-
-test('profile refresh recovers sign-in methods and email changes update Settings', async ({
-  page,
-}) => {
-  await launch(page, { mobileProfile: true, mobileGoogle: true });
-  await account(page);
-  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
-  await button(page, 'demo@example.test').tap();
-  const sheet = page.locator('.account-sheet');
-  await expect(sheet.getByText('Merge accounts')).toBeVisible();
-  await page.evaluate(() => window.anytermFixture.settle('mobile_account', 'network'));
-  await expect(sheet.getByRole('button', { name: /Link Google/ })).toHaveCount(0);
-  await sheet.getByRole('button', { name: 'Refresh' }).tap();
-  await expect(sheet.getByRole('button', { name: /Link Google/ })).toBeEnabled();
-  const row = sheet.getByRole('button', { name: /Verify or change email/ });
-  await row.hover();
-  await page.mouse.down();
-  await expect.poll(() => row.evaluate(el => getComputedStyle(el, '::after').opacity)).toBe('1');
-  await page.mouse.move(1, 1);
-  await page.mouse.up();
-  await expect(row).toBeVisible();
-  await row.tap();
-  await sheet.locator('input[type=password]').fill('test-password');
-  await sheet.locator('input[name=new-email]').fill('new@example.test');
-  await button(page, 'Send code').tap();
-  await sheet.locator('input[name=code]').fill('123456');
-  await button(page, 'Verify email').tap();
-  await expect(sheet.getByText('new@example.test')).toBeVisible();
-  await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
-  await expect(button(page, 'new@example.test')).toBeVisible();
-});
-
-test('a rejected security request returns to sign-in', async ({ page }) => {
-  await launch(page, { mobileProfile: true });
-  await account(page);
-  await button(page, 'demo@example.test').tap();
-  const sheet = page.locator('.account-sheet');
-  await expect(sheet.getByText('Merge accounts')).toBeVisible();
-  await page.evaluate(() => window.anytermFixture.defer('mobile_account'));
-  await sheet.getByText('Verify or change email').tap();
-  await sheet.locator('input[type=password]').fill('test-password');
-  await sheet.locator('input[name=new-email]').fill('new@example.test');
-  await button(page, 'Send code').tap();
-  await page.evaluate(() => window.anytermFixture.settle('mobile_account', 'SESSION_REJECTED'));
-  await expect(sheet.getByText(/Your session expired/)).toBeVisible();
-  await expect(sheet.locator('input[name=password]')).toBeVisible();
-  expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('sign_out_anyterm');
-});
 
 test('the Chinese host editor explains unsupported authentication on a tablet', async ({
   page,
@@ -1218,25 +1066,6 @@ test('phone setup cannot be bypassed and leaves the generated password step on B
   await expect(setup).toBeVisible();
   await expect(page.locator('.vault-setup code')).toHaveCount(0);
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('vault_setup');
-});
-
-test('phone security Back returns to devices, then the profile, then Settings', async ({
-  page,
-}) => {
-  await launch(page, { mobileProfile: true });
-  await account(page);
-  const profile = button(page, 'demo@example.test');
-  await profile.tap();
-  await button(page, 'Manage devices').tap();
-  await button(page, 'Sign out other devices').tap();
-  await expect(page.locator('.account-sheet input[type=password]')).toBeVisible();
-  await androidBack(page);
-  await expect(button(page, 'Sign out other devices')).toBeVisible();
-  await androidBack(page);
-  await expect(button(page, 'Manage devices')).toBeVisible();
-  await androidBack(page);
-  await expect(page.locator('.account-sheet')).toBeHidden();
-  await expect(profile).toBeVisible();
 });
 
 test.describe('iPhone', () => {

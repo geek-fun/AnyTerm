@@ -2,11 +2,12 @@
   <AppProvider>
     <RouterView />
     <SshAuthDialog />
-    <MobileAccount v-if="touchTerminal && !isOhos" />
+    <MobileAccount v-if="PLATFORM_ACCOUNT_ENABLED && touchTerminal && !isOhos" />
   </AppProvider>
 </template>
 
 <script setup lang="ts">
+import { PLATFORM_ACCOUNT_ENABLED } from '@/common/account';
 import { useMobileNavigation } from '@/composables/useMobileNavigation';
 import { touchTerminal, isOhos } from '@/composables/usePlatform';
 import MobileAccount from '@/mobile/MobileAccount.vue';

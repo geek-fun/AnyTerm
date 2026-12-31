@@ -122,7 +122,9 @@ test('MCP review keeps command approval explicit and bound to the requested term
   ]);
 });
 
-test('the Assistant and local MCP work before an optional account sign-in', async ({ page }) => {
+test('the Assistant and local MCP work with platform accounts disabled before v1', async ({
+  page,
+}) => {
   await page.addInitScript(installDesktopFixture, { assistant: true, ultimate: false });
   await page.goto('/');
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
@@ -138,32 +140,26 @@ test('the Assistant and local MCP work before an optional account sign-in', asyn
   await access.check();
   await expect(page.getByText('Listening', { exact: true })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Request SSH commands' })).not.toBeChecked();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
+  await expect(page.locator('.settings-sidebar a').filter({ hasText: 'Account' })).toHaveCount(0);
   const calls = await page.evaluate(() => window.anytermFixture.calls);
   expect(calls).not.toContain('get_anyterm_account');
   expect(calls).not.toContain('start_anyterm_sign_in');
-  await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).click();
-  await expect(page.getByText(/All AnyTerm features are available without/)).toBeVisible();
-  await page.getByRole('button', { name: 'Sign in with GEEKFUN' }).click();
-  await expect(
-    page.getByText('Finish signing in in your browser, then return to AnyTerm.'),
-  ).toBeVisible();
-  expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('start_anyterm_sign_in');
+  expect(calls).not.toContain('mobile_account');
 });
 
-test('an account service failure stays in Settings and leaves local tools available', async ({
+test('a legacy saved session and foreground resume trigger no platform account requests', async ({
   page,
 }) => {
-  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.addInitScript(installDesktopFixture, { assistant: true, signedIn: true });
   await page.goto('/');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await page.evaluate(() => window.anytermFixture.defer('get_anyterm_account'));
-  await page.locator('.settings-sidebar a').filter({ hasText: 'Account' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Checking account' })).toBeVisible();
-  await page.evaluate(() =>
-    window.anytermFixture.settle('get_anyterm_account', 'ACCOUNT_UNAVAILABLE'),
-  );
-  await expect(page.getByRole('alert')).toContainText('Could not sync your GEEKFUN account');
+  await expect(page.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
+  await expect(page.locator('.settings-sidebar a').filter({ hasText: 'Account' })).toHaveCount(0);
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   await expect(
@@ -174,8 +170,9 @@ test('an account service failure stays in Settings and leaves local tools availa
   await page.getByRole('checkbox', { name: 'Enable local MCP clients' }).check();
   await expect(page.getByText('Listening', { exact: true })).toBeVisible();
   const calls = await page.evaluate(() => window.anytermFixture.calls);
-  expect(calls.filter(command => command === 'get_anyterm_account')).toHaveLength(1);
+  expect(calls).not.toContain('get_anyterm_account');
   expect(calls).not.toContain('start_anyterm_sign_in');
+  expect(calls).not.toContain('sign_out_anyterm');
 });
 
 test('assistant stays hidden when no model provider is configured', async ({ page }) => {

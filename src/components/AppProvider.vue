@@ -13,7 +13,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { touchTerminal, usePlatform } from '@/composables/usePlatform';
 import { accountRequest } from '@/mobile/account';
-import { refreshAccount } from '@/common/account';
+import { PLATFORM_ACCOUNT_ENABLED, refreshAccount } from '@/common/account';
 import { refreshMcp } from '@/common/mcp';
 import { useAppStore } from '../store';
 
@@ -33,7 +33,7 @@ onMounted(async () => {
   }
 });
 onMounted(async () => {
-  if (!isTauri()) return;
+  if (!isTauri() || !PLATFORM_ACCOUNT_ENABLED) return;
   try {
     stopAccount = await listen('anyterm-account-changed', () => {
       void refreshAccount().catch(() => {});
