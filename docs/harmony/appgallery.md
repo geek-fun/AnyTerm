@@ -61,9 +61,9 @@ personal addresses, command history and credentials.
   including credential storage, recordings, transfers, optional assistant
   providers and data sent with user approval. If product-specific URLs are
   needed, update the native link targets and the listing together.
-- SSH, SFTP, remote desktops, the local vault, optional BYO AI providers
-  and local MCP work without a GEEKFUN login. Platform accounts, browser
-  sign-in and in-app purchases are disabled in current builds. No
+- SSH, SFTP, remote desktops, the local vault, optional AI providers you
+  configure and local MCP work without a GEEKFUN login. Platform accounts,
+  browser sign-in and in-app purchases are disabled in current builds. No
   `anyterm://auth` callback skill is registered, and the package checker
   verifies that the callback is absent.
 - Review the [feature checks](../../src-tauri/ohos/README.md#feature-checks)

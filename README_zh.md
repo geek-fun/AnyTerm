@@ -4,9 +4,9 @@
 
 # AnyTerm
 
-**面向开发者与 AI 智能体的原生远程工作空间，支持 macOS、Windows 和 Linux —— 在一个原生应用中统一管理 SSH、SFTP、RDP、VNC、监控与受控智能体访问。**
+**面向开发者与 AI 智能体的原生远程工作空间，支持 macOS、Windows 和 Linux：在一个原生应用中管理 SSH、SFTP、RDP、VNC、监控与受控智能体访问。**
 
-**隐私优先。您的数据，您的密钥。开源开放。**
+基于 Apache 2.0 开源。连接配置与凭据始终保存在您的设备上。
 
 [![Release](https://img.shields.io/github/v/release/geek-fun/AnyTerm?color=orange&label=release&logo=github)](https://github.com/geek-fun/AnyTerm/releases)
 [![Downloads](https://img.shields.io/github/downloads/geek-fun/AnyTerm/total?color=orange&logo=docusign)](https://github.com/geek-fun/AnyTerm/releases)
@@ -30,7 +30,7 @@
 
 ---
 
-AnyTerm 把所有 SSH 连接集中在一处，终端一键直达。主机和凭据只需保存一次，之后随时在标签页中打开，不必反复输入主机、用户名和密码。它基于 Tauri 和 Rust 构建，而非 Electron，是一个不捆绑 Chromium 的小巧原生应用。
+AnyTerm 将 SSH、SFTP、RDP 与 VNC 连接集中在一处，点一下即可打开终端或远程桌面。主机和凭据只需保存一次，之后随时在标签页中打开，不必反复输入地址、用户名和密码。应用基于 Tauri 和 Rust 构建，直接使用系统 WebView，不捆绑 Chromium。
 
 ## 安装
 
@@ -49,7 +49,7 @@ AnyTerm 把所有 SSH 连接集中在一处，终端一键直达。主机和凭�
   <img src="https://img.shields.io/badge/官网-geekfun.club-blue&logo=google-chrome&logoColor=white" alt="官网">
 </a>
 
-从最新的 Release 中下载对应平台的安装包：macOS 为 `.dmg`，Windows 为 `.exe` 或 `.msi`，Linux 为 `.AppImage` 或 `.deb`。
+从最新的 Release 下载对应平台的安装包：macOS 为 `.dmg`，Windows 为 `.exe` 或 `.msi`，Linux 为 `.AppImage`、`.deb` 或 `.rpm`。
 
 ## 核心功能
 
@@ -57,43 +57,25 @@ AnyTerm 把所有 SSH 连接集中在一处，终端一键直达。主机和凭�
 
 ### 主机与多协议连接
 
-- **一台主机，多条独立连接** —— 在**主机（Hosts）**中保存一次设备，即可在同一表单中独立添加 **SSH · 终端**、**RDP · 远程桌面** 和 **VNC · 屏幕共享**（支持同一协议下多个账户）
+- 在**主机（Hosts）**中保存一次设备，即可在同一表单中分别添加 **SSH · 终端**、**RDP · 远程桌面** 和 **VNC · 屏幕共享**（支持同一协议下多个账户）。
 - **主机卡片**显示地址、操作系统、环境、标签和连接状态。SSH 连接或测试成功后，AnyTerm 通过独立通道执行只读查询，识别系统和可用的版本信息。RDP 可在登录时识别平台，VNC 沿用主机已有信息。识别成功后显示系统图标。搜索支持系统名称和所有标签。
 - **从卡片连接**可直接打开 SSH、RDP 或 VNC。同一协议有多个账号或会话时可选择目标。点击主机名可查看详情，无需连接。
-- **统一会话与混合分屏** —— 在单标签栏和可调比例分屏树中同时使用 SSH、本地终端、SFTP 文件、RDP 与 VNC，支持交换、跨标签移动、最大化与独立标签恢复而不断开连接
+- 在单标签栏和可调比例分屏树中同时使用 SSH、本地终端、SFTP 文件、RDP 与 VNC，支持交换面板、跨标签移动、最大化与独立标签恢复而不断开连接。
 
 ### 会话、文件与远程桌面
 
-- **明确的目标可见性** —— 每个终端、SFTP 文件面板、监控和助手审批均展示真实账户、环境、目标端点与路由；当终端跳至网关后方主机或容器时，文件面板自动暂停目录跟随并提示确认真实目标
-- **原生只读与桌面窗口模式** —— 远程桌面支持在原生层强制执行的**仅查看（View only）**模式、本地接管保护（不自动抢占控制权）、置顶**迷你窗口**、**独立窗口**、**多显示器独立窗口**、外接屏失联恢复、轻量诊断指标（延迟/传输速率/帧率）以及不中断桌面的同主机 SSH/文件/监控快捷入口
+- 每个终端、SFTP 文件面板、监控和助手审批都标明真实账户、环境、目标端点与路由。当终端跳至网关后方主机或容器时，文件面板会自动暂停目录跟随，并在写入前提示核对目标。
+- 远程桌面支持在原生层强制执行的**仅查看（View only）**模式、本地接管保护（不自动抢占控制权）、置顶**迷你窗口**、**独立窗口**、**多显示器独立窗口**、外接屏失联恢复、轻量诊断指标（延迟、传输速率、帧率），以及不中断桌面的同主机 SSH、文件和监控快捷入口。
 
-### 凭据
+### 凭据、外观与跨平台
 
-- **命名凭据** —— 将 SSH 密钥对或用户名/密码保存为命名的 Secret
-- **一处修改** —— 打开 Secret 即可更新；连接只引用 Secret，而不复制其内容
-
-### 主题与语言
-
-- **主题** —— 浅色、深色或跟随操作系统
-- **语言** —— English 与简体中文，也可跟随系统语言
-
-### 轻量与原生
-
-基于 Rust + Tauri 构建 —— 没有 Electron，也不捆绑 Chromium。AnyTerm 使用系统 WebView，以小巧的原生安装包覆盖 macOS、Windows 和 Linux。
-
-### 跨平台
-
-- **macOS** —— `.dmg` 安装包
-- **Windows** —— `.exe` 与 `.msi` 安装包
-- **Linux** —— `.AppImage` 与 `.deb` 安装包
+- 将 SSH 密钥对、密码、密钥口令或一次性验证码种子保存为命名凭据。连接只引用凭据，修改一处即可在所有关联连接生效。
+- 支持浅色、深色或跟随系统外观，界面提供 English、简体中文或跟随系统语言。
+- 基于 Tauri 与 Rust 构建，使用系统 WebView，不捆绑 Chromium。桌面安装包支持 macOS（`.dmg`）、Windows（`.exe`、`.msi`）与 Linux（`.AppImage`、`.deb`、`.rpm`）。
 
 ### 隐私与安全
 
-- **无遥测** —— AnyTerm 不会向外部上报任何数据
-- **本地存储** —— 连接与凭据只保存在您的设备上
-- **直连** —— AnyTerm 只连接您配置的 SSH 主机
-
-凭据在磁盘上的存储方式请参阅下方的常见问题。
+AnyTerm 不收集遥测数据。连接配置与加密凭据保存在本机，会话直接连接您配置的远程主机和可选 AI 模型服务。凭据在磁盘上的存储方式请参阅下方常见问题。
 
 ## 开发
 
