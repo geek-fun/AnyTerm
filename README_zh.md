@@ -53,7 +53,7 @@ AnyTerm 把所有 SSH 连接集中在一处，终端一键直达。主机和凭�
 
 ## 核心功能
 
-使用全部受支持的功能无需登录 GEEKFUN 或购买订阅。可在**设置 → 账户**中管理账户。远程主机和模型服务仍可能要求各自的凭据。
+使用全部受支持的功能无需登录 GEEKFUN 或购买订阅。当前版本未启用平台账号、订阅与云同步。远程主机和可选 AI 模型服务可能要求各自的凭据。
 
 ### 主机与多协议连接
 
@@ -97,7 +97,7 @@ AnyTerm 把所有 SSH 连接集中在一处，终端一键直达。主机和凭�
 
 ## 开发
 
-AnyTerm 基于 [Tauri v2](https://v2.tauri.org/)（Rust）、Vue 3 + TypeScript、[Naive UI](https://www.naiveui.com/)、[xterm.js](https://xtermjs.org/) 和 Pinia 构建。
+AnyTerm 基于 [Tauri v2](https://v2.tauri.org/)（Rust）、Vue 3 + TypeScript、[shadcn-vue](https://www.shadcn-vue.com/) / [Radix Vue](https://www.radix-vue.com/)、[UnoCSS](https://unocss.dev/)、[xterm.js](https://xtermjs.org/) 和 Pinia 构建。
 
 ### 环境要求
 
@@ -152,7 +152,7 @@ npm run tauri build   # 构建当前平台的安装包
 |------|------|
 | 框架 | [Tauri v2](https://v2.tauri.org/)（Rust） |
 | 前端 | [Vue 3](https://vuejs.org/) + [TypeScript](https://www.typescriptlang.org/) |
-| UI | [Naive UI](https://www.naiveui.com/) |
+| UI | [shadcn-vue](https://www.shadcn-vue.com/) / [Radix Vue](https://www.radix-vue.com/) + [UnoCSS](https://unocss.dev/) |
 | 终端 | [xterm.js](https://xtermjs.org/) |
 | 状态管理 | [Pinia](https://pinia.vuejs.org/) |
 | 国际化 | [vue-i18n](https://vue-i18n.intlify.dev/) |
@@ -168,7 +168,7 @@ npm run tauri build   # 构建当前平台的安装包
 <details>
 <summary><strong>AnyTerm 会上报数据吗？</strong></summary>
 
-不会。AnyTerm 不收集任何遥测数据，也不检查更新。它只连接您配置的 SSH 主机，连接与凭据始终保存在您的设备上。
+不会。AnyTerm 不收集任何遥测数据。桌面端更新检查默认关闭，仅在您在**设置 → 关于**中主动开启后才会检查。它只连接您配置的远程主机和可选 AI 模型服务，连接与凭据始终保存在您的设备上。
 </details>
 
 <details>

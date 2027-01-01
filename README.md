@@ -53,7 +53,7 @@ Grab the installer for your platform from the latest release: a `.dmg` on macOS,
 
 ## Key Features
 
-All supported features are available without signing in to GEEKFUN or purchasing a subscription. Account management is optional under **Settings → Account**. Your remote hosts and model providers may require their own credentials.
+All supported features are available without signing in to GEEKFUN or purchasing a subscription. Platform accounts, subscriptions, and cloud sync are not enabled in current releases. Your remote hosts and optional AI model providers may require their own credentials.
 
 ### Hosts & Connections
 
@@ -125,7 +125,7 @@ See the FAQ for how credentials are stored on disk.
 
 ## Development
 
-AnyTerm is built with [Tauri v2](https://v2.tauri.org/) (Rust), Vue 3 + TypeScript, [Naive UI](https://www.naiveui.com/), [xterm.js](https://xtermjs.org/) and Pinia.
+AnyTerm is built with [Tauri v2](https://v2.tauri.org/) (Rust), Vue 3 + TypeScript, [shadcn-vue](https://www.shadcn-vue.com/) / [Radix Vue](https://www.radix-vue.com/), [UnoCSS](https://unocss.dev/), [xterm.js](https://xtermjs.org/) and Pinia.
 
 ### Prerequisites
 
@@ -192,7 +192,7 @@ For HarmonyOS on ARM64 PCs, phones and tablets, follow the
 |-------|------------|
 | Framework | [Tauri v2](https://v2.tauri.org/) (Rust) |
 | Frontend | [Vue 3](https://vuejs.org/) + [TypeScript](https://www.typescriptlang.org/) |
-| UI | [Naive UI](https://www.naiveui.com/) |
+| UI | [shadcn-vue](https://www.shadcn-vue.com/) / [Radix Vue](https://www.radix-vue.com/) + [UnoCSS](https://unocss.dev/) |
 | Terminal | [xterm.js](https://xtermjs.org/) |
 | State | [Pinia](https://pinia.vuejs.org/) |
 | i18n | [vue-i18n](https://vue-i18n.intlify.dev/) |
@@ -208,7 +208,7 @@ Yes. AnyTerm is free and open source under the Apache 2.0 license.
 <details>
 <summary><strong>Does AnyTerm phone home?</strong></summary>
 
-No. AnyTerm collects no telemetry and makes no update checks. It connects only to the SSH hosts you configure, and your connections and credentials stay on your machine.
+No. AnyTerm collects no telemetry. Desktop update checks are off by default and run only if you enable them in **Settings → About**. It connects only to the remote hosts and optional AI model providers you configure, and your connections and credentials stay on your machine.
 </details>
 
 <details>

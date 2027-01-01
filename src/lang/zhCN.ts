@@ -1586,6 +1586,7 @@ export const zhCN = {
     version: '版本',
     license: '许可证',
     repository: '源代码仓库',
+    legal: '法律信息',
   },
   updates: {
     heading: '启动时检查更新',

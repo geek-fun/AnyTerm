@@ -10,7 +10,6 @@ export interface HostBridge {
   setTitleButtonArea(width: number, height: number): void
   setTitleThemeCallback(callback: ((dark: boolean) => void) | null): void
   handleBack(): boolean
-  onAccountLink(value: string): void
   onBackground(): void
   onForeground(): void
   onFileDrag(x: number, y: number, action: string, paths: string[]): void

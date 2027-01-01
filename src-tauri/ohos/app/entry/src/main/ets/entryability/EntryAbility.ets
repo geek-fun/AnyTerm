@@ -91,10 +91,6 @@ export default class EntryAbility extends NativeAbility {
     this.mainWindow = undefined
   }
 
-  onNewWant(want: Want): void {
-    if (want.uri?.startsWith('anyterm://auth')) this.bridge?.onAccountLink(want.uri)
-  }
-
   onBackground(): void {
     this.bridge?.onBackground()
   }

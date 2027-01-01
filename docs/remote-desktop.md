@@ -1,6 +1,6 @@
 # Remote desktop
 
-Use VNC and RDP without a GEEKFUN account or subscription. Authenticate to the remote host and verify its identity before granting access. Signing out of GEEKFUN leaves active desktops connected.
+Use VNC and RDP without a GEEKFUN account or subscription. Authenticate to the remote host and verify its identity before granting access.
 
 ## Connect
 
@@ -85,6 +85,6 @@ For the extended RDP fixture, set `ANYTERM_TEST_RDP_MEDIA=1`. The server must re
 
 ### Release checks
 
-The local RDP server exercises protocol integration. Windows interoperability remains a release check. Use an authorized Windows desktop and Windows Server with NLA enabled to verify local and domain sign-in, invalid credentials, certificate rotation, graphics after lock and unlock, keyboard layouts, clipboard policy, direct and SSH connections, reconnect and long-running sessions. Repeat native input, scaling and focus checks in packaged macOS, Windows and Linux builds. Test while signed out and with the account service unavailable. Sign out during an active session and verify the desktop stays connected.
+The local RDP server exercises protocol integration. Windows interoperability remains a release check. Use an authorized Windows desktop and Windows Server with NLA enabled to verify local and domain sign-in, invalid credentials, certificate rotation, graphics after lock and unlock, keyboard layouts, clipboard policy, direct and SSH connections, reconnect and long-running sessions. Repeat native input, scaling and focus checks in packaged macOS, Windows and Linux builds. Confirm all remote desktop workflows work standalone with no external account service configured.
 
 Confirm the RSA-AES security methods with deployed VNC server versions. Exercise two dissimilar physical monitors, microphone permission denial and restart, audio quality, read/write/delete inside an isolated shared folder, file clipboard policies in both directions, and recovery after a network interruption. Check that the remote computer loses microphone and drive access on disconnect.

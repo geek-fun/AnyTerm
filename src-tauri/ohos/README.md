@@ -40,9 +40,12 @@ stay out of desktop and mobile dependency resolution. The SDK supplies the
 archiver and linker for native dependencies, including libsodium.
 
 Use a numeric `X.Y.Z` version for HAP and APP builds. The package code is
-`X * 10000 + Y * 100 + Z`, so each of the last two components must fit in
-two digits. The build and package checker reject prerelease suffixes to
-avoid assigning the same code to a prerelease and its final release.
+`(X * 10000 + Y * 100 + Z) * 100 + build`, where `build` is taken from
+`ANYTERM_OHOS_BUILD` (default `1`, integer `1..99`), so each of the last two
+version components must fit in two digits. Increment `ANYTERM_OHOS_BUILD`
+for HarmonyOS resubmissions without bumping `package.json`. The build and
+package checker reject prerelease suffixes to avoid assigning the same code
+to a prerelease and its final release.
 
 Open [app](app) in DevEco Studio after the first build. The entry module
 enables DOM storage, child windows and file drops in the local copy of the
@@ -124,7 +127,7 @@ tokens, passwords or real host details in screenshots or logs.
 | Display and input | Keep the IME open across Send text and Enter. Back dismisses the keyboard or overlay before exiting full screen. Verify the lock screen covers full-screen sessions. Check clipboard opt-in and explicit text sends. |
 | RDP resources | Test playback, microphone permission denial and mute. Send files through the document picker. Confirm each received file's destination. On a PC test folder selection, drive access and release on disconnect. |
 | SSH workspace | Check jump hosts, forwarding, session splits, snippets, search, recording, file transfer, monitoring and foreground recovery against a Linux fixture. |
-| Assistant and account | Test provider settings, optional browser login, logout and approval, denial and cancellation of an operation on the selected host. Check audit export and redaction. |
+| Assistant and privacy | Test provider settings and approval, denial and cancellation of an operation on the selected host. Check audit export and redaction. Confirm Settings shows no platform account section and **Settings → About** opens Privacy Policy and Terms of Service. |
 
 HarmonyOS uses a document grant for each private key file login. Import a key
 into the encrypted vault for unattended reconnects. The native bridge keeps

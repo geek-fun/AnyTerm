@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { delimiter, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
+import { computeOhosVersionCode } from './ohos-version.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const native = join(root, 'src-tauri');
@@ -80,12 +81,7 @@ const run = (cmd, args, cwd, environment = env) => {
 
 const assemble = () => {
   const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d?)\.(0|[1-9]\d?)$/.test(version))
-    throw new Error('HarmonyOS packages require X.Y.Z with minor and patch in 0..99');
-  const [major, minor, patch] = version.split('.').map(Number);
-  const versionCode = major * 10000 + minor * 100 + patch;
-  if (versionCode < 1 || versionCode > 0x7fffffff)
-    throw new Error(`HarmonyOS version code out of range for ${version}`);
+  const { versionCode } = computeOhosVersionCode(version, process.env.ANYTERM_OHOS_BUILD);
 
   const host = join(project, 'app');
   const media = join(host, 'AppScope', 'resources', 'base', 'media');

@@ -1667,6 +1667,7 @@ export const enUS = {
     version: 'Version',
     license: 'License',
     repository: 'Source repository',
+    legal: 'Legal',
   },
   updates: {
     heading: 'Check for updates at startup',
