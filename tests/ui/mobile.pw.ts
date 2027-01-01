@@ -1283,3 +1283,47 @@ test('compact host keeps SSH, RDP and VNC drafts together with protocol-specific
   await expect(card.getByRole('button', { name: /VNC/ })).toBeVisible();
   await expect(card.getByRole('button', { name: /RDP/ })).toBeVisible();
 });
+
+test('mobile About opens exact repository and legal links with pending and failure states', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await launch(page);
+  await page.locator('.sidebar-footer a').tap();
+  await page.getByRole('link', { name: 'About', exact: true }).tap();
+  await expect(page.getByRole('button', { name: 'Check now' })).toHaveCount(0);
+
+  const privacy = page.getByRole('button', { name: 'Privacy Policy' });
+  await expect(privacy).toBeVisible();
+  await page.evaluate(() => window.anytermFixture.defer('plugin:opener|open_url'));
+  const initial = await privacy.boundingBox();
+  await privacy.tap();
+  await expect(privacy).toHaveAttribute('aria-busy', 'true');
+  await expect(privacy).toBeDisabled();
+  expect(await privacy.boundingBox()).toEqual(initial);
+  await expect(privacy.locator('svg')).toHaveCSS('animation-name', 'none');
+  await page.evaluate(() => window.anytermFixture.settle('plugin:opener|open_url', 'unavailable'));
+  await expect(page.getByRole('alert')).toHaveText('Could not open this link.');
+  await privacy.tap();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'GitHub' }).tap();
+  await page.getByRole('link', { name: 'General', exact: true }).tap();
+  await page.getByRole('combobox', { name: 'Language' }).tap();
+  await page.getByRole('option', { name: '简体中文' }).tap();
+  await page.getByRole('link', { name: '关于', exact: true }).tap();
+  await expect(page.getByRole('button', { name: '隐私政策' })).toBeVisible();
+  await page.getByRole('button', { name: '服务条款' }).tap();
+
+  const opened = await page.evaluate(() =>
+    window.anytermFixture.arguments
+      .filter(([name]) => name === 'plugin:opener|open_url')
+      .map(([, args]) => (args as { url?: string })?.url),
+  );
+  expect(opened).toEqual([
+    'https://console.geekfun.club/legal/privacy',
+    'https://console.geekfun.club/legal/privacy',
+    'https://github.com/geek-fun/AnyTerm',
+    'https://console.geekfun.club/legal/terms',
+  ]);
+});

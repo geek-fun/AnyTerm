@@ -1,6 +1,6 @@
 # AnyTerm mobile development
 
-The iOS target serves iPhone and iPad. Android uses the same Vue workspace and Rust SSH backend. See [touch layouts](../DESIGN.md#touch-layouts) for interaction rules.
+The iOS target serves iPhone and iPad. Android uses the same Vue workspace and Rust SSH, SFTP, RDP and VNC backends. See [touch layouts](../DESIGN.md#touch-layouts) for interaction rules.
 
 ## Build a local debug package
 
@@ -22,7 +22,7 @@ npm run android -- init --ci
 npm run android -- build --debug --apk --target aarch64 --ci
 ```
 
-Use a distinct application identifier and a test host for temporary device checks. Keep signing keys and provisioning profiles outside version control. Only enable Apple sign-in after configuring the matching app entitlement and the `GEEKFUNAppleSignIn` flag. On iOS, AnyTerm enables Google sign-in only when Apple sign-in is enabled and the reverse Google client ID is registered as a URL scheme. Android requires a registered package and signing certificate. Provider availability depends on the service configuration. Keep client secrets on the server.
+Use a distinct application identifier and a test host for temporary device checks. Keep signing keys and provisioning profiles outside version control. Platform accounts, OAuth sign-in, cloud sync and in-app purchases are disabled in current builds; all supported local workspace features work without signing in.
 
 ## Verify the workspace
 
@@ -37,6 +37,7 @@ Run `npm run test:ci`, `npm run test:ui` and `cargo test --manifest-path src-tau
 - Check the on-screen keyboard, a hardware keyboard, IME composition, long-press selection, multiline paste cancellation, landscape rotation, split view and terminal resizing. Verify each remote PTY receives the new dimensions.
 - Choose files through the system picker. Verify transfers, retry and export with local and cloud providers. Document grants stay native. After a restart a paused transfer may prompt for a document again. Terminal protocols that normally save into a directory prompt for each incoming file.
 - Confirm SSH works without an Assistant provider. Verify scoped Assistant actions, denial, revocation and audit history with a configured test provider.
-- Use test accounts for sign-in, recovery, account linking and merging, device replacement, revocation and deletion. Verify store purchases and restoration separately before distribution.
+- Verify direct and SSH-tunneled RDP and VNC connections on devices, including certificate or RSA-AES key verification, touch and hardware keyboard input, view-only mode and reconnect.
+- Confirm that no platform account UI, automatic sign-in request or device activation runs on cold launch, in Settings or on foreground resume, and that **Settings → About** opens the Privacy Policy and Terms of Service links.
 
-Local shells, remote desktop, the local MCP server and the desktop updater are desktop-only. A debug build does not establish store readiness.
+On iOS and Android, local shells, the local MCP server, the desktop updater, multi-monitor spanning, RDP audio/microphone redirection, shared local folders and RDP file clipboard transfers are not available (see [HarmonyOS](../src-tauri/ohos/README.md) for HarmonyOS-specific capabilities). A debug build does not establish store readiness.

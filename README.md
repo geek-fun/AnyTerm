@@ -4,9 +4,9 @@
 
 # AnyTerm
 
-**Unified remote workspace for developers and AI agents on macOS, Windows, and Linux — SSH, SFTP, RDP, VNC, monitoring, and scoped agent access in one native app.**
+**Native remote workspace for developers and AI agents on macOS, Windows, and Linux: SSH, SFTP, RDP, VNC, monitoring, and scoped agent access in one app.**
 
-**Privacy-first. Your data, your keys. Open source.**
+Open source under Apache 2.0. Your connections and credentials stay on your machine.
 
 [![Release](https://img.shields.io/github/v/release/geek-fun/AnyTerm?color=orange&label=release&logo=github)](https://github.com/geek-fun/AnyTerm/releases)
 [![Downloads](https://img.shields.io/github/downloads/geek-fun/AnyTerm/total?color=orange&logo=docusign)](https://github.com/geek-fun/AnyTerm/releases)
@@ -30,7 +30,7 @@ English · [简体中文](README_zh.md)
 
 ---
 
-AnyTerm keeps your SSH connections in one place and puts a terminal one click away. Save a host once, together with its credentials, and open it in a tab whenever you need it — no more retyping hosts, users and passwords. Built with Tauri and Rust rather than Electron, it ships as a small native app with no bundled Chromium.
+AnyTerm keeps your SSH, SFTP, RDP, and VNC connections in one place so a terminal or remote desktop is one click away. Save a host and its credentials once, then open it in a tab whenever you need it without retyping addresses, users, or passwords. Built with Tauri and Rust, it uses the system webview and ships as a small native package with no bundled Chromium.
 
 ## Installation
 
@@ -49,18 +49,18 @@ AnyTerm keeps your SSH connections in one place and puts a terminal one click aw
   <img src="https://img.shields.io/badge/Website-geekfun.club-blue&logo=google-chrome&logoColor=white" alt="Website">
 </a>
 
-Grab the installer for your platform from the latest release: a `.dmg` on macOS, an `.exe` or `.msi` on Windows, and an `.AppImage` or `.deb` on Linux.
+Grab the installer for your platform from the latest release: a `.dmg` on macOS, an `.exe` or `.msi` on Windows, and an `.AppImage`, `.deb`, or `.rpm` on Linux.
 
 ## Key Features
 
-All supported features are available without signing in to GEEKFUN or purchasing a subscription. Account management is optional under **Settings → Account**. Your remote hosts and model providers may require their own credentials.
+All supported features are available without signing in to GEEKFUN or purchasing a subscription. Platform accounts, subscriptions, and cloud sync are not enabled in current releases. Your remote hosts and optional AI model providers may require their own credentials.
 
 ### Hosts & Connections
 
-- **One machine, multiple connections** — save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host)
+- Save each logical host once in **Hosts**, then add independent **SSH · Terminal**, **RDP · Remote desktop**, and **VNC · Screen sharing** connections (including multiple SSH accounts per host).
 - **Host cards** show the address, operating system, environment, tags and current session status. AnyTerm detects the system and available version on successful SSH connections and tests using a separate channel for read-only queries. RDP can report the platform during sign-in. VNC shares the host’s existing system information. The system logo replaces the fallback icon when recognized. Search finds hosts by system and tags, including labels hidden behind a count.
 - **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
-- **Global tabs & mixed splits** — work across SSH, local shells, SFTP Files, RDP, and VNC in a shared tab strip across pages and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`) with swap, move between tabs, maximize, and detach without disconnecting
+- Work across SSH, local shells, SFTP Files, RDP, and VNC in a shared tab strip and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`). You can swap panes, move them between tabs, maximize them, or detach them without disconnecting.
 
 Use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
 
@@ -70,7 +70,7 @@ Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **
 
 ### Sessions & Terminal
 
-- **xterm.js terminal & SFTP target safety** — every pane identifies its effective account, environment, endpoint, and route; SFTP Files always displays its actual file destination and warns on shell gateway/container mismatch before writes
+- Every xterm.js terminal and SFTP pane identifies its active account, environment, endpoint, and route. SFTP Files always displays its actual file destination and warns on shell gateway or container mismatches before writes.
 
 Open **Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
 
@@ -97,35 +97,23 @@ Choose an authentication method when adding or editing a host. New hosts default
 
 ### Secrets
 
-- **Named credentials** — keep SSH keys, passwords, key passphrases, and one-time code seeds in Keychains
-- **Edit in one place** — open a secret to update it; connections reference the secret rather than copying it
+Keep SSH keys, passwords, key passphrases, and one-time code seeds as named entries in Keychains. Connections reference a secret instead of copying it, so updating it in one place applies everywhere.
 
 ### Themes & Languages
 
-- **Themes** — light, dark, or follow the operating system
-- **Languages** — English and 简体中文, or follow your system language
+Switch between light, dark, or system appearance, and use English, 简体中文, or your system language.
 
-### Lightweight & Native
+### Lightweight & Cross-Platform
 
-Built with Rust + Tauri — no Electron, no bundled Chromium. AnyTerm uses the system webview and ships as a small native package across macOS, Windows, and Linux.
-
-### Cross-Platform
-
-- **macOS** — `.dmg` installer
-- **Windows** — `.exe` and `.msi` installers
-- **Linux** — `.AppImage` and `.deb` packages
+Built with Tauri and Rust using the system webview, with no Electron or bundled Chromium. Desktop installers are available for macOS (`.dmg`), Windows (`.exe`, `.msi`), and Linux (`.AppImage`, `.deb`, `.rpm`).
 
 ### Privacy & Security
 
-- **No telemetry** — AnyTerm does not phone home
-- **Local storage** — connections and credentials stay on your machine
-- **Direct connections** — SSH connects to the hosts you configure. Assistant requests go to the model provider you select.
-
-See the FAQ for how credentials are stored on disk.
+AnyTerm collects no telemetry. Your connections and encrypted credentials stay on your machine, and sessions connect directly to the remote hosts and optional AI model providers you configure. See the FAQ below for how credentials are stored on disk.
 
 ## Development
 
-AnyTerm is built with [Tauri v2](https://v2.tauri.org/) (Rust), Vue 3 + TypeScript, [Naive UI](https://www.naiveui.com/), [xterm.js](https://xtermjs.org/) and Pinia.
+AnyTerm is built with [Tauri v2](https://v2.tauri.org/) (Rust), Vue 3 + TypeScript, [shadcn-vue](https://www.shadcn-vue.com/) / [Radix Vue](https://www.radix-vue.com/), [UnoCSS](https://unocss.dev/), [xterm.js](https://xtermjs.org/) and Pinia.
 
 ### Prerequisites
 
@@ -192,7 +180,7 @@ For HarmonyOS on ARM64 PCs, phones and tablets, follow the
 |-------|------------|
 | Framework | [Tauri v2](https://v2.tauri.org/) (Rust) |
 | Frontend | [Vue 3](https://vuejs.org/) + [TypeScript](https://www.typescriptlang.org/) |
-| UI | [Naive UI](https://www.naiveui.com/) |
+| UI | [shadcn-vue](https://www.shadcn-vue.com/) / [Radix Vue](https://www.radix-vue.com/) + [UnoCSS](https://unocss.dev/) |
 | Terminal | [xterm.js](https://xtermjs.org/) |
 | State | [Pinia](https://pinia.vuejs.org/) |
 | i18n | [vue-i18n](https://vue-i18n.intlify.dev/) |
@@ -208,7 +196,7 @@ Yes. AnyTerm is free and open source under the Apache 2.0 license.
 <details>
 <summary><strong>Does AnyTerm phone home?</strong></summary>
 
-No. AnyTerm collects no telemetry and makes no update checks. It connects only to the SSH hosts you configure, and your connections and credentials stay on your machine.
+No. AnyTerm collects no telemetry. Desktop update checks are off by default and run only if you enable them in **Settings → About**. It connects only to the remote hosts and optional AI model providers you configure, and your connections and credentials stay on your machine.
 </details>
 
 <details>

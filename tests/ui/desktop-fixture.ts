@@ -2311,6 +2311,7 @@ export const installDesktopFixture = ({
           case 'set_ohos_presentation':
           case 'set_ohos_back_enabled':
           case 'open_ohos_link':
+          case 'plugin:opener|open_url':
             return;
           case 'plugin:app|register_listener':
             if (args.event === 'back-button') {

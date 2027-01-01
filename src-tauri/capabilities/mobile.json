@@ -7,6 +7,13 @@
     "store:default",
     "dialog:default",
     "notification:allow-is-permission-granted",
-    { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://github.com/geek-fun/AnyTerm" }] }
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://github.com/geek-fun/AnyTerm" },
+        { "url": "https://console.geekfun.club/legal/privacy" },
+        { "url": "https://console.geekfun.club/legal/terms" }
+      ]
+    }
   ]
 }

@@ -8,14 +8,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import android.content.Intent
 import android.net.Uri
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.lifecycleScope
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import kotlinx.coroutines.launch
 import android.os.Build
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
@@ -40,9 +32,6 @@ class AppearanceArgs { var dark: Boolean = false }
 
 @InvokeArg
 class SessionArgs { lateinit var value: String }
-
-@InvokeArg
-class ProviderArgs { lateinit var clientId: String }
 
 @InvokeArg
 class LegalArgs { lateinit var document: String }
@@ -191,21 +180,6 @@ class MobileAccountPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun google(invoke: Invoke) {
-        val client = invoke.parseArgs(ProviderArgs::class.java).clientId
-        (host as LifecycleOwner).lifecycleScope.launch {
-            try {
-                val option = GetSignInWithGoogleOption.Builder(client).build()
-                val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-                val result = CredentialManager.create(host).getCredential(context = host, request = request)
-                val credential = result.credential
-                if (credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    invoke.reject("Invalid credential"); return@launch
-                }
-                val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                invoke.resolve(JSObject().apply { put("idToken", idToken) })
-            } catch (_: GetCredentialCancellationException) {
-                invoke.resolve(JSObject().apply { put("cancelled", true) })
-            } catch (_: Exception) { invoke.reject("Google unavailable") }
-        }
+        invoke.reject("Google sign-in disabled")
     }
 }

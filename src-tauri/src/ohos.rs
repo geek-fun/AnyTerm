@@ -307,6 +307,9 @@ pub(crate) async fn account_asset(name: &str, operation: Asset<'_>) -> Result<St
 // Only an active login can consume the one-time state. Never forward URLs to ArkWeb.
 #[napi_derive_ohos::napi]
 pub fn on_account_link(value: String) {
+    if !crate::account::PLATFORM_ACCOUNT_ENABLED {
+        return;
+    }
     if let (Some(app), Ok(url)) = (APP.get(), reqwest::Url::parse(&value)) {
         tauri::async_runtime::spawn(crate::account::finish_sign_in(app.clone(), url));
     }

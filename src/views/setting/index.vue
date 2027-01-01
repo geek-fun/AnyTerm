@@ -124,20 +124,23 @@
             <ArrowUpRight v-else :size="16" aria-hidden="true" />
           </Button>
         </div>
-        <div v-if="isOhos" class="setting-row">
-          <Button
-            v-for="target in legalLinks"
-            :key="target"
-            variant="outline"
-            class="gap-1.5"
-            :aria-disabled="!!openingLink"
-            :pending="openingLink === target"
-            @click="openLink(target)"
-          >
-            {{ $t('mobileAccount.' + target) }}
-            <Spinner v-if="openingLink === target" size="sm" />
-            <ArrowUpRight v-else :size="16" aria-hidden="true" />
-          </Button>
+        <div class="setting-row">
+          <h3>{{ $t('setting.legal') }}</h3>
+          <div class="setting-actions">
+            <Button
+              v-for="target in legalLinks"
+              :key="target"
+              variant="outline"
+              class="gap-1.5"
+              :aria-disabled="!!openingLink"
+              :pending="openingLink === target"
+              @click="openLink(target)"
+            >
+              {{ $t('mobileAccount.' + target) }}
+              <Spinner v-if="openingLink === target" size="sm" />
+              <ArrowUpRight v-else :size="16" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
         <p v-if="linkFailed" class="page-notice" role="alert">{{ $t('setting.linkFailed') }}</p>
       </template>
@@ -281,6 +284,11 @@ function setLanguage(value: unknown) {
 
 const legalLinks = ['privacy', 'terms'] as const;
 type AboutLink = 'repository' | (typeof legalLinks)[number];
+const aboutUrls: Record<AboutLink, string> = {
+  repository: 'https://github.com/geek-fun/AnyTerm',
+  privacy: 'https://console.geekfun.club/legal/privacy',
+  terms: 'https://console.geekfun.club/legal/terms',
+};
 const openingLink = ref<AboutLink>();
 const linkFailed = ref(false);
 const openLink = async (target: AboutLink) => {
@@ -289,7 +297,7 @@ const openLink = async (target: AboutLink) => {
   linkFailed.value = false;
   try {
     if (isOhos) await invoke('open_ohos_link', { target });
-    else await openUrl('https://github.com/geek-fun/AnyTerm');
+    else await openUrl(aboutUrls[target]);
   } catch {
     linkFailed.value = true;
   } finally {
@@ -412,6 +420,12 @@ const openLink = async (target: AboutLink) => {
 
 .setting-row p {
   font-size: 13px;
+}
+
+.setting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .language-select {

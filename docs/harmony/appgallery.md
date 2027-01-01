@@ -6,8 +6,12 @@
    produce a debug HAP. Check that the intended AppGallery record matches
    the bundle name in the generated `AppScope/app.json5`. The build reads
    `club.geekfun.anyterm` from the Tauri configuration and the version name
-   from `package.json`. The version code is `major * 10000 + minor * 100 + patch`.
-   Compare the code with the last submitted build before an update.
+   from `package.json`. The version code is
+   `(major * 10000 + minor * 100 + patch) * 100 + build`, where `build`
+   comes from `ANYTERM_OHOS_BUILD` (default `1`, `1..99`). Increment
+   `ANYTERM_OHOS_BUILD` for HarmonyOS resubmissions without bumping
+   `package.json`, and compare the code with the last submitted build before
+   an update.
 2. Open `src-tauri/ohos/app` in DevEco Studio. Configure the default product
    with the AnyTerm release certificate, profile and keystore. The first build
    copies the template to the ignored `build-profile.json5`. Subsequent builds
@@ -47,8 +51,7 @@ personal addresses, command history and credentials.
   The optional `ohos.permission.MICROPHONE` grant is requested when connecting
   to an RDP session with input redirection selected. Test permission denial,
   mute, view-only mode and backgrounding. Never use real audio in a screenshot.
-  Asset Store holds the device wrapping key for Standard mode and the optional
-  account refresh credential under separate aliases. Test manual
+  Asset Store holds the device wrapping key for Standard mode. Test manual
   unlock and recovery independently of device unlock.
 - Notifications require user approval. Terminal paste accepts user-supplied
   text through ArkWeb. The app does not request privileged clipboard reads.
@@ -58,10 +61,11 @@ personal addresses, command history and credentials.
   including credential storage, recordings, transfers, optional assistant
   providers and data sent with user approval. If product-specific URLs are
   needed, update the native link targets and the listing together.
-- SSH, SFTP, remote desktops and the vault work without a GEEKFUN login.
-  The optional browser sign-in returns to `anyterm://auth`. Verify the return
-  link with a test account, renewal after restart, logout and rejected stale
-  callbacks before advertising sign-in. No purchase flow is included.
+- SSH, SFTP, remote desktops, the local vault, optional AI providers you
+  configure and local MCP work without a GEEKFUN login. Platform accounts,
+  browser sign-in and in-app purchases are disabled in current builds. No
+  `anyterm://auth` callback skill is registered, and the package checker
+  verifies that the callback is absent.
 - Review the [feature checks](../../src-tauri/ohos/README.md#feature-checks)
   with the target hardware. Describe the shell as sandboxed, the SSH agent as
   in-memory and MCP as local Streamable HTTP. Verify subwindow behavior and
@@ -75,13 +79,15 @@ package in place alongside the release archive. Run the following from the
 repository root and adjust the filenames for a signed build.
 
 ```sh
-npm run ohos -- app
-npm run ohos -- hap
+ANYTERM_OHOS_BUILD=1 npm run ohos -- app
+ANYTERM_OHOS_BUILD=1 npm run ohos -- hap
 host=src-tauri/ohos/app
 python3 scripts/check-ohos-package.py "$host/build/outputs/default/app-default-unsigned.app" \
-  --debug "$host/entry/build/default/outputs/default/entry-default-unsigned.hap"
+  --debug "$host/entry/build/default/outputs/default/entry-default-unsigned.hap" \
+  --build 1
 ```
 
 The check reads the nested HAP, validates the bundle, version, API levels,
-device families, permissions and return link, then compares the ARM64 library
-with the emulator build. Verify the release signature separately.
+device families, permissions and absence of any `anyterm://` callback skill,
+then compares the ARM64 library with the emulator build. Verify the release
+signature separately.
