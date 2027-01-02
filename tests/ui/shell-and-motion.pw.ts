@@ -65,6 +65,7 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   await expect(page.locator('.session-tabs')).toBeVisible();
   expect((await bar.boundingBox())?.height).toBe(40);
   expect((await bar.boundingBox())?.y).toBe(0);
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   const dockHeader = page.locator('.terminal-dock-header');
   await expect(dockHeader).toBeVisible();
   expect((await dockHeader.boundingBox())?.y).toBe(0);
@@ -76,7 +77,7 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   await expect(status).toHaveText('Connected');
   await expect(status).toHaveCSS('width', '6px');
   await page.getByRole('button', { name: 'Hide Assistant panel' }).click();
-  await expect(status).not.toHaveCSS('width', '6px');
+  await expect(status).toHaveCSS('width', '6px');
   await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   await expect(status).toHaveCSS('width', '6px');
   await page.setViewportSize({ width: 900, height: 600 });

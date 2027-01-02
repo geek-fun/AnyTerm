@@ -74,6 +74,14 @@ Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **
 
 Open **Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
 
+### Monitoring
+
+Open **Monitoring → Add hosts** to search saved SSH connections, choose accounts and start sampling. You can also choose **Monitor** on a host card. Select a row to inspect CPU, memory, root disk usage, network traffic, uptime and SSH latency. Collection requires Linux system metrics and permission to run read-only commands over SSH.
+
+Sampling continues across pages and while the desktop window is minimized. Use **Pause** for one connection or the entire watchlist. A locked vault, system sleep or mobile app suspension can interrupt collection. AnyTerm keeps up to 720 samples per connection in memory for charts covering the last hour. The watchlist survives a restart. Choose **Start monitoring** to resume.
+
+Open **Monitor** in a terminal for a live view of that SSH connection. Closing the panel leaves any running watchlist entry active.
+
 ### Remote desktop
 
 Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **New session → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.

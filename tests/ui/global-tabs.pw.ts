@@ -15,32 +15,31 @@ const open = async (page: Page) => {
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 };
 
-test('open tabs stay in the app bar across destinations without reconnecting or selecting a hidden workspace', async ({
+test('only the workspace renders tabs and every destination can return to the same live session', async ({
   page,
 }) => {
   await open(page);
   const tab = page.locator('header .session-tab-select');
   const input = page.locator('.xterm-helper-textarea');
   const terminal = await input.elementHandle();
-  const tabElement = await tab.elementHandle();
+  const picker = page.locator('#workspace-switcher');
   for (const name of ['Hosts', 'Monitoring', 'Agents', 'Settings']) {
     await page.getByRole('link', { name, exact: true }).click();
-    await expect(tab).toBeVisible();
-    await expect(tab).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('.session-tab-liquid-pill')).toBeHidden();
+    await expect(tab).toHaveCount(0);
+    await expect(page.locator('.session-tabs')).toHaveCount(0);
     await expect(input).toHaveCount(0);
-    expect(await tabElement!.evaluate(el => el.isConnected)).toBe(true);
-    const box = await tab.boundingBox();
-    await tab.hover();
+    await expect(picker).toBeVisible();
+    const box = await picker.boundingBox();
+    await picker.hover();
     await page.mouse.down();
     await expect
-      .poll(() => tab.evaluate(el => getComputedStyle(el, '::after').opacity))
+      .poll(() => picker.evaluate(el => getComputedStyle(el, '::after').opacity))
       .not.toBe('0');
-    expect(await tab.boundingBox()).toEqual(box);
-    await page.mouse.move(5, 400);
+    expect(await picker.boundingBox()).toEqual(box);
     await page.mouse.up();
-    await expect(tab).toHaveAttribute('aria-pressed', 'false');
-    await tab.press('Enter');
+    const item = page.locator('.picker-select');
+    await expect(item).toContainText('SSH');
+    await item.press('Enter');
     await expect(input).toBeFocused();
     await expect(tab).toHaveAttribute('aria-pressed', 'true');
     expect(await terminal!.evaluate(el => el.isConnected)).toBe(true);
@@ -71,22 +70,19 @@ test('closing a background tab stays on the current page until the final tab clo
   await expect(page.locator('.session-tab')).toHaveCount(2);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.locator('.settings-sidebar')).toBeVisible();
-  const close = page
-    .locator('.session-tab')
-    .filter({ hasText: 'Example host' })
-    .getByRole('button', { name: 'Close Example host' });
+  const picker = page.locator('#workspace-switcher');
+  await picker.click();
+  const close = page.getByRole('button', { name: 'Close Example host' });
   await page.evaluate(() => window.anytermFixture.defer('ssh_session_dependents'));
-  const bounds = await close.boundingBox();
   await close.press('Enter');
+  await expect.poll(() => calls(page, 'ssh_session_dependents')).toBe(1);
+  await picker.click();
   await expect(close).toBeDisabled();
-  expect(await close.boundingBox()).toEqual(bounds);
-  await page.keyboard.press('Enter');
-  expect(await calls(page, 'ssh_session_dependents')).toBe(1);
   await page.evaluate(() => window.anytermFixture.settle('ssh_session_dependents'));
-  await expect(page.locator('.session-tab')).toHaveCount(1);
+  await expect(page.locator('.picker-row')).toHaveCount(1);
   await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Settings');
   await expect.poll(() => calls(page, 'ssh_disconnect')).toBe(1);
-  await page.locator('.session-tab-close').click();
+  await page.locator('.picker-row button').last().click();
   await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Home');
   await expect(page.locator('#home-add-item')).toBeFocused();
   await expect(page.locator('.session-tab, #workspace-switcher, .terminal-page')).toHaveCount(0);
@@ -104,13 +100,16 @@ test('shared SSH close still asks for confirmation over Hosts and cancellation k
     window.anytermFixture.setMcpShared([args.args.sessionId]);
   });
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
-  const close = page.locator('.session-tab-close');
+  const picker = page.locator('#workspace-switcher');
+  await picker.click();
+  const close = page.locator('.picker-row button').last();
   await close.click();
   const dialog = page.getByRole('dialog', { name: 'Disconnect shared SSH transport?' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
-  await expect(close).toBeFocused();
+  await expect(picker).toBeFocused();
+  await picker.click();
   expect(await calls(page, 'ssh_disconnect')).toBe(0);
   await close.click();
   await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click();
@@ -151,7 +150,7 @@ test('quick SSH starts from the shell, preserves fields on a failed save and ope
   expect(await calls(page, 'save_host_record')).toBe(2);
 });
 
-test('compact desktop keeps global tabs and host search separate and restores keyboard focus', async ({
+test('compact desktop keeps the session switcher and host search separate and restores keyboard focus', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 920, height: 620 });
@@ -188,7 +187,8 @@ test('a late file attachment cannot recreate a workspace after its host tab clos
   await page.getByRole('button', { name: 'Open SFTP' }).click();
   await expect.poll(() => calls(page, 'sftp_attach')).toBe(1);
   await page.getByRole('link', { name: 'Monitoring', exact: true }).click();
-  await page.locator('.session-tab-close').click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-row button').last().click();
   await expect(page.locator('#home-add-item')).toBeFocused();
   await page.evaluate(() => window.anytermFixture.settle('sftp_attach'));
   await expect.poll(() => calls(page, 'sftp_detach')).toBe(1);
@@ -209,4 +209,20 @@ test('the command palette switches to an existing tab without opening a new sess
   await page.keyboard.press('Enter');
   await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
   expect(await calls(page, 'ssh_connect')).toBe(1);
+});
+
+test('a long list of sessions can be filtered and restored with the keyboard', async ({ page }) => {
+  await page.addInitScript(installDesktopFixture, { monitoringHosts: 4 });
+  await page.goto('/');
+  for (const name of ['Example host', 'Worker 1', 'Worker 2', 'Worker 3', 'Worker 4']) {
+    await page.getByRole('button', { name: 'Connect to ' + name, exact: true }).click();
+    await expect(page.locator('.session-tab[data-active=true]')).toContainText(name);
+    await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  }
+  await page.locator('#workspace-switcher').press('Enter');
+  await page.locator('.tab-picker').getByRole('searchbox').fill('worker 3');
+  await expect(page.locator('.picker-select')).toHaveCount(1);
+  await page.locator('.picker-select').press('Enter');
+  await expect(page.locator('.session-tab[data-active=true]')).toContainText('Worker 3');
+  expect(await calls(page, 'ssh_connect')).toBe(5);
 });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
-import { Activity } from 'lucide-vue-next';
+import { ScrollText } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -136,7 +136,7 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
         :title="activityLabel"
         class="relative"
       >
-        <Activity :size="16" aria-hidden="true" />
+        <ScrollText :size="16" aria-hidden="true" />
         <span v-if="runningCount" class="activity-count tabular-nums" aria-hidden="true">{{
           runningCount
         }}</span>
@@ -310,6 +310,7 @@ const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
               "
             >
               <option value="auto">{{ $t('continuity.auto') }}</option>
+              <option value="passive">{{ $t('continuity.passive') }}</option>
               <option value="bash">Bash 4.4+</option>
               <option value="zsh">Zsh</option>
               <option value="fish">Fish</option>

@@ -1,7 +1,5 @@
-import { isOhos } from '@/composables/usePlatform';
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useDebounceFn, useDocumentVisibility, useEventListener, useStorage } from '@vueuse/core';
+import { invoke } from '@tauri-apps/api/core';
+import { useStorage } from '@vueuse/core';
 import { defineStore } from 'pinia';
 import { ulid } from 'ulidx';
 import { createSshAuthentication } from '@/common/ssh';
@@ -58,26 +56,9 @@ export const useMonitoringStore = defineStore('monitoring', () => {
   const terminalInterval = useStorage('monitoring-terminal-interval', 5);
   const dashboardInterval = useStorage('monitoring-dashboard-interval', 10);
   const readings = shallowReactive<Record<string, Reading>>({});
-  const documentVisibility = useDocumentVisibility();
-  const nativeVisible = ref(true);
-  const windowVisible = computed(
-    () => documentVisibility.value === 'visible' && nativeVisible.value,
-  );
-  let nativeCheck = 0;
-  const refreshNativeVisibility = useDebounceFn(async () => {
-    // A native minimize or hide can precede the webview's visibility change.
-    if (!isTauri() || isOhos) return;
-    const check = ++nativeCheck;
-    try {
-      const window = getCurrentWindow();
-      const [visible, minimized] = await Promise.all([window.isVisible(), window.isMinimized()]);
-      if (check === nativeCheck) nativeVisible.value = visible && !minimized;
-    } catch {
-      if (check === nativeCheck) nativeVisible.value = true;
-    }
-  }, 100);
-  useEventListener(window, ['focus', 'blur'], refreshNativeVisibility);
-  watch(documentVisibility, refreshNativeVisibility);
+  // Only the watchlist persists. Opening the app must not initiate SSH logins.
+  const runningIds = ref<string[]>([]);
+  const selectedId = ref('');
 
   const targets: Record<Surface, MonitorTarget[]> = { terminal: [], dashboard: [] };
   const jobs = new Map<string, Job>();
@@ -192,9 +173,16 @@ export const useMonitoringStore = defineStore('monitoring', () => {
 
   const setTargets = (surface: Surface, next: MonitorTarget[]) => {
     targets[surface] = next;
-    const desired = new Map(
-      [...targets.dashboard, ...targets.terminal].map(target => [target.connectionId, target]),
-    );
+    const desired = new Map(targets.dashboard.map(target => [target.connectionId, target]));
+    for (const target of targets.terminal) {
+      const shared = desired.get(target.connectionId);
+      // The dashboard resolves a matching live transport on each poll. Keep its
+      // run (including the network baseline) when the terminal panel toggles.
+      desired.set(
+        target.connectionId,
+        shared ? { ...shared, interval: Math.min(shared.interval, target.interval) } : target,
+      );
+    }
     for (const job of jobs.values()) {
       const target = desired.get(job.id);
       if (!target || job.desired?.sessionId !== target.sessionId) stop(job);
@@ -228,7 +216,25 @@ export const useMonitoringStore = defineStore('monitoring', () => {
     pump();
   };
 
+  const pause = (id: string) => {
+    runningIds.value = runningIds.value.filter(active => active !== id);
+  };
+
+  const resetTarget = (id: string) => {
+    // Do not connect to a replacement endpoint or reuse the old host's history.
+    pause(id);
+    delete readings[id];
+  };
+
+  const startWatching = (ids: string[]) => {
+    if (!ids.length) return;
+    watched.value = [...new Set([...watched.value, ...ids])];
+    selectedId.value = ids[0];
+    runningIds.value = [...new Set([...runningIds.value, ...ids])];
+  };
+
   const unwatch = (id: string) => {
+    pause(id);
     watched.value = watched.value.filter(host => host !== id);
     if (!jobs.has(id)) delete readings[id];
   };
@@ -253,7 +259,11 @@ export const useMonitoringStore = defineStore('monitoring', () => {
     terminalInterval,
     dashboardInterval,
     readings,
-    windowVisible,
+    selectedId,
+    runningIds,
+    startWatching,
+    resetTarget,
+    pause,
     toggleWatch,
     unwatch,
     setTargets,

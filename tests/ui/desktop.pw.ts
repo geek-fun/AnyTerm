@@ -869,7 +869,8 @@ test('two desktops keep address, latency, controls and input with their own sess
   await expect(labBar).toContainText('41 ms');
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await expect(page.locator('.sidebar')).toHaveCSS('width', '178px');
-  await lab.locator('.session-tab-select').click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-select').filter({ hasText: 'Lab' }).click();
   await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
   await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
 });

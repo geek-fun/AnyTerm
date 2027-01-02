@@ -277,7 +277,13 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   // Protocols keep the same distinct silhouettes in the editor, cards and tabs.
   const rdp = row.locator('[data-protocol="rdp"] .protocol-symbol');
   await expect(rdp.locator('svg[fill="currentColor"]')).toBeVisible();
-  await expect(rdp.locator('.proto-dot')).toBeVisible();
+  await expect(rdp.locator('.proto-dot')).toHaveCount(0);
+  const statusColor = await row.locator('.host-status').evaluate(el => getComputedStyle(el).color);
+  for (const protocol of ['ssh', 'rdp']) {
+    const symbol = row.locator('[data-protocol="' + protocol + '"] .protocol-symbol svg');
+    await expect(symbol).toBeVisible();
+    await expect(symbol).toHaveCSS('color', statusColor);
+  }
   await expect(row.locator('[data-protocol="vnc"] .lucide-screen-share')).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
 
@@ -426,7 +432,22 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
       },
     ],
   });
+  await page.addInitScript(() =>
+    localStorage.setItem('monitoring-watched-hosts', '["conn-broken-ssh"]'),
+  );
   await page.goto('/');
+  await page.getByRole('link', { name: 'Monitoring', exact: true }).click();
+  await expect(page.locator('.fleet-status')).toHaveText('Needs repair');
+  await expect(page.locator('#monitoring-run')).toBeDisabled();
+  await expect(page.locator('.row-actions button').first()).toBeDisabled();
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await page.locator('#host-actions-host-broken').click();
+  await expect(page.getByRole('menuitem', { name: 'Monitor', exact: true })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  expect(await calls(page, 'ssh_monitor_start')).toHaveLength(0);
 
   // Broken route shows Needs repair and refuses direct fallback.
   const brokenRow = page.locator('.host-card', { hasText: 'Broken Route Server' });
@@ -868,7 +889,7 @@ test('regression 5 & 6: uncertain transfer confirmation, desktop windows & diagn
   await page.keyboard.press('ArrowRight');
   await expect(sep).toHaveAttribute('aria-valuenow', '55');
 
-  // Share active SSH session over MCP, then revoke from the Assistant scope strip.
+  // Share active SSH session over MCP, then revoke from the session header with the dock closed.
   const sshSessionId = await page.evaluate(() => {
     const connectCall = window.anytermFixture.arguments.find(([c]) => c === 'ssh_connect');
     return (connectCall?.[1] as { args: { sessionId: string } }).args.sessionId;

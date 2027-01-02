@@ -107,6 +107,7 @@ import { Button } from '@/components/ui/button';
 import { AppMainBar, LinuxResizeHandles } from '@/components/layout';
 import type { VaultStatus } from '@/common/vault';
 import VaultSetup from '@/views/setting/components/vault-setup.vue';
+import { useMonitoringStore } from '@/store/monitoringStore';
 import { useVaultStore } from '@/store/vaultStore';
 import {
   provideShellRightPane,
@@ -534,6 +535,23 @@ onMounted(() => {
   }
 });
 const vault = useVaultStore();
+const monitoring = useMonitoringStore();
+// The layout outlives routed views, including deactivated KeepAlive pages.
+const dashboardTargets = computed(() => {
+  if (vault.workspaceLocked || vault.status?.locked) return [];
+  const saved = new Set(
+    hostStore.connections.filter(host => !host.repairIssue).map(host => host.id),
+  );
+  const watched = new Set(monitoring.watched);
+  return monitoring.runningIds
+    .filter(id => saved.has(id) && watched.has(id))
+    .map(connectionId => ({ connectionId, interval: monitoring.dashboardInterval }));
+});
+watch(dashboardTargets, targets => monitoring.setTargets('dashboard', targets), {
+  immediate: true,
+  flush: 'sync',
+});
+onScopeDispose(() => monitoring.setTargets('dashboard', []));
 const showWorkspaceLock = computed(
   () => vault.workspaceLocked && route.name === 'Terminal' && sessions.tabs.length > 0,
 );

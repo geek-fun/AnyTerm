@@ -9,7 +9,7 @@ import {
   type TerminalShortcuts,
 } from '@/common/terminalShortcuts';
 export type ShellSettings = {
-  mode: 'auto' | 'off' | 'bash' | 'zsh' | 'fish' | 'pwsh';
+  mode: 'auto' | 'passive' | 'off' | 'bash' | 'zsh' | 'fish' | 'pwsh';
   highlight?: boolean;
   follow: boolean;
   discover: boolean;

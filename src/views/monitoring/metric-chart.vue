@@ -30,6 +30,7 @@ type Point = { at: number; value: number };
 const props = defineProps<{
   points: Point[];
   gap: number;
+  maximum?: number;
   from?: number;
   to?: number;
   grid?: boolean;
@@ -55,7 +56,8 @@ const x = (at: number) => {
   if (to <= from) return width.value - 2;
   return 2 + ((at - from) / (to - from)) * (width.value - 4);
 };
-const y = (value: number) => height.value - 2 - ((height.value - 4) * value) / 100;
+const y = (value: number) =>
+  height.value - 2 - ((height.value - 4) * value) / (props.maximum ?? 100);
 </script>
 
 <style scoped>

@@ -615,6 +615,7 @@ test('HarmonyOS PC keeps native title buttons clear on the active top row', asyn
   await expect(bar).toHaveCSS('height', '40px');
   await setButtons(132, 40);
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   await checkRow('.terminal-dock-header', 132);
   await page.setViewportSize({ width: 900, height: 650 });
   await checkRow('.terminal-dock-header', 132);

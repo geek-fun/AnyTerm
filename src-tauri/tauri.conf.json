@@ -14,6 +14,7 @@
     "windows": [
       {
         "fullscreen": false,
+        "backgroundThrottling": "disabled",
         "resizable": true,
         "title": "AnyTerm",
         "width": 1280,

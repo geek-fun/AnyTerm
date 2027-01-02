@@ -14,7 +14,10 @@ const MAX_OUTPUT: usize = 8192;
 
 // Only fixed, non-interactive commands run on a separate exec channel. Never feed
 // server output back to a shell or forward raw output to the UI.
-async fn query(handle: &Handle<ForwardingHandler>, command: &'static str) -> Option<String> {
+pub(crate) async fn query(
+    handle: &Handle<ForwardingHandler>,
+    command: &'static str,
+) -> Option<String> {
     let mut channel = handle.channel_open_session().await.ok()?;
     channel.exec(true, command).await.ok()?;
     channel.eof().await.ok()?;

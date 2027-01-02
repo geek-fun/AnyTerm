@@ -272,7 +272,7 @@ test.describe('tablet', () => {
     await expect(status).toHaveCSS('width', '6px');
     await expect(header.locator('.session-target-route')).toBeHidden();
     await page.setViewportSize({ width: 1180, height: 820 });
-    await expect(status).not.toHaveCSS('width', '6px');
+    await expect(status).toHaveCSS('width', '6px');
     await expect(header.locator('.session-target-route')).toBeVisible();
     await page.setViewportSize({ width: 820, height: 1180 });
     await expect(status).toHaveCSS('width', '6px');
@@ -673,7 +673,9 @@ test.describe('tablet', () => {
     await expect(page.locator('.sidebar')).toBeVisible();
     await page.getByRole('link', { name: 'Agents', exact: true }).tap();
     await expect(page.locator('#audit-title')).toBeVisible();
-    await page.locator('.session-tab-select').tap();
+    await expect(page.locator('.session-tabs')).toHaveCount(0);
+    await page.locator('#workspace-switcher').tap();
+    await page.locator('.picker-select').tap();
     await expect(page.locator('.session-tab')).toHaveCount(1);
   });
 });

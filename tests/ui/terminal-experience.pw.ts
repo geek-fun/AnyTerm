@@ -341,7 +341,7 @@ test('split panes retain their PTYs, fit, and record and broadcast only in scope
   );
   await expect.poll(() => argsFor(page, 'ssh_connect')).toHaveLength(3);
   const count = (await argsFor(page, 'ssh_resize')).length;
-  await page.setViewportSize({ width: 520, height: 650 });
+  await page.setViewportSize({ width: 520, height: 460 });
   await expect.poll(async () => (await argsFor(page, 'ssh_resize')).length).toBeGreaterThan(count);
   await expect(split).toBeDisabled();
   await page.getByRole('button', { name: 'Close pane 2', exact: true }).click();
@@ -389,7 +389,8 @@ test('schemes, scrollback, and a re-bound shortcut persist per install', async (
   await query.fill('terminal');
   await query.press('ArrowDown');
   await page.keyboard.press('Escape');
-  await page.locator('.session-tab-select').click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-select').click();
   const viewport = page.locator('.terminal-container');
   await expect(viewport).toHaveCSS('background-color', 'rgb(253, 246, 227)');
   await page.keyboard.press(appShortcut('K'));

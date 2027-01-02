@@ -165,6 +165,8 @@ struct AuthArgs {
 struct ConnectArgs {
     tmux: Option<shell_integration::Multiplexer>,
     integration: Option<shell_integration::Shell>,
+    #[serde(default)]
+    auto_integration: bool,
     identity_nonce: Option<String>,
     session_id: String,
     #[serde(default)]
@@ -422,6 +424,7 @@ async fn ssh_connect(
     let ConnectArgs {
         tmux,
         integration,
+        auto_integration,
         identity_nonce,
         session_id,
         connection_id,
@@ -451,16 +454,12 @@ async fn ssh_connect(
     let target = host_identity.label();
     let output = terminal_context::Output::default();
     let setup = async {
-        let channel = handle
-            .channel_open_session()
-            .await
-            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
-        let (mut read, write) = channel.split();
-        write
-            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
-            .await
-            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
-        expect_reply(&mut read, "pty", &on_event, &output).await?;
+        let automatic = auto_integration && tmux.is_none() && integration.is_none();
+        let integration = if automatic {
+            shell_integration::detect(&handle).await
+        } else {
+            integration
+        };
         let command = if let Some(target) = tmux {
             Some(shell_integration::attach(&handle, &target).await?)
         } else {
@@ -471,15 +470,44 @@ async fn ssh_connect(
                         .as_deref()
                         .and_then(|n| uuid::Uuid::parse_str(n).ok())
                         .unwrap_or_else(uuid::Uuid::new_v4),
+                    automatic,
                 )
             })
         };
+        let open_pty = || async {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+            let (mut read, write) = channel.split();
+            write
+                .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+                .await
+                .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+            expect_reply(&mut read, "pty", &on_event, &output).await?;
+            Ok::<_, String>((read, write))
+        };
+        let (mut read, mut write) = open_pty().await?;
         if let Some(command) = command {
-            write.exec(true, command).await
-        } else {
-            write.request_shell(true).await
+            write
+                .exec(true, command)
+                .await
+                .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+            match expect_reply(&mut read, "shell", &on_event, &output).await {
+                Ok(()) => return Ok((read, write)),
+                Err(error) if !automatic => return Err(error),
+                Err(_) => {
+                    // Some servers allow probes but deny PTY exec. Fall back
+                    // on a fresh channel without repeating authentication.
+                    let _ = write.close().await;
+                    (read, write) = open_pty().await?;
+                }
+            }
         }
-        .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
+        write
+            .request_shell(true)
+            .await
+            .map_err(|error| format!("SSH_CONNECT_FAILED: {error}"))?;
         expect_reply(&mut read, "shell", &on_event, &output).await?;
         Ok::<_, String>((read, write))
     };

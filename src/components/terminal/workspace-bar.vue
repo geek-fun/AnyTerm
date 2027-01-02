@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Eye, Layers, X } from 'lucide-vue-next';
 import { useElementSize } from '@vueuse/core';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -37,6 +38,21 @@ const closeHint = computed(() =>
     .join(' · '),
 );
 const picker = ref(false);
+const search = ref('');
+const searchable = computed(() => tabViews.value.length > 4);
+watch(picker, open => {
+  if (!open) search.value = '';
+});
+const matchingTabs = computed(() => {
+  const term = search.value.trim().toLocaleLowerCase();
+  if (!term || !searchable.value) return tabViews.value;
+  return tabViews.value.filter(tab =>
+    [tab.name, tab.icon === 'files' ? 'SFTP' : tab.icon, tab.number, tab.address]
+      .join(' ')
+      .toLocaleLowerCase()
+      .includes(term),
+  );
+});
 let closeOpener: HTMLElement | undefined;
 const closeFromBar = async (id: string, opener: EventTarget | null) => {
   const button =
@@ -101,9 +117,9 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
 });
 </script>
 <template>
-  <div class="session-bar" :class="{ 'phone-bar': phone, browsing: !selectedId }">
+  <div class="session-bar" :class="{ 'phone-bar': phone }">
     <div
-      v-if="!phone && tabViews.length"
+      v-if="!phone && selectedId && tabViews.length"
       ref="sessionTabsRef"
       class="session-tabs relative isolate"
       :class="{ 'session-tabs--liquid-ready': tabIndicatorVisible }"
@@ -139,12 +155,6 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
           <SessionIcon :kind="tab.icon" />
           <span class="truncate">{{ tab.name }}</span>
           <small v-if="tab.number" class="tab-number">{{ tab.number }}</small>
-          <small
-            v-else-if="!selectedId && tab.icon !== 'local' && tab.icon !== 'files'"
-            class="tab-protocol"
-            aria-hidden="true"
-            >{{ tab.icon.toUpperCase() }}</small
-          >
           <Eye
             v-if="
               tab.desktop?.status === 'connected' && tab.desktop.viewOnly && selectedId !== tab.id
@@ -197,8 +207,18 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
         <h2 class="px-2 py-1.5 text-xs font-medium text-muted-foreground">
           {{ $t('sessions.tabs') }}
         </h2>
+        <Input
+          v-if="searchable"
+          v-model="search"
+          type="search"
+          :aria-label="$t('sessions.searchTabs')"
+          :placeholder="$t('sessions.searchTabs')"
+        />
+        <p v-if="!matchingTabs.length" class="p-2 text-xs text-muted-foreground" role="status">
+          {{ $t('sessions.noTabsFound') }}
+        </p>
         <div
-          v-for="tab in tabViews"
+          v-for="tab in matchingTabs"
           :key="tab.id"
           class="picker-row"
           :data-current="tab.id === selectedId"
@@ -327,16 +347,11 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
   font-weight: 500;
 }
 
-.tab-number,
-.tab-protocol {
+.tab-number {
   color: hsl(var(--muted-foreground));
   font-size: 10px;
   font-weight: 600;
   flex: none;
-}
-.browsing .session-tab {
-  background: hsl(var(--surface));
-  color: hsl(var(--foreground));
 }
 .session-tab:hover:not([data-active='true']) {
   background: var(--list-hover-bg);
@@ -449,9 +464,6 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
 @container main-bar (max-width: 495px) {
   .session-tab {
     min-width: min(116px, 100%);
-  }
-  .browsing .session-tabs {
-    display: none;
   }
 }
 @container main-bar (max-width: 346px) {

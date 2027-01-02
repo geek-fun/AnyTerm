@@ -205,6 +205,7 @@ test('history, selected text replacement and reviewed AI suggestions stay in the
   await draft(page).press('Alt+ArrowRight');
   await expect(draft(page)).toHaveValue('echo history');
   await draft(page).evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(5, 12));
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   const panel = page.getByRole('region', { name: 'Assistant' });
   await panel.getByRole('textbox', { name: 'Message' }).fill('How do I see my current directory?');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
@@ -300,7 +301,8 @@ test('queued drafts never follow a tab change or an intervening change in paste 
   await button(page, 'Insert').click();
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.evaluate(() => window.anytermFixture.settle('ssh_write'));
-  await page.locator('.session-tab-select').click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-select').click();
   await expect(draft(page)).toHaveValue('pwd');
   expect(await writes(page)).toHaveLength(2);
 });

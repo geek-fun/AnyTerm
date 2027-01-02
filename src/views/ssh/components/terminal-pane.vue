@@ -1199,9 +1199,11 @@ const openSession = async () => {
           ...(quickTarget ? { quickTarget } : { expectedRevisions: props.session.revisions }),
           ...(props.session.tmux
             ? { tmux: props.session.tmux }
-            : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)
-              ? { integration: settings.value.mode, identityNonce }
-              : {}),
+            : settings.value.mode === 'auto'
+              ? { autoIntegration: true, identityNonce }
+              : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)
+                ? { integration: settings.value.mode, identityNonce }
+                : {}),
         },
         onEvent: channel,
         onAuth: authentication.onAuth,

@@ -153,7 +153,7 @@
     <div
       v-if="sessions.length"
       class="terminal-columns"
-      :data-single-column="!activeSession || desktopActive || !compactDock || !dockOpen"
+      :data-single-column="!activeSession || !compactDock || !panelOpen"
     >
       <section class="terminal-session" :aria-label="$t('sessions.shell')">
         <template
@@ -197,7 +197,9 @@
                       :aria-label="$t('terminalDisplay.details')"
                       dir="ltr"
                     >
-                      <span class="shell-account">{{ shellStatus.account }}</span>
+                      <span class="shell-account">{{
+                        shellStatus.account || $t('terminalDisplay.details')
+                      }}</span>
                       <span v-if="shellStatus.directory" class="shell-directory">{{
                         shellStatus.directory
                       }}</span>
@@ -218,15 +220,22 @@
                         <dt>{{ $t('terminalDisplay.environment') }}</dt>
                         <dd>{{ activeSession.environment }}</dd>
                       </template>
-                      <dt>{{ $t('terminalDisplay.identity') }}</dt>
-                      <dd>
-                        <bdi>{{ shellStatus.identity }}</bdi>
-                      </dd>
-                      <dt>{{ $t('terminalDisplay.directory') }}</dt>
-                      <dd>
-                        <bdi>{{ shellStatus.directory || $t('terminalDisplay.unknown') }}</bdi>
-                      </dd>
+                      <template v-if="shellStatus.identity">
+                        <dt>{{ $t('terminalDisplay.identity') }}</dt>
+                        <dd>
+                          <bdi>{{ shellStatus.identity }}</bdi>
+                        </dd>
+                      </template>
+                      <template v-if="shellStatus.directory">
+                        <dt>{{ $t('terminalDisplay.directory') }}</dt>
+                        <dd>
+                          <bdi>{{ shellStatus.directory }}</bdi>
+                        </dd>
+                      </template>
                     </dl>
+                    <p v-if="!shellStatus.identity || !shellStatus.directory">
+                      {{ $t('terminalDisplay.missingReport') }}
+                    </p>
                     <p>{{ $t('terminalDisplay.trust') }}</p>
                   </PopoverContent>
                 </Popover>
@@ -258,13 +267,28 @@
                 </Badge>
               </div>
               <div class="session-actions">
+                <Button
+                  v-if="activeSessionMcpShared"
+                  type="button"
+                  size="icon-sm"
+                  :title="$t('sessions.revokeGrant')"
+                  :aria-label="$t('sessions.revokeGrant')"
+                  variant="outline"
+                  :disabled="revokingShare"
+                  :pending="revokingShare"
+                  @click="revokeActiveSessionShare"
+                >
+                  <Unplug :size="15" />
+                </Button>
                 <span
                   class="status"
                   :data-tone="sessionStatusTone(activeSession.status)"
                   :title="sessionStatusLabel"
                   role="status"
                 >
-                  <span>{{ sessionStatusLabel }}</span>
+                  <span :class="{ 'sr-only': activeSession.status === 'connected' }">{{
+                    sessionStatusLabel
+                  }}</span>
                 </span>
                 <Button
                   v-if="canReconnect"
@@ -501,7 +525,7 @@
           {{ activeSession.error }}
         </p>
 
-        <div class="terminal-workspace" :data-monitor="monitorVisible">
+        <div class="terminal-workspace">
           <div ref="terminalBody" class="terminal-body">
             <div class="terminal-grid" :style="gridMinimum">
               <section
@@ -805,23 +829,12 @@
               />
             </div>
           </div>
-          <TerminalMonitor
-            v-if="monitorRendered && monitorConnectionId"
-            :connection-id="monitorConnectionId"
-            :connected="monitorConnected"
-            :endpoint-label="monitorEndpointLabel"
-            :aria-hidden="!monitorVisible || undefined"
-            :inert="!monitorVisible"
-            @close="closeMonitor"
-          />
         </div>
       </section>
 
       <Teleport to="#app-right-pane" :disabled="!isPageActive || compactDock" defer>
         <aside
-          v-show="
-            isPageActive && !vault.workspaceLocked && activeSession && !desktopActive && dockOpen
-          "
+          v-show="isPageActive && !vault.workspaceLocked && activeSession && panelOpen"
           class="terminal-dock"
           :class="compactDock ? 'terminal-dock--compact' : 'terminal-dock--shell'"
           :aria-label="$t('sessions.tools')"
@@ -832,7 +845,7 @@
             role="separator"
             tabindex="0"
             aria-orientation="vertical"
-            :aria-label="$t('assistant.resizeDock')"
+            :aria-label="$t(monitorVisible ? 'monitoring.resizePanel' : 'assistant.resizeDock')"
             :aria-valuemin="DOCK_MIN_WIDTH"
             :aria-valuemax="DOCK_MAX_WIDTH"
             :aria-valuenow="dockWidth"
@@ -848,12 +861,9 @@
             }"
             data-tauri-drag-region
           >
-            <SegmentedControl
-              :model-value="activeTool"
-              :options="toolOptions"
-              :aria-label="$t('sessions.tools')"
-              @update:model-value="tool = $event as 'assistant' | 'activity'"
-            />
+            <h2 class="text-sm font-semibold">
+              {{ $t(monitorVisible ? 'monitoring.monitorHost' : 'agents.assistant') }}
+            </h2>
             <div class="flex items-center gap-1">
               <Tooltip>
                 <TooltipTrigger as-child>
@@ -862,18 +872,22 @@
                     size="icon-sm"
                     variant="ghost"
                     class="h-7 w-7 text-muted-foreground hover:text-foreground"
-                    :aria-label="$t('assistant.collapseDock')"
-                    @click="closeDock"
+                    :aria-label="
+                      $t(monitorVisible ? 'monitoring.hideMonitor' : 'assistant.collapseDock')
+                    "
+                    @click="monitorVisible ? closeMonitor() : closeDock()"
                   >
                     <X :size="14" aria-hidden="true" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent side="bottom">{{ $t('assistant.collapseDock') }}</TooltipContent>
+                <TooltipContent side="bottom">{{
+                  $t(monitorVisible ? 'monitoring.hideMonitor' : 'assistant.collapseDock')
+                }}</TooltipContent>
               </Tooltip>
               <WindowControls v-if="!compactDock && rightPane?.showWindowControlsInPane.value" />
             </div>
           </header>
-          <div v-if="activeTerminalSession" class="dock-scope-strip">
+          <div v-if="dockOpen && activeTerminalSession" class="dock-scope-strip">
             <div class="min-w-0 flex-1">
               <p class="font-medium truncate">
                 {{ $t('sessions.assistantScopeActive', { target: activeTargetEndpoint }) }}
@@ -882,21 +896,23 @@
                 {{ $t('sessions.assistantScopeOutside') }}
               </p>
             </div>
-            <Button
-              v-if="activeSessionMcpShared"
-              type="button"
-              size="sm"
-              variant="outline"
-              :disabled="revokingShare"
-              :pending="revokingShare"
-              @click="revokeActiveSessionShare"
-            >
-              {{ $t('sessions.revokeGrant') }}
-            </Button>
           </div>
           <div class="terminal-dock-body">
+            <p
+              v-if="monitorVisible && monitorTargetChanged"
+              class="terminal-dock-content text-sm"
+              role="status"
+            >
+              {{ $t('sshAuth.targetChanged') }}
+            </p>
+            <TerminalMonitor
+              v-else-if="monitorVisible"
+              :connection-id="monitorConnectionId"
+              :connected="monitorConnected"
+              :endpoint-label="monitorEndpointLabel"
+            />
             <div
-              v-if="activeTool === 'assistant' && !activeTerminalSession"
+              v-if="dockOpen && !activeTerminalSession"
               class="terminal-dock-content"
               role="status"
             >
@@ -906,26 +922,18 @@
             <template v-if="assistantProvider">
               <TerminalAssistant
                 v-for="session in sessionStore.terminalSessions"
-                v-show="activeTool === 'assistant' && session.id === activeId"
+                v-show="dockOpen && session.id === activeId"
                 :key="session.id"
                 :session="session"
-                :visible="
-                  activeTool === 'assistant' &&
-                  session.id === activeId &&
-                  workspaceActive &&
-                  dockOpen
-                "
+                :visible="session.id === activeId && workspaceActive && dockOpen"
                 :insert-command="insertSuggestion"
               />
             </template>
-            <div v-if="activeTool === 'activity'" class="terminal-dock-content">
-              <p>{{ $t('agents.sessionActivityEmpty') }}</p>
-              <Button as-child variant="outline" size="sm">
-                <RouterLink :to="{ name: 'Agents', query: { view: 'activity' } }">
-                  {{ $t('agents.open') }}
-                </RouterLink>
-              </Button>
-              <Button v-if="!assistantProvider" as-child variant="ghost" size="sm">
+            <div
+              v-if="dockOpen && activeTerminalSession && !assistantProvider"
+              class="terminal-dock-content"
+            >
+              <Button as-child variant="ghost" size="sm">
                 <RouterLink :to="{ name: 'Settings', query: { section: 'assistant' } }">
                   {{ $t('assistant.configure') }}
                 </RouterLink>
@@ -1043,6 +1051,7 @@ import {
   Maximize2,
   Monitor,
   PanelRight,
+  Unplug,
   PanelsLeftRight,
   PanelsTopBottom,
   Radio,
@@ -1052,10 +1061,9 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
-import { useElementSize, useMediaQuery, usePreferredReducedMotion } from '@vueuse/core';
+import { useElementSize, useMediaQuery } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
-import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useRouteActive, useShellRightPane } from '@/composables';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -1171,9 +1179,9 @@ const DOCK_DEFAULT_WIDTH = 360;
 const readSavedDockOpen = () => {
   try {
     const raw = localStorage.getItem(DOCK_OPEN_KEY);
-    return raw === null ? !touchTerminal : raw !== 'false';
+    return raw === 'true';
   } catch {
-    return !touchTerminal;
+    return false;
   }
 };
 const readSavedDockWidth = () => {
@@ -1189,6 +1197,59 @@ const readSavedDockWidth = () => {
 };
 
 const dockOpen = ref(readSavedDockOpen());
+const monitoring = useMonitoringStore();
+const monitorOpen = ref(false);
+const monitorOverride = ref<{ connectionId: string; sessionId?: string; label: string } | null>(
+  null,
+);
+const monitorConnectionId = computed(
+  () => monitorOverride.value?.connectionId || activeSshSession.value?.connection.id || '',
+);
+const monitorEndpointLabel = computed(() => {
+  if (monitorOverride.value) return monitorOverride.value.label;
+  return activeSshSession.value ? activeTargetEndpoint.value : '';
+});
+const monitoredSession = computed(() => {
+  const override = monitorOverride.value;
+  if (!override) return activeSshSession.value;
+  return sessionStore.sshSessions.find(
+    s => s.connection.id === override.connectionId && s.id === override.sessionId,
+  );
+});
+const monitorTargetChanged = computed(() => {
+  const session = monitoredSession.value;
+  if (!session) return false;
+  const saved = hostStore.findConnectionById(session.connection.id);
+  if (!saved || saved.connection.protocol !== 'ssh' || saved.connection.repairIssue) return true;
+  return !matchesSshTarget(
+    session,
+    savedSshTarget(saved.host, saved.connection, hostStore.hostRecords, secretStore.secrets),
+  );
+});
+const monitorConnected = computed(() => monitoredSession.value?.status === 'connected');
+watch(
+  activeId,
+  () => {
+    if (!monitorOverride.value) return;
+    monitorOpen.value = false;
+    monitorOverride.value = null;
+  },
+  { flush: 'sync' },
+);
+const monitorVisible = computed(() => monitorOpen.value && Boolean(monitorConnectionId.value));
+const panelOpen = computed(() => monitorVisible.value || (dockOpen.value && !desktopActive.value));
+const showMonitor = () => {
+  dockOpen.value = false;
+  monitorOpen.value = true;
+  const id = monitorConnectionId.value;
+  if (!monitorTargetChanged.value && monitoring.watched.includes(id))
+    monitoring.startWatching([id]);
+};
+const showAssistant = () => {
+  monitorOpen.value = false;
+  monitorOverride.value = null;
+  dockOpen.value = true;
+};
 const dockWidth = ref(readSavedDockWidth());
 const resizingDock = ref(false);
 
@@ -1207,7 +1268,8 @@ const setDockWidth = (next: number) => {
 };
 
 const toggleDock = () => {
-  dockOpen.value = !dockOpen.value;
+  if (dockOpen.value) dockOpen.value = false;
+  else showAssistant();
   persistDockState();
 };
 
@@ -1272,8 +1334,7 @@ const handleDockResizeKeydown = (event: KeyboardEvent) => {
 const askAiFromSelection = (sessionId: string, selectedText: string, prompt?: string) => {
   const clean = selectedText.trim();
   if (!clean) return;
-  dockOpen.value = true;
-  tool.value = 'assistant';
+  showAssistant();
   persistDockState();
   stageTerminalSelection(sessionId, clean, prompt);
 };
@@ -1282,7 +1343,7 @@ const showDockInRightPane = computed(
   () =>
     !vault.workspaceLocked &&
     !compactDock.value &&
-    !desktopActive.value &&
+    (!desktopActive.value || monitorVisible.value) &&
     Boolean(activeSession.value),
 );
 const syncTerminalRightPane = () => {
@@ -1293,7 +1354,7 @@ const syncTerminalRightPane = () => {
   }
   rightPane.setConfig({
     owner: 'terminal',
-    open: dockOpen.value,
+    open: panelOpen.value,
     widthCss: `min(${dockWidth.value}px, max(224px, calc(100vw - 676px)))`,
     gapPx: 4,
     trackClass: resizingDock.value
@@ -1302,7 +1363,7 @@ const syncTerminalRightPane = () => {
   });
 };
 watch(
-  [isPageActive, showDockInRightPane, dockOpen, dockWidth, resizingDock],
+  [isPageActive, showDockInRightPane, panelOpen, dockWidth, resizingDock],
   syncTerminalRightPane,
   { immediate: true, flush: 'sync' },
 );
@@ -1322,72 +1383,32 @@ const sessionStatusLabel = computed(() => {
   );
 });
 const app = useAppStore();
-const monitoring = useMonitoringStore();
-const monitorOpen = ref(false);
-const monitorOverride = ref<{ connectionId: string; sessionId?: string; label: string } | null>(
-  null,
-);
-const monitorConnectionId = computed(
-  () => monitorOverride.value?.connectionId || activeSshSession.value?.connection.id || '',
-);
-const monitorEndpointLabel = computed(() => {
-  if (monitorOverride.value) return monitorOverride.value.label;
-  return activeSshSession.value ? activeTargetEndpoint.value : '';
-});
-const monitoredSession = computed(() => {
-  const override = monitorOverride.value;
-  if (!override) return activeSshSession.value;
-  return sessionStore.sshSessions.find(
-    s => s.connection.id === override.connectionId && s.id === override.sessionId,
-  );
-});
-const monitorConnected = computed(() => monitoredSession.value?.status === 'connected');
-watch(
-  activeId,
-  () => {
-    if (!monitorOverride.value) return;
-    monitorOpen.value = false;
-    monitorOverride.value = null;
-  },
-  { flush: 'sync' },
-);
-const monitorVisible = computed(() => monitorOpen.value && Boolean(monitorConnectionId.value));
-const reducedMotion = usePreferredReducedMotion();
-const monitorRendered = ref(false);
-let closeMonitorTimer: ReturnType<typeof setTimeout> | undefined;
-watch(
-  monitorVisible,
-  visible => {
-    if (closeMonitorTimer !== undefined) {
-      clearTimeout(closeMonitorTimer);
-      closeMonitorTimer = undefined;
-    }
-    if (visible) {
-      monitorRendered.value = true;
-      return;
-    }
-    if (reducedMotion.value === 'reduce') {
-      monitorRendered.value = false;
-      return;
-    }
-    closeMonitorTimer = setTimeout(() => {
-      closeMonitorTimer = undefined;
-      if (!monitorVisible.value) monitorRendered.value = false;
-    }, 180);
-  },
-  { immediate: true, flush: 'sync' },
-);
-onScopeDispose(() => {
-  if (closeMonitorTimer !== undefined) clearTimeout(closeMonitorTimer);
-});
 const monitorTargets = computed(() => {
   const connId = monitorConnectionId.value;
-  if (!monitorVisible.value || route.name !== 'Terminal' || !monitoring.windowVisible || !connId)
+  if (
+    !monitorVisible.value ||
+    monitorTargetChanged.value ||
+    vault.workspaceLocked ||
+    vault.status?.locked ||
+    !connId
+  )
     return [];
   const live = monitoredSession.value;
   if (!live || live.status !== 'connected' || live.connection.id !== connId) return [];
   return [{ connectionId: connId, sessionId: live.id, interval: monitoring.terminalInterval }];
 });
+// An explicit dashboard pause also stops the shared terminal subscription.
+watch(
+  () => monitoring.runningIds,
+  (next, previous) => {
+    const id = monitorConnectionId.value;
+    if (monitorVisible.value && previous.includes(id) && !next.includes(id)) {
+      monitorOpen.value = false;
+      monitorOverride.value = null;
+    }
+  },
+  { flush: 'sync' },
+);
 watch(monitorTargets, targets => monitoring.setTargets('terminal', targets), {
   immediate: true,
   flush: 'sync',
@@ -1397,14 +1418,16 @@ const closeMonitor = async () => {
   monitorOpen.value = false;
   monitorOverride.value = null;
   await nextTick();
-  document.getElementById('terminal-monitor-toggle')?.focus();
+  document
+    .getElementById(compactTools ? 'terminal-forwarding' : 'terminal-monitor-toggle')
+    ?.focus();
 };
 const toggleMonitor = () => {
   if (!activeSshSession.value?.connection.id && !monitorVisible.value)
     return toast.info(t('sessions.savedHostRequired'));
   if (monitorOpen.value) return closeMonitor();
   monitorOverride.value = null;
-  monitorOpen.value = true;
+  showMonitor();
 };
 
 const pendingFiles = reactive(new Set<string>());
@@ -1532,29 +1555,16 @@ const openShortcutsFromButton = (event: MouseEvent) => {
 const paletteActions = inject(terminalPaletteActions);
 const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
-const tool = ref<'assistant' | 'activity'>('assistant');
 watch(
   [reviewSession, isPageActive, () => sessionStore.activeId],
   ([id, active, current]) => {
     if (id && active && id === current) {
       reviewSession.value = '';
-      dockOpen.value = true;
-      tool.value = 'assistant';
+      showAssistant();
     }
   },
   { flush: 'post', immediate: true },
 );
-const sessionTools = [
-  { id: 'assistant', label: 'agents.assistant' },
-  { id: 'activity', label: 'agents.activity' },
-] as const;
-const tools = computed(() =>
-  sessionTools.filter(item => item.id === 'activity' || assistantProvider.value),
-);
-const toolOptions = computed(() =>
-  tools.value.map(item => ({ id: item.id, label: t(item.label) })),
-);
-const activeTool = computed(() => (assistantProvider.value ? tool.value : 'activity'));
 const forwarding = useTemplateRef<InstanceType<typeof ForwardingDialog>>('forwarding');
 const openForwarding = () => {
   const session = activeSshSession.value;
@@ -1644,11 +1654,17 @@ const shellStatus = computed(() => {
   if (session?.kind !== 'ssh' || session.status !== 'connected' || pane?.sessionId !== session.id)
     return;
   const target = pane.hostHint || pane.hopTarget;
-  const user = pane.userHint || t('terminalDisplay.unknown');
+  const user = pane.userHint;
   const label = [user, target].filter(Boolean).join('@');
   const root = pane.elevated;
   const prefix = pane.uncertain ? t('terminalDisplay.uncertain') : 'Shell';
-  const account = root && user !== 'root' ? 'root · ' + label : `${prefix} · ${label}`;
+  const account = !label
+    ? pane.uncertain
+      ? prefix
+      : ''
+    : root && user !== 'root'
+      ? 'root · ' + label
+      : `${prefix} · ${label}`;
   const directory = pane.displayDirectory;
   return {
     account,
@@ -1658,7 +1674,7 @@ const shellStatus = computed(() => {
     uncertain: pane.uncertain,
     description: t('terminalDisplay.context', {
       login: activeTargetEndpoint.value,
-      shell: [account, directory].filter(Boolean).join(' · '),
+      shell: [account, directory].filter(Boolean).join(' · ') || t('terminalDisplay.unknown'),
     }),
   };
 });
@@ -2051,7 +2067,7 @@ const runDesktopHostSshAction = async (
   if (action === 'monitoring') {
     if (!liveSsh) {
       splitWithSaved(desktop.id, 'side', host, conn);
-      if (activeSshSession.value?.connection.id === conn.id) monitorOpen.value = true;
+      if (activeSshSession.value?.connection.id === conn.id) showMonitor();
       return;
     }
     const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
@@ -2060,7 +2076,7 @@ const runDesktopHostSshAction = async (
       sessionId: liveSsh?.id,
       label: summary.effectiveEndpoint,
     };
-    monitorOpen.value = true;
+    showMonitor();
     return;
   }
   // Files over SSH
@@ -2595,14 +2611,6 @@ function reconnect() {
 }
 /* Size against the space left after the tools, sidebar and dock. */
 @container session-identity (max-width: 520px) {
-  .status[data-tone='success'] > span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
   .shell-context {
     flex-shrink: 0;
     max-width: 52%;
@@ -2633,38 +2641,14 @@ function reconnect() {
 
 .terminal-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0px);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   flex: 1;
 }
 
-.terminal-workspace[data-monitor='true'] {
-  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(154px, 35%, 245px));
-}
-
-@media (max-width: 960px) {
-  .terminal-workspace,
-  .terminal-workspace[data-monitor='true'] {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 0px);
-  }
-
-  .terminal-workspace[data-monitor='true'] {
-    grid-template-rows: minmax(0, 1fr) minmax(0, min(42%, 180px));
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  .terminal-workspace {
-    transition:
-      grid-template-columns var(--motion-panel, 220ms)
-        var(--motion-ease-panel, cubic-bezier(0.16, 1, 0.3, 1)),
-      grid-template-rows var(--motion-panel, 220ms)
-        var(--motion-ease-panel, cubic-bezier(0.16, 1, 0.3, 1));
-  }
-
   .pane-header {
     transition:
       background-color var(--motion-fast, 150ms)

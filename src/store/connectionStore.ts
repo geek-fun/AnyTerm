@@ -3,6 +3,7 @@ import { loadConnectionDataSource } from '../dataSource';
 import type { HostArchive } from '@/common/hostTransfer';
 import {
   connectionToSshConnection,
+  sameSshTarget,
   type ConnectionDependencies,
   type ConnectionRecord,
   type HostImpactPreview,
@@ -71,7 +72,27 @@ export const useConnectionStore = defineStore('connectionStore', {
   },
   actions: {
     syncProjected() {
-      this.connections = projectSshConnections(this.hostRecords);
+      const projected = projectSshConnections(this.hostRecords);
+      const next = new Map(projected.map(host => [host.id, host]));
+      const monitoring = useMonitoringStore();
+      const changed = new Set<string>();
+      for (const current of this.connections) {
+        const id = current.id;
+        if (!id) continue;
+        const updated = next.get(id);
+        if (!updated) {
+          monitoring.unwatch(id);
+          changed.add(id);
+        } else if (updated.repairIssue || !sameSshTarget(current, updated)) {
+          changed.add(id);
+        }
+      }
+      // A jump host can change address without changing its saved ID.
+      for (const host of projected) {
+        if (host.id && (changed.has(host.id) || host.routeHops?.some(id => changed.has(id))))
+          monitoring.resetTarget(host.id);
+      }
+      this.connections = projected;
     },
     findHostById(hostId?: string | null): HostRecord | undefined {
       if (!hostId) return undefined;
@@ -116,12 +137,7 @@ export const useConnectionStore = defineStore('connectionStore', {
       return saved;
     },
     async removeHostRecord(hostId: string) {
-      const existing = this.findHostById(hostId);
       await dataSource.removeHostRecord(hostId);
-      const monitoring = useMonitoringStore();
-      for (const conn of existing?.connections ?? []) {
-        if (conn.protocol === 'ssh') monitoring.unwatch(conn.id);
-      }
       this.hostRecords = this.hostRecords.filter(item => item.id !== hostId);
       this.syncProjected();
     },
@@ -167,7 +183,6 @@ export const useConnectionStore = defineStore('connectionStore', {
     async removeConnection(connection: Connection) {
       if (!connection.id) return;
       await dataSource.removeConnection(connection);
-      useMonitoringStore().unwatch(connection.id);
       await this.fetchConnections();
     },
   },

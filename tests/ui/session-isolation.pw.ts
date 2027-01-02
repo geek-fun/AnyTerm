@@ -632,7 +632,8 @@ test('a new split uses the edited address and the first pane keeps its original 
   await edit.locator('#host-address').fill('new.example.test');
   await edit.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(edit).toBeHidden();
-  await tabs(page).click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-select').click();
   await split(page);
   await expect.poll(() => sshIds(page)).toHaveLength(2);
   await expect(page.locator('.session-target-endpoint')).toContainText('new.example.test');

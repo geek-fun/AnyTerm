@@ -272,7 +272,20 @@
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="firstSshConnection(host)"
-                          @select="toggleHostWatch(firstSshConnection(host)!.id)"
+                          :disabled="
+                            !sshConnections(host).some(connection => !connection.repairIssue)
+                          "
+                          @select="monitorHost(host)"
+                        >
+                          {{ $t('monitoring.monitorHost') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="sshConnections(host).length === 1"
+                          :disabled="
+                            !!firstSshConnection(host)?.repairIssue &&
+                            !monitoring.watched.includes(firstSshConnection(host)!.id)
+                          "
+                          @select="monitoring.toggleWatch(firstSshConnection(host)!.id)"
                         >
                           {{
                             $t(
@@ -325,7 +338,7 @@
                       <span class="protocol-symbol">
                         <SessionIcon :kind="group.protocol" />
                         <span
-                          v-if="group.status"
+                          v-if="group.status && group.status !== 'connected'"
                           class="proto-dot"
                           :data-tone="sessionStatusTone(group.status)"
                           aria-hidden="true"
@@ -361,7 +374,7 @@
                           <span class="protocol-symbol">
                             <SessionIcon :kind="group.protocol" />
                             <span
-                              v-if="group.status"
+                              v-if="group.status && group.status !== 'connected'"
                               class="proto-dot"
                               :data-tone="sessionStatusTone(group.status)"
                               aria-hidden="true"
@@ -685,6 +698,12 @@
       </Transition>
     </div>
 
+    <MonitorPicker
+      v-if="monitorHostId"
+      :host-id="monitorHostId"
+      @close="closeMonitorPicker"
+      @select="showMonitoring"
+    />
     <HostEditorDialog ref="hostDialog" @close-auto-focus="restoreDialogFocus($event, 'host')" />
     <MoveConnectionDialog ref="moveDialog" @close-auto-focus="restoreDialogFocus($event, 'move')" />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
@@ -795,6 +814,7 @@ import {
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
 import { useElementSize, useMediaQuery } from '@vueuse/core';
+import MonitorPicker from '@/views/monitoring/monitor-picker.vue';
 import HostCard from './host-card.vue';
 import {
   connectionAccount,
@@ -887,7 +907,22 @@ onBeforeUnmount(() => rightPane?.resetConfig('home'));
 
 const hostStore = useConnectionStore();
 const monitoring = useMonitoringStore();
-const toggleHostWatch = (connectionId: string) => monitoring.toggleWatch(connectionId);
+const monitorHostId = ref('');
+const closeMonitorPicker = async () => {
+  const id = monitorHostId.value;
+  monitorHostId.value = '';
+  await nextTick();
+  document.getElementById('host-actions-' + id)?.focus();
+};
+const showMonitoring = (ids: string[]) => {
+  monitoring.startWatching(ids);
+  void router.push({ name: 'Monitoring' });
+};
+const monitorHost = (host: HostRecord) => {
+  const ssh = sshConnections(host);
+  if (ssh.length === 1) showMonitoring([ssh[0].id]);
+  else monitorHostId.value = host.id;
+};
 const keyStore = useSecretStore();
 const sessionStore = useSessionStore();
 const { hostRecords } = storeToRefs(hostStore);
@@ -1014,7 +1049,8 @@ const environmentLabel = (env: string) => {
   return env;
 };
 
-const firstSshConnection = (host: HostRecord) => host.connections.find(c => c.protocol === 'ssh');
+const sshConnections = (host: HostRecord) => host.connections.filter(c => c.protocol === 'ssh');
+const firstSshConnection = (host: HostRecord) => sshConnections(host)[0];
 
 const sessionsByConnection = computed(() => {
   const byId = new Map<string, WorkspaceSession[]>();
@@ -1727,13 +1763,8 @@ onMounted(load);
   bottom: -2px;
   box-shadow: 0 0 0 1.5px hsl(var(--surface));
 }
-.protocol-btn[data-session-status='connected'] {
+.protocol-btn[data-session-status='connected'] .protocol-symbol {
   color: hsl(var(--status-success));
-  border-color: hsl(var(--status-success) / 0.4);
-  background: hsl(var(--status-success) / 0.06);
-}
-.protocol-btn[data-session-status='connected']:hover {
-  background: hsl(var(--status-success) / 0.14);
 }
 .protocol-btn[data-session-status='connecting'] .proto-dot {
   background: hsl(var(--primary-text));
@@ -1750,13 +1781,11 @@ onMounted(load);
     padding-inline: 5px;
   }
 }
-@container (max-width: 214px) {
-  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn svg,
-  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-symbol:not(:has(.proto-dot)) {
-    display: none;
-  }
-  .protocol-symbol .proto-dot {
-    position: static;
+@container (max-width: 224px) {
+  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn {
+    padding-inline: 3px;
+    gap: 2px;
+    font-size: 11px;
   }
 }
 .host-grid.touch .card-actions button {

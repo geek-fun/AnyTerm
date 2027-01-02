@@ -336,7 +336,8 @@ test('uses Windows and Linux combinations with a non-US key layout', async ({ pa
       shiftKey: true,
     });
   await expect(change.locator('../..')).toContainText('Ctrl+Shift+Z');
-  await page.locator('.session-tab-select').click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-select').click();
   await terminal(page).focus();
   await terminal(page).dispatchEvent('keydown', {
     key: 'Z',

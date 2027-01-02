@@ -640,6 +640,12 @@ test('host summaries follow SSH state and a closed transport is never counted as
   await expect(status).toHaveText('Connected');
   expect(await card.boundingBox()).toEqual(pending);
   await expect(ssh).toHaveAccessibleDescription('Connected');
+  await expect(status.locator('.sr-only')).toHaveText('Connected');
+  await expect(ssh.locator('.proto-dot')).toHaveCount(0);
+  await expect(ssh.locator('svg')).toBeVisible();
+  expect(await ssh.locator('svg').evaluate(icon => getComputedStyle(icon).color)).toBe(
+    await status.evaluate(element => getComputedStyle(element).color),
+  );
   await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
   await expect(status).toHaveText('Disconnected');
   await expect(ssh).toHaveAccessibleDescription('Disconnected');

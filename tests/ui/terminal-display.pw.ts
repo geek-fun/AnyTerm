@@ -44,9 +44,6 @@ test('cursor reports use cells for CJK, combining marks and streamed emoji clust
 test('shell reports stay separate from SSH login and unverified hops discard stale identity', async ({
   page,
 }) => {
-  await page.addInitScript(() =>
-    localStorage.setItem('app', JSON.stringify({ shellSettings: { 'host-1': { mode: 'bash' } } })),
-  );
   await connect(page);
   const nonce = await page.evaluate(
     () =>
@@ -56,11 +53,16 @@ test('shell reports stay separate from SSH login and unverified hops discard sta
         }
       ).args.identityNonce,
   );
-  expect(nonce).toBeTruthy();
+  expect(nonce).toMatch(/^[0-9a-f]{32}$/);
+  expect(
+    await page.evaluate(
+      () => window.anytermFixture.arguments.find(([key]) => key === 'ssh_connect')?.[1],
+    ),
+  ).toMatchObject({ args: { autoIntegration: true } });
   const endpoint = page.locator('.session-target-endpoint');
   const login = await endpoint.textContent();
   const shell = page.locator('.shell-context');
-  await expect(shell).toContainText('Unknown');
+  await expect(shell).toContainText('Connection details');
   await output(
     page,
     osc('P;AnyTermIdentity=' + nonce + ';0;root') + osc('P;Cwd=/srv/项目') + prompt,
@@ -95,7 +97,7 @@ test('shell reports stay separate from SSH login and unverified hops discard sta
   await output(page, '\x1b[?1049h' + osc('P;User=root'));
   await expect(shell).not.toContainText('root');
   await output(page, '\x1b[?1049l' + osc('P;User=\u202eroot'));
-  await expect(shell).toContainText('Unknown');
+  await expect(shell).toContainText('Connection details');
   await expect(endpoint).toHaveText(login!);
 });
 
@@ -174,7 +176,8 @@ test('terminal font controls persist, refit an existing pane and reset with keyb
   await page.getByLabel('Font size (px)').fill('18');
   await page.keyboard.press('Tab');
   await page.getByLabel('Character width').selectOption('6');
-  await page.locator('.session-tab-select').click();
+  await page.locator('#workspace-switcher').click();
+  await page.locator('.picker-select').click();
   await expect(page.locator('.xterm-rows')).toContainText('steady output');
   await expect(page.locator('.xterm-rows > div').first()).toHaveCSS('font-size', '18px');
   await page.reload();
@@ -303,3 +306,30 @@ test('shrinking a live terminal keeps an approval prompt visible without pulling
   await expect(text).toContainText('task ');
   await expect(text).not.toContainText('Waiting for a decision');
 });
+
+for (const mode of ['off', 'passive']) {
+  test('the ' + mode + ' setting leaves the SSH login shell alone', async ({ page }) => {
+    await page.addInitScript(
+      value =>
+        localStorage.setItem(
+          'app',
+          JSON.stringify({ shellSettings: { 'host-1': { mode: value } } }),
+        ),
+      mode,
+    );
+    await connect(page);
+    const args = await page.evaluate(
+      () =>
+        (
+          window.anytermFixture.arguments.find(([cmd]) => cmd === 'ssh_connect')![1] as {
+            args: Record<string, unknown>;
+          }
+        ).args,
+    );
+    for (const key of ['integration', 'autoIntegration', 'identityNonce'])
+      expect(args).not.toHaveProperty(key);
+    await output(page, osc('P;Cwd=/srv/demo'));
+    if (mode === 'passive') await expect(page.locator('.shell-context')).toContainText('/srv/demo');
+    else await expect(page.locator('.shell-context')).not.toContainText('/srv/demo');
+  });
+}
