@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture } from './sftp-fixture';
 
@@ -31,10 +31,12 @@ test('chat setup starts a fresh credential draft for each provider and returns t
   const preset = page.locator('#provider-preset');
   const key = page.locator('#provider-api-key');
   await key.fill('synthetic-draft');
-  await preset.selectOption('anthropic');
+  await preset.click();
+  await page.getByRole('option', { name: 'Anthropic', exact: true }).click();
   await expect(key).toHaveValue('');
   await key.fill('second-synthetic-draft');
-  await preset.selectOption('ollama');
+  await preset.press('Enter');
+  await page.getByRole('option', { name: 'Ollama', exact: true }).click();
   await expect(key).toHaveCount(0);
   await page.locator('#provider-model').fill('local-model');
   await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
@@ -87,6 +89,105 @@ test('turning off a model keeps the draft and blocks sending until it is availab
   await navigate(page, 'Return to chat');
   await expect(message).toHaveValue('Draft to keep');
   await expect(page.locator('.assistant-composer .composer-submit')).toBeEnabled();
+});
+
+test('model icons identify the selected provider even for identical model names', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await setup(page);
+  const settings = page.locator('.assistant-settings');
+  const logo = (parent: Locator) => parent.locator('img.provider-icon');
+  const ollama = (await logo(settings.locator('.provider-card')).getAttribute('src')) ?? '';
+  expect(ollama).toBeTruthy();
+  await settings.getByRole('button', { name: 'Add provider' }).click();
+  const preset = page.locator('#provider-preset');
+  await preset.click();
+  const studio = page.getByRole('option', { name: 'LM Studio' });
+  const studioLogo = (await logo(studio).getAttribute('src')) ?? '';
+  expect(studioLogo).toBeTruthy();
+  expect(studioLogo).not.toEqual(ollama);
+  await studio.click();
+  await expect(logo(preset)).toHaveAttribute('src', studioLogo);
+  await page.locator('#provider-model').fill('fixture');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+  const row = settings.locator('.model-row');
+  await expect(logo(row)).toHaveAttribute('src', studioLogo);
+  const active = row.getByText('Active', { exact: true });
+  const star = row.getByRole('button', { name: 'Set fixture as active model' });
+  await expect(active).toHaveCount(0);
+  await star.click();
+  await expect(star).toBeDisabled();
+  await expect(active).toBeVisible();
+  await navigate(page, 'Agents');
+  const trigger = page.getByRole('button', { name: 'Choose model' });
+  await expect(logo(trigger)).toHaveAttribute('src', studioLogo);
+  await expect(trigger).toHaveAccessibleDescription('LM Studio · fixture');
+  await trigger.press('Enter');
+  const options = page.getByRole('option', { name: 'fixture', exact: true });
+  await expect(options).toHaveCount(2);
+  await expect(options.first()).toHaveAccessibleDescription('Ollama');
+  await expect(options.last()).toHaveAccessibleDescription('LM Studio');
+  await expect(logo(options.first())).toHaveAttribute('src', ollama);
+  await expect(logo(options.last())).toHaveAttribute('src', studioLogo);
+  await options.first().click();
+  await expect(logo(trigger)).toHaveAttribute('src', ollama);
+  await expect(trigger).toHaveAccessibleDescription('Ollama · fixture');
+  await trigger.click();
+  await page.getByRole('option', { name: 'glm-5.3-flash' }).click();
+  await expect(logo(trigger)).toHaveAttribute('src', ollama);
+  await trigger.click();
+  await expect(logo(page.getByRole('option', { name: /fixture.*LM Studio/ }))).toHaveAttribute(
+    'src',
+    studioLogo,
+  );
+  await page.locator('.model-popover__search-input').fill('LM Studio');
+  await expect(options).toHaveCount(1);
+  await expect(logo(options)).toHaveAttribute('src', studioLogo);
+});
+
+test('all built-in provider logos load locally in the narrow dark provider selector', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'zhCN');
+    window.__ANYTERM_OHOS__ = 'phone';
+  });
+  await page.goto('/');
+  await navigate(page, '设置');
+  await navigate(page, '助手');
+  await page.getByRole('button', { name: '添加服务商' }).click();
+  const preset = page.locator('#provider-preset');
+  await preset.press('Enter');
+  const menu = page.getByRole('listbox');
+  const icons = menu.locator('img.provider-icon');
+  await expect(icons).toHaveCount(14);
+  const urls = await icons.evaluateAll(async images =>
+    Promise.all(
+      images.map(async node => {
+        const img = node as HTMLImageElement;
+        await img.decode();
+        return img.src.startsWith('data:') || new URL(img.src).origin === location.origin
+          ? img.src
+          : '';
+      }),
+    ),
+  );
+  expect(urls).not.toContain('');
+  expect(new Set(urls).size).toBe(14);
+  const gateway = menu.getByRole('option', { name: 'Custom Anthropic-Compatible' });
+  await page.keyboard.press('End');
+  await expect(gateway).toBeFocused();
+  await expect(gateway.locator('svg.provider-icon')).toBeInViewport();
+  await gateway.press('Enter');
+  await expect(preset).toBeFocused();
+  await expect(preset.locator('svg.provider-icon')).toBeVisible();
+  await expect(preset).toContainText('Custom Anthropic-Compatible');
+  expect(await preset.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 });
 
 test('Assistant settings keeps the active model and permissions on one page', async ({ page }) => {

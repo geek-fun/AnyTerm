@@ -75,15 +75,7 @@
                 @click="selectedProviderId = provider.id"
               >
                 <span class="flex flex-wrap items-center gap-2">
-                  <span
-                    class="h-2 w-2 shrink-0 rounded-full"
-                    :class="
-                      provider.isDefault && provider.enabled
-                        ? 'bg-[hsl(var(--status-success))]'
-                        : 'bg-border'
-                    "
-                    aria-hidden="true"
-                  />
+                  <ProviderIcon :kind="provider.kind" />
                   <span class="truncate text-sm font-semibold">{{ provider.name }}</span>
                   <Badge v-if="provider.isDefault && provider.enabled" variant="accent">
                     {{ $t('assistant.active') }}
@@ -349,8 +341,11 @@
                 </button>
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="truncate font-mono text-xs font-medium">
-                      {{ model.displayName || model.name }}
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <ProviderIcon :kind="selectedProvider.kind" />
+                      <span class="truncate font-mono text-xs font-medium">
+                        {{ model.displayName || model.name }}
+                      </span>
                     </span>
                     <Badge v-if="isDefaultModel(selectedProvider, model.name)" variant="accent">
                       {{ $t('assistant.active') }}
@@ -812,7 +807,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, Plus, RefreshCw, RotateCcw, Star, Trash2, X } from 'lucide-vue-next';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { AccessLevelPicker, ReasoningEffortSlider } from '@/components/assistant';
+import { AccessLevelPicker, ProviderIcon, ReasoningEffortSlider } from '@/components/assistant';
 import { Badge } from '@/components/ui/badge';
 import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
@@ -841,6 +836,7 @@ import {
   deleteAssistantModel,
   deleteAssistantProviderProfile,
   errorCategoryKey,
+  isUsableModel,
   loadAssistantProvider,
   probeAssistantModel,
   reasoningEffortLabelKey,
@@ -959,9 +955,7 @@ const protocolLabel = (style: ApiStyle) => {
 };
 
 const isDefaultModel = (provider: AssistantProviderProfile, modelName: string) =>
-  provider.enabled &&
-  provider.selectedModel === modelName &&
-  provider.models.some(model => model.name === modelName && model.enabled);
+  provider.isDefault && provider.selectedModel === modelName && isUsableModel(provider, modelName);
 
 const latencyBadgeVariant = (ms: number) => {
   if (ms < 800) return 'success';

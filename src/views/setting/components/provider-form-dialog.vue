@@ -16,29 +16,27 @@
       <form id="provider-editor-form" class="grid min-w-0 gap-4" @submit.prevent="submit">
         <div v-if="!editing" class="grid gap-1.5">
           <Label for="provider-preset">{{ $t('assistant.provider') }}</Label>
-          <select
-            id="provider-preset"
-            v-model="kind"
-            class="ui-field provider-select"
-            :disabled="busy"
-            @change="applyPreset(kind)"
-          >
-            <optgroup :label="$t('assistant.presetCloud')">
-              <option v-for="preset in cloudPresets" :key="preset.kind" :value="preset.kind">
-                {{ preset.label }}
-              </option>
-            </optgroup>
-            <optgroup :label="$t('assistant.presetLocal')">
-              <option v-for="preset in localPresets" :key="preset.kind" :value="preset.kind">
-                {{ preset.label }}
-              </option>
-            </optgroup>
-            <optgroup :label="$t('assistant.presetCustom')">
-              <option v-for="preset in customPresets" :key="preset.kind" :value="preset.kind">
-                {{ preset.label }}
-              </option>
-            </optgroup>
-          </select>
+          <Select :model-value="kind" :disabled="busy" @update:model-value="changePreset">
+            <SelectTrigger id="provider-preset">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup v-for="group in presetGroups" :key="group.label">
+                <SelectLabel>{{ $t(group.label) }}</SelectLabel>
+                <SelectItem
+                  v-for="preset in group.items"
+                  :key="preset.kind"
+                  :value="preset.kind"
+                  :text-value="preset.label"
+                >
+                  <span class="flex min-w-0 items-center gap-2">
+                    <ProviderIcon :kind="preset.kind" />
+                    <span class="truncate">{{ preset.label }}</span>
+                  </span>
+                </SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </div>
 
         <div class="grid gap-1.5">
@@ -439,6 +437,7 @@
 <script setup lang="ts">
 import { ChevronDown, Eye, EyeOff, Plus, X } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
+import { ProviderIcon } from '@/components/assistant';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -451,6 +450,15 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
   assistantErrorKey,
   errorCategoryKey,
@@ -509,9 +517,11 @@ const busy = computed(() => saving.value || testing.value);
 const error = ref('');
 const testResult = ref<ConnectionTestResult | null>(null);
 
-const cloudPresets = computed(() => providerPresets.filter(p => p.group === 'cloud'));
-const localPresets = computed(() => providerPresets.filter(p => p.group === 'local'));
-const customPresets = computed(() => providerPresets.filter(p => p.group === 'custom'));
+const presetGroups = [
+  { label: 'assistant.presetCloud', items: providerPresets.filter(p => p.group === 'cloud') },
+  { label: 'assistant.presetLocal', items: providerPresets.filter(p => p.group === 'local') },
+  { label: 'assistant.presetCustom', items: providerPresets.filter(p => p.group === 'custom') },
+] as const;
 const activePreset = computed(() => getPreset(kind.value));
 const showApiKeyField = computed(() => authStyle.value !== 'none');
 watch(showApiKeyField, show => {
@@ -556,6 +566,10 @@ const applyPreset = (nextKind: string) => {
   error.value = '';
   testResult.value = null;
   advancedOpen.value = preset.group === 'custom' || preset.kind === 'azure-openai';
+};
+
+const changePreset = (value: unknown) => {
+  if (typeof value === 'string' && value !== kind.value) applyPreset(value);
 };
 
 const openCreate = () => {

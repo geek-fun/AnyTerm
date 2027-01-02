@@ -6,9 +6,10 @@
         class="model-trigger ui-pressable"
         :disabled="disabled"
         :aria-label="$t('assistant.chooseModel')"
-        :title="activeModelLabel"
+        :title="selectionLabel"
+        :aria-description="selectionLabel"
       >
-        <Cpu class="model-trigger__icon" :size="16" aria-hidden="true" />
+        <ProviderIcon :kind="activeProvider?.kind" />
         <span class="model-trigger__name">{{ activeModelLabel }}</span>
         <span v-if="showReasoningSuffix" class="model-trigger__effort">
           {{ $t(reasoningEffortLabelKey(effectiveReasoning)) }}
@@ -66,7 +67,10 @@
             }"
             @click="choose(item.provider.id, item.model.name)"
           >
-            <span class="truncate">{{ item.model.displayName || item.model.name }}</span>
+            <ProviderIcon :kind="item.provider.kind" />
+            <span class="min-w-0 flex-1 truncate">{{
+              item.model.displayName || item.model.name
+            }}</span>
             <span class="model-popover__item-meta">
               <span class="truncate text-[11px] text-muted-foreground">{{
                 item.provider.name
@@ -89,11 +93,13 @@
             type="button"
             role="option"
             :aria-selected="isSelected(group.provider.id, item.name)"
+            :aria-description="group.provider.name"
             class="model-popover__item ui-pressable"
             :class="{ 'model-popover__item--active': isSelected(group.provider.id, item.name) }"
             @click="choose(group.provider.id, item.name)"
           >
-            <span class="truncate">{{ item.displayName || item.name }}</span>
+            <ProviderIcon :kind="group.provider.kind" />
+            <span class="min-w-0 flex-1 truncate">{{ item.displayName || item.name }}</span>
             <Check
               v-if="isSelected(group.provider.id, item.name)"
               :size="14"
@@ -149,10 +155,11 @@
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronDown, ChevronRight, Cpu, RotateCcw, Search } from 'lucide-vue-next';
+import { Check, ChevronDown, ChevronRight, RotateCcw, Search } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import ProviderIcon from './ProviderIcon.vue';
 import ReasoningEffortSlider from './ReasoningEffortSlider.vue';
 import {
   assistantProviders,
@@ -227,6 +234,12 @@ const activeModelLabel = computed(
     activeModelEntry.value?.displayName ||
     activeModelEntry.value?.name ||
     t('assistant.chooseModel'),
+);
+
+const selectionLabel = computed(() =>
+  activeProvider.value
+    ? [activeProvider.value.name, activeModelLabel.value].join(' · ')
+    : activeModelLabel.value,
 );
 
 const activeReasoningStops = computed<ReasoningEffort[]>(
@@ -313,9 +326,6 @@ watch(open, isOpen => {
   padding-inline: 6px;
   color: hsl(var(--foreground));
 }
-.model-trigger__icon {
-  display: none;
-}
 .model-trigger:hover:not(:disabled) {
   background: var(--list-hover-bg);
 }
@@ -349,9 +359,6 @@ watch(open, isOpen => {
   .model-trigger__name,
   .model-trigger__arrow {
     display: none;
-  }
-  .model-trigger__icon {
-    display: block;
   }
 }
 
@@ -410,6 +417,7 @@ watch(open, isOpen => {
 }
 
 .model-popover__group-label {
+  overflow-wrap: anywhere;
   padding: 6px 8px 3px;
   font-size: 11px;
   font-weight: 600;
