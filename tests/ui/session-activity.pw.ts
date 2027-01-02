@@ -1,3 +1,4 @@
+import { chooseCommand, paletteTrigger } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture } from './sftp-fixture';
@@ -30,7 +31,8 @@ test('command blocks are scoped to PTY output and only stage a redacted AI previ
   await page.keyboard.press('Enter');
   await expect.poll(() => calls(page, 'remember_terminal_command')).toHaveLength(1);
   await output(page, '\r\n\x1b]133;C\x07failure token=hidden\r\n\x1b]133;D;2\x07' + prompt);
-  const activity = page.locator('#session-activity');
+  await paletteTrigger(page).click();
+  const activity = page.getByRole('option', { name: /^Session activity/ });
   await activity.hover();
   await page.mouse.down();
   await expect
@@ -74,14 +76,14 @@ test('host history completion inserts only the missing suffix and respects disab
     .poll(async () => JSON.stringify((await calls(page, 'ssh_write')).at(-1)))
     .toContain(' status');
   await expect(page.locator('.history-completion')).toBeHidden();
-  await page.locator('#session-activity').click();
+  await chooseCommand(page, /^Session activity/);
   const dialog = page.getByRole('dialog', { name: 'Session activity' });
   await dialog.getByRole('button', { name: 'Settings' }).click();
   await dialog.getByRole('combobox').selectOption('off');
   await dialog.getByRole('button', { name: 'Commands' }).click();
   await expect(dialog).toContainText('Shell integration is off');
   await page.keyboard.press('Escape');
-  await expect(page.locator('#session-activity')).toBeFocused();
+  await expect(paletteTrigger(page)).toBeFocused();
 });
 
 test('tmux reconnect preserves identity and the restored split layout gets new PTYs', async ({
@@ -89,7 +91,7 @@ test('tmux reconnect preserves identity and the restored split layout gets new P
 }) => {
   await connect(page);
   await expect.poll(() => calls(page, 'ssh_tmux_sessions')).toHaveLength(1);
-  await page.locator('#session-activity').click();
+  await chooseCommand(page, /^Session activity/);
   const dialog = page.getByRole('dialog', { name: 'Session activity' });
   await dialog.getByRole('button', { name: /tmux/ }).click();
   await dialog.getByRole('button', { name: 'Attach', exact: true }).click();
@@ -158,10 +160,13 @@ test('background task progress and cancellation stay usable in a compact workspa
   await page.setViewportSize({ width: 760, height: 560 });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await connect(page);
-  await expect(page.locator('#session-activity')).toHaveAccessibleName(
+  await expect(page.locator('.activity-count')).toContainText('1 running job');
+  await paletteTrigger(page).press('Enter');
+  await expect(page.getByRole('option', { name: /^Session activity/ })).toHaveAccessibleName(
     /1 running job.*1 tmux session/,
   );
-  await page.locator('#session-activity').press('Enter');
+  await page.locator('#command-palette-query').fill('session activity');
+  await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Session activity' });
   await dialog.getByRole('button', { name: /Agent jobs/ }).click();
   await expect(dialog).toContainText('Running tests');
@@ -184,7 +189,7 @@ test('Chinese shell settings, redrawn input, generic notifications and per-host 
   await page.goto('/');
   await page.getByRole('button', { name: /连接 Example host/ }).click();
   await expect.poll(() => calls(page, 'ssh_tmux_sessions')).toHaveLength(1);
-  await page.locator('#session-activity').click();
+  await chooseCommand(page, /^会话活动/);
   const dialog = page.getByRole('dialog', { name: '会话活动' });
   await dialog.getByRole('button', { name: '设置', exact: true }).click();
   await dialog.getByRole('checkbox', { name: /桌面通知/ }).check();
@@ -199,7 +204,7 @@ test('Chinese shell settings, redrawn input, generic notifications and per-host 
   await expect
     .poll(() => calls(page, 'notify_terminal_completion'))
     .toEqual([{ title: '长命令已结束' }]);
-  await page.locator('#session-activity').click();
+  await chooseCommand(page, /^会话活动/);
   await dialog.getByRole('button', { name: '命令', exact: true }).click();
   await expect(dialog).toContainText('echo private-build-name');
   expect(await calls(page, 'remember_terminal_command')).toHaveLength(0);
@@ -230,9 +235,9 @@ test('restore waits for startup shell discovery and retains its snapshot on fail
   await page.goto('/');
   await expect(page.getByText('Previous workspace · 1 pane', { exact: true })).toBeVisible();
   await page.evaluate(() => window.anytermFixture.defer('list_local_shells'));
-  const launcher = page.getByRole('button', { name: 'Local terminal', exact: true });
+  const launcher = paletteTrigger(page);
   await launcher.click();
-  await expect(page.getByRole('menuitem', { name: 'Refreshing shells…' })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'Refreshing shells…' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(launcher).toBeFocused();
   const restore = page.getByRole('button', { name: 'Restore and connect' });
@@ -298,7 +303,7 @@ test('a click to focus a split ignores file links and enabling broadcast clears 
 
 test('notification denial rolls back opt-in and permits retry', async ({ page }) => {
   await connect(page);
-  await page.locator('#session-activity').click();
+  await chooseCommand(page, /^Session activity/);
   const dialog = page.getByRole('dialog', { name: 'Session activity' });
   await dialog.getByRole('button', { name: 'Settings' }).click();
   const notifications = dialog.getByRole('checkbox', { name: /Desktop notifications/ });

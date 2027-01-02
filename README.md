@@ -62,7 +62,7 @@ All supported features are available without signing in to GEEKFUN or purchasing
 - **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
 - Work across SSH, local shells, SFTP Files, RDP, and VNC in a shared tab strip and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`). You can swap panes, move them between tabs, maximize them, or detach them without disconnecting.
 
-Use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
+Select **Import hosts** on an empty Hosts page or use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
 
 Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **OpenSSH · ~/.ssh/config** in **Import hosts** and click **Preview**. Keep passwords and private keys in AnyTerm Keychains. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
 
@@ -70,9 +70,10 @@ Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **
 
 ### Sessions & Terminal
 
+- Use the **Command palette** to start a local shell, connect over SSH, open a remote desktop or find keyboard shortcuts. Outside the terminal, the palette lists your open tabs first. Select a tab to resume it or choose **Open another session** for a separate connection.
 - Every xterm.js terminal and SFTP pane identifies its active account, environment, endpoint, and route. SFTP Files always displays its actual file destination and warns on shell gateway or container mismatches before writes.
 
-Open **Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
+Open **Command palette → Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
 
 ### Monitoring
 
@@ -84,7 +85,7 @@ Open **Monitor** in a terminal for a live view of that SSH connection. Closing t
 
 ### Remote desktop
 
-Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **New session → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
+Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **Command palette → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
 
 ### Assistant and MCP
 

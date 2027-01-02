@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -301,8 +302,7 @@ test('queued drafts never follow a tab change or an intervening change in paste 
   await button(page, 'Insert').click();
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.evaluate(() => window.anytermFixture.settle('ssh_write'));
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /^Switch to /);
   await expect(draft(page)).toHaveValue('pwd');
   expect(await writes(page)).toHaveLength(2);
 });

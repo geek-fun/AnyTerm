@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -29,17 +30,15 @@ test('phone retains separate SSH drafts across host navigation and rotation', as
   await connect(page);
   const draft = page.getByRole('textbox', { name: 'Command draft' });
   await draft.fill('echo first');
-  await button(page, 'New session').tap();
-  await page.getByRole('menuitem', { name: 'Example host' }).tap();
+  await chooseCommand(page, /^Open .*Example host/, true);
   await expect(button(page, 'Open tabs (2)')).toBeVisible();
   await expect(draft).toHaveValue('');
   await draft.fill('echo second');
   await page.getByRole('link', { name: 'Browse hosts' }).tap();
   await expect(button(page, 'Choose SSH connection for Example host')).toBeVisible();
-  await button(page, 'Open tabs (2)').tap();
+  await expect(button(page, 'Open tabs (2)')).toHaveCount(0);
+  await chooseCommand(page, /^Switch to Example host.*#2/, true);
   const sheet = page.locator('.tab-picker[data-mobile-surface="sheet"]');
-  await expect(sheet).toBeVisible();
-  await sheet.locator('.picker-select').last().tap();
   await expect(draft).toHaveValue('echo second');
   await page.setViewportSize({ width: 844, height: 390 });
   await button(page, 'Open tabs (2)').tap();
@@ -247,8 +246,7 @@ test.describe('tablet', () => {
     await connect(page);
     await expect(page.locator('.xterm-rows')).toContainText('fixture$');
     await expect(page.locator('.xterm-rows')).not.toContainText('Connecting');
-    await button(page, 'New session').tap();
-    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await chooseCommand(page, /^Open .*Example host/, true);
     const tabs = page.locator('.session-tab-select');
     const indicator = page.locator('.session-tab-liquid-pill');
     const header = page.locator('.session-header');
@@ -301,8 +299,7 @@ test.describe('tablet', () => {
     await expect.poll(writes).toHaveLength(1);
     await button(page, 'Command Mode').tap();
     await draft.fill('still editing');
-    await button(page, 'New session').tap();
-    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await chooseCommand(page, /^Open .*Example host/, true);
     await expect(page.locator('.session-tab-select')).toHaveCount(2);
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     await expect(draft).toHaveCount(0);
@@ -383,8 +380,7 @@ test.describe('tablet', () => {
       'true',
     );
     await page.keyboard.type('c');
-    await button(page, 'New session').tap();
-    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await chooseCommand(page, /^Open .*Example host/, true);
     await expect(panes).toHaveCount(1);
     await page.locator('.session-tab-select').first().tap();
     await expect(left.locator(input)).toBeFocused();
@@ -512,8 +508,7 @@ test.describe('tablet', () => {
     await expect.poll(writes).toHaveLength(2);
     const [first] = await writes();
     await output('\r\nStreaming 1');
-    await button(page, 'New session').tap();
-    await page.getByRole('menuitem', { name: 'Example host' }).tap();
+    await chooseCommand(page, /^Open .*Example host/, true);
     await expect(tabs).toHaveCount(2);
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     await output('\r\x1b[KStreaming 2\r\nApprove file creation?');
@@ -676,8 +671,7 @@ test.describe('tablet', () => {
     await page.getByRole('menuitem', { name: 'Audit log', exact: true }).tap();
     await expect(page.locator('#audit-title')).toBeVisible();
     await expect(page.locator('.session-tabs')).toHaveCount(0);
-    await page.locator('#workspace-switcher').tap();
-    await page.locator('.picker-select').tap();
+    await chooseCommand(page, /^Switch to /, true);
     await expect(page.locator('.session-tab')).toHaveCount(1);
   });
 });
@@ -721,8 +715,7 @@ test('phone keeps jump hosts and forwarding in the host editor and prevents dupl
   page,
 }) => {
   await launch(page, { jumpHost: true });
-  await button(page, 'Actions for host Example host').tap();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).tap();
+  await page.getByRole('button', { name: 'Open details for Example host' }).tap();
   const host = page.getByRole('region', { name: 'Edit host' });
   await host.locator('.connection-heading').tap();
   const dialog = page.getByRole('region', { name: 'SSH connection' });
@@ -783,14 +776,13 @@ test('landscape software keyboard preserves multiple PTY rows and restores the s
     .toBeGreaterThanOrEqual(4);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await expect(button(page, 'Open tabs (1)')).toBeVisible();
+  await expect(page.locator('.phone-title')).toBeVisible();
 });
 
 for (const importedAuth of ['keyFile', 'agent'] as const) {
   test('requires a supported method before using imported ' + importedAuth, async ({ page }) => {
     await launch(page, { importedAuth });
-    await button(page, 'Actions for host Example host').tap();
-    await page.getByRole('menuitem', { name: 'Edit', exact: true }).tap();
+    await page.getByRole('button', { name: 'Open details for Example host' }).tap();
     const host = page.getByRole('region', { name: 'Edit host' });
     await host.locator('.connection-heading').tap();
     const dialog = page.getByRole('region', { name: 'SSH connection' });
@@ -828,8 +820,7 @@ test('the Chinese host editor explains unsupported authentication on a tablet', 
   const toggleBox = (await page.locator('.sidebar-toggle').boundingBox())!;
   expect(toggleBox.width).toBeGreaterThanOrEqual(40);
   expect(toggleBox.height).toBeGreaterThanOrEqual(40);
-  await button(page, '主机 Example host 的操作').tap();
-  await page.getByRole('menuitem', { name: '编辑', exact: true }).tap();
+  await button(page, '查看 Example host 详情').tap();
   const dialog = page.getByRole('dialog', { name: '编辑主机' });
   await expect(dialog).not.toHaveAttribute('data-mobile-surface', 'page');
   await expect(dialog.getByText(/仅支持桌面端/)).toBeVisible();
@@ -1127,7 +1118,7 @@ test.describe('iPhone', () => {
   });
 });
 
-test('Android Back dismisses the switcher, leaves the terminal running and restores Hosts after the last close', async ({
+test('Android Back dismisses the palette, leaves the terminal running and restores Hosts after the last close', async ({
   page,
 }) => {
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -1135,36 +1126,26 @@ test('Android Back dismisses the switcher, leaves the terminal running and resto
   await launch(page);
   await connect(page);
   await expect(page.locator('.sidebar')).toBeHidden();
-  const picker = button(page, 'Open tabs (1)');
-  const sheet = page.locator('.tab-picker[data-mobile-surface="sheet"]');
+  const palette = button(page, 'Command palette');
   const draft = page.getByRole('textbox', { name: 'Command draft' });
   await draft.fill('pwd');
-  await picker.tap();
-  await expect(sheet.locator('.picker-select')).toHaveAttribute('aria-pressed', 'true');
+  await palette.tap();
+  await expect(page.locator('#command-palette-query')).toBeVisible();
   await androidBack(page);
-  await expect(sheet).toBeHidden();
+  await expect(page.locator('#command-palette-query')).toBeHidden();
   await expect(draft).toHaveValue('pwd');
   await androidBack(page);
   await expect(page.locator('.sidebar a')).toHaveCount(4);
   await expect(page.locator('.home-actions')).toBeVisible();
-  const search = page.getByRole('searchbox');
-  await expect(search).toBeInViewport({ ratio: 1 });
-  const box = (await picker.boundingBox())!;
-  expect(box.width).toBeGreaterThanOrEqual(44);
-  expect(box.height).toBeGreaterThanOrEqual(44);
-  expect(box.x + box.width).toBeLessThanOrEqual((await search.boundingBox())!.x);
+  await expect(page.getByRole('searchbox')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#workspace-switcher')).toHaveCount(0);
   await page.getByRole('link', { name: 'Agents', exact: true }).tap();
-  await picker.tap();
-  await expect(sheet.locator('.picker-select')).toHaveAttribute('aria-pressed', 'false');
-  await sheet.locator('.picker-select').tap();
+  await chooseCommand(page, /^Switch to Example host/, true);
   await expect(draft).toHaveValue('pwd');
-  await page.getByRole('link', { name: 'Browse hosts' }).tap();
-  await picker.tap();
-  const close = sheet.getByRole('button', { name: 'Close Example host' });
+  const close = button(page, 'Close Example host');
   await expect(close).toBeInViewport({ ratio: 1 });
   expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await close.tap();
-  await expect(picker).toHaveCount(0);
   await expect(page.locator('.sidebar')).toBeVisible();
   await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Home');
   await expect
@@ -1181,25 +1162,25 @@ test('Android Back dismisses the switcher, leaves the terminal running and resto
   ).toBe(1);
 });
 
-test('mobile quick connect is reachable without an open tab and never exposes a local shell or remote desktop', async ({
+test('mobile palette opens SSH and remote desktop without offering a local shell', async ({
   page,
 }) => {
   await launch(page);
-  const create = button(page, 'New session');
+  const create = button(page, 'Command palette');
   await create.tap();
-  await expect(page.getByRole('menuitem', { name: /Default shell/ })).toHaveCount(0);
-  await expect(page.getByRole('menuitem', { name: 'Remote desktop' })).toBeVisible();
-  await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
+  await expect(page.getByRole('option', { name: /Open local terminal/ })).toHaveCount(0);
+  await expect(page.getByRole('option', { name: 'Remote desktop' })).toBeVisible();
+  await page.getByRole('option', { name: /Quick connect/ }).tap();
   const dialog = page.getByRole('dialog', { name: /Quick connect/ });
   await expect(dialog).toHaveAttribute('data-mobile-surface', 'sheet');
   await androidBack(page);
   await expect(create).toBeFocused();
   await create.tap();
-  await page.getByRole('menuitem', { name: /Quick connect/ }).tap();
+  await page.getByRole('option', { name: /Quick connect/ }).tap();
   await dialog.getByLabel('Host', { exact: true }).fill('dev.example');
   await dialog.getByLabel('Username').fill('ops');
   await dialog.getByRole('button', { name: 'Connect', exact: true }).tap();
-  await expect(button(page, 'Open tabs (1)')).toBeVisible();
+  await expect(page.locator('.phone-title')).toBeVisible();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('save_host_record');
   await page.evaluate(() =>

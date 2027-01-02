@@ -326,6 +326,8 @@ test('terminal and dashboard share a watched SSH sampling run without double pol
   await page.locator('.card-actions button').click();
   await page.getByRole('menuitem', { name: 'Monitor', exact: true }).click();
   await expect(page.locator('.fleet-status')).toContainText('Live');
+  await expect(page.locator('#monitoring-run')).toHaveText('Pause');
+  await expect(page.getByRole('button', { name: 'Pause monitoring Example host' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Open terminal for Example host' }).click();
   await page.locator('#terminal-monitor-toggle').click();
   await expect(page.locator('#terminal-monitor')).toContainText('Live');

@@ -61,6 +61,28 @@ const sampleWidths = (toggle: Locator, selector: string, reverse = false) =>
     { selector, reverse },
   );
 
+test('host and keychain names edit directly and keychain removal still requires confirmation', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { importedAuth: 'keyFile' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /^Edit/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  const key = page.getByRole('button', { name: /^Example keychain/ });
+  await key.click();
+  await expect(page.getByRole('dialog', { name: 'Edit keychain' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(key).toBeFocused();
+  const remove = page.getByRole('button', { name: 'Remove keychain Example keychain' });
+  await remove.press('Enter');
+  await expect(page.getByRole('alertdialog', { name: 'Remove keychain' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  expect(await callCount(page, 'remove_keychain')).toBe(0);
+});
+
 test('pointer-down feedback precedes activation, and input and keyboard focus stay visible', async ({
   page,
   browserName,
@@ -245,8 +267,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   page,
 }) => {
   await openHome(page);
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit host' });
   const save = dialog.getByRole('button', { name: 'Save', exact: true });
   const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
@@ -275,7 +296,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(save).toBeEnabled();
   await save.click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Actions for host Example host' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Open details for Example host' })).toBeFocused();
 });
 
 test('keychain validation focuses and identifies the first invalid field', async ({ page }) => {

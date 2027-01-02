@@ -133,8 +133,7 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await expect(page.getByText('Imported 1 host.')).toBeVisible();
   expect(await importedIds(page)).toEqual(['imported']);
 
-  await page.getByRole('button', { name: 'Actions for host Build runner' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Build runner' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await editor.getByRole('tab', { name: 'Options', exact: true }).click();
   await expect(editor.getByLabel('SSH keepalive interval (seconds)')).toHaveValue('45');
@@ -213,8 +212,7 @@ test('creating and editing hosts start with the name and leave SSH config unread
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   for (const name of ['Add host', 'Edit host']) {
     if (name === 'Edit host') {
-      await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-      await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+      await page.getByRole('button', { name: 'Open details for Example host' }).click();
     }
     const editor = page.getByRole('dialog', { name });
     await expect(editor.locator('#conn-name')).toBeFocused();

@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -30,8 +31,7 @@ const events = (page: Page) =>
 const standalone = async (page: Page, ultimate = false) => {
   await page.addInitScript(installDesktopFixture, { ultimate });
   await page.goto('/');
-  await page.getByRole('button', { name: 'New session', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
+  await chooseCommand(page, 'Remote desktop');
 };
 
 for (const protocol of ['VNC', 'RDP']) {
@@ -205,8 +205,7 @@ test('remote desktop works with a legacy session present and makes no account re
   await page.goto('/');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.locator('.settings-sidebar a').filter({ hasText: 'Account' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'New session', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
+  await chooseCommand(page, 'Remote desktop');
   await page.getByLabel('Host', { exact: true }).fill('workstation.example.test');
   await page.getByLabel('Password', { exact: true }).fill('fixture');
   await defer(page);
@@ -263,8 +262,7 @@ test('returning to RDP ignores background copies but sends the next foreground c
   await share.click();
   await expect.poll(() => events(page)).toContainEqual({ kind: 'clipboard', text: 'initial' });
   await page.keyboard.press('Escape');
-  await page.locator('#new-session').click();
-  await page.getByRole('menuitem', { name: /Example host/ }).click();
+  await chooseCommand(page, /^Open .*Example host/);
   await expect.poll(() => events(page)).toContainEqual({ kind: 'sharing', enabled: false });
   await page.evaluate(() => {
     window.anytermFixture.setClipboard('background');
@@ -399,8 +397,7 @@ for (const compact of [false, true]) {
         .click();
       const terminal = page.locator('.xterm-helper-textarea');
       await expect(terminal).toBeFocused();
-      await page.getByRole('button', { name: compact ? '新建会话' : 'New session' }).click();
-      await page.getByRole('menuitem', { name: compact ? '远程桌面' : 'Remote desktop' }).click();
+      await chooseCommand(page, compact ? '远程桌面' : 'Remote desktop');
       const setup = page.locator('.setup');
       await expect(setup.getByLabel(compact ? '主机' : 'Host', { exact: true })).toBeDisabled();
       await setup.getByRole('button', { name: compact ? '使用钥匙串' : 'Use keychain' }).click();
@@ -707,9 +704,8 @@ test('restores a spanned desktop and reports microphone access in a compact Chin
       metadata: { currentWindow: { label: 'main' } },
     }),
   );
-  await page.getByRole('button', { name: '新建会话' }).click();
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  await page.getByRole('menuitem', { name: '远程桌面' }).click();
+  await chooseCommand(page, '远程桌面');
   await button('RDP').click();
   await page.locator('.setup').getByLabel('主机', { exact: true }).fill('windows.test');
   await page.getByLabel('Windows 账户').fill('user');
@@ -779,8 +775,7 @@ test('two desktops keep address, latency, controls and input with their own sess
   const studioBar = page.locator('.desktop-actions:visible').filter({ hasText: '192.0.2.14:3389' });
   await expect(studioBar).toContainText('RDP');
   await expect(studio).not.toContainText('192.0.2.14');
-  await page.getByRole('button', { name: 'New session' }).click();
-  await page.getByRole('menuitem', { name: 'Remote desktop' }).click();
+  await chooseCommand(page, 'Remote desktop');
   await connect('Lab', 'lab.example', 'VNC');
   const lab = page.locator('.session-tab').filter({ hasText: 'Lab' });
   const labBar = page.locator('.desktop-actions:visible').filter({ hasText: 'lab.example:5900' });
@@ -869,8 +864,7 @@ test('two desktops keep address, latency, controls and input with their own sess
   await expect(labBar).toContainText('41 ms');
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await expect(page.locator('.sidebar')).toHaveCSS('width', '178px');
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').filter({ hasText: 'Lab' }).click();
+  await chooseCommand(page, /^Switch to Lab/);
   await expect(page.locator('.sidebar')).toHaveCSS('width', '52px');
   await expect(labBar.getByRole('button', { name: 'Full screen' })).toBeVisible();
 });

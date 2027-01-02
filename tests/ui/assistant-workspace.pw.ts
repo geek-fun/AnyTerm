@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -116,8 +117,7 @@ test('a pending SSH approval moves to Agents and its original thread remains rea
   await message(page).fill('Later question');
   await message(page).press('Enter');
   await expect(page.getByRole('option', { name: /Later question/ })).toBeVisible();
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /^Switch to /);
   await page.getByRole('button', { name: 'Close Example host', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Hosts', exact: true })).toBeVisible();
   await nav(page, 'Agents');

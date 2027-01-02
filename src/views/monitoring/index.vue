@@ -210,6 +210,7 @@
                       <RotateCw :size="15" aria-hidden="true" />
                     </Button>
                     <Button
+                      v-if="hosts.length > 1"
                       type="button"
                       variant="ghost"
                       size="icon-sm"

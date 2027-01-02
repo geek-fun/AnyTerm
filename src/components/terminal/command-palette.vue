@@ -24,7 +24,7 @@
           aria-autocomplete="list"
           @keydown.down.prevent="move(1)"
           @keydown.up.prevent="move(-1)"
-          @keydown.enter.prevent="choose(filtered[index])"
+          @keydown.enter="submit"
         />
       </div>
       <div
@@ -41,18 +41,25 @@
           role="option"
           tabindex="-1"
           :aria-selected="index === position"
+          :aria-busy="action.pending"
+          :disabled="action.disabled"
+          :aria-disabled="action.disabled || action.pending"
           class="ui-pressable palette-option"
+          :class="{ 'with-detail': action.detail }"
           @pointermove="index = position"
           @mousedown.prevent
           @click="choose(action)"
         >
-          <span>{{ action.label }}</span>
+          <span :title="action.label">{{ action.label }}</span>
           <span v-if="action.detail" class="palette-detail">{{ action.detail }}</span>
           <kbd v-if="actionShortcut(action.id)" :aria-label="actionShortcut(action.id)?.aria">
             {{ actionShortcut(action.id)?.label }}
           </kbd>
         </button>
       </div>
+      <p v-if="localShellsFailed" class="text-xs text-destructive-text" role="alert">
+        {{ $t('localTerminal.discoveryFailed') }}
+      </p>
       <p v-if="!filtered.length" class="palette-empty" role="status">
         {{ $t('terminalExperience.noActions') }}
       </p>
@@ -64,6 +71,7 @@
 import { Search } from 'lucide-vue-next';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { localShellsFailed } from '@/common/localShells';
 import { fuzzyRank } from '@/common/terminalPreferences';
 import { isTerminalShortcut, shortcutAria, shortcutLabel } from '@/common/terminalShortcuts';
 import { useAppStore } from '@/store';
@@ -79,12 +87,21 @@ const open = ref(false);
 const query = ref('');
 const index = ref(0);
 let opener: HTMLElement | null = null;
-let selected: PaletteAction | undefined;
+const selected = shallowRef<PaletteAction>();
 const filtered = computed(() =>
   props.actions
+    .filter(action => !action.searchOnly || query.value.trim())
+    .filter(
+      action =>
+        !action.requiresTerm ||
+        query.value.toLowerCase().includes(action.requiresTerm.toLowerCase()),
+    )
     .map(action => ({
       action,
-      rank: fuzzyRank(query.value, `${action.label} ${action.detail ?? ''}`),
+      rank: Math.min(
+        fuzzyRank(query.value, [action.label, action.detail].filter(Boolean).join(' ')),
+        action.alias ? fuzzyRank(query.value, action.alias) : Infinity,
+      ),
     }))
     .filter(({ rank }) => Number.isFinite(rank))
     .sort((a, b) => a.rank - b.rank)
@@ -118,13 +135,22 @@ const focusInput = (event: Event) => {
 const restoreFocus = (event: Event) => {
   event.preventDefault();
   opener?.focus();
-  const action = selected;
-  selected = undefined;
+  const action = selected.value;
+  selected.value = undefined;
   action?.run();
 };
+const submit = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  choose(filtered.value[index.value]);
+};
 const choose = (action?: PaletteAction) => {
-  if (!action) return;
-  selected = action;
+  if (!action || action.disabled || action.pending) return;
+  if (action.keepOpen) {
+    action.run();
+    return;
+  }
+  selected.value = action;
   open.value = false;
 };
 const toggle = () => {
@@ -137,7 +163,7 @@ const toggle = () => {
   index.value = 0;
   open.value = true;
 };
-defineExpose({ toggle, open });
+defineExpose({ toggle, open, closing: computed(() => !open.value && !!selected.value) });
 </script>
 
 <style scoped>
@@ -167,7 +193,10 @@ defineExpose({ toggle, open });
   border-radius: 5px;
   text-align: start;
 }
-.palette-option:hover:not([aria-selected='true']) {
+.palette-option:disabled {
+  opacity: 0.5;
+}
+.palette-option:hover:not(:disabled, [aria-selected='true']) {
   background: var(--list-hover-bg);
 }
 .palette-option[aria-selected='true'] {
@@ -185,6 +214,13 @@ defineExpose({ toggle, open });
 .palette-empty {
   color: hsl(var(--muted-foreground));
   font-size: 12px;
+}
+@media (max-width: 520px) {
+  .palette-option.with-detail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
 }
 .palette-option kbd {
   flex: none;

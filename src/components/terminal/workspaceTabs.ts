@@ -33,7 +33,7 @@ const createWorkspaceTabs = () => {
   const sessionStore = useSessionStore();
   const hostStore = useConnectionStore();
   const secretStore = useSecretStore();
-  const { tabs, sessions, activeTab, activeId } = storeToRefs(sessionStore);
+  const { tabs, sessions, activeId } = storeToRefs(sessionStore);
   const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
   const route = useRoute();
   const router = useRouter();
@@ -158,8 +158,6 @@ const createWorkspaceTabs = () => {
     });
   });
 
-  // Saved connections list for New Session (+) menu and Split With menu
-
   const allSavedEntries = computed(() =>
     hostStore.hostRecords.flatMap(host =>
       host.connections.map(conn => {
@@ -169,18 +167,6 @@ const createWorkspaceTabs = () => {
           host,
           conn,
           title: suffix ? `${host.name} · ${suffix}` : host.name,
-          searchText: [
-            host.name,
-            host.address,
-            host.environment ?? '',
-            conn.label,
-            conn.protocol,
-            summary.account,
-            summary.effectiveEndpoint,
-            summary.routeSummary,
-          ]
-            .join(' ')
-            .toLowerCase(),
         };
       }),
     ),
@@ -302,11 +288,7 @@ const createWorkspaceTabs = () => {
       focusWorkspace.value?.(nextId);
       return;
     }
-    const view = tabViews.value.find(v => v.id === activeTab.value?.id);
-    if (view) {
-      const button = document.getElementById(view.buttonId);
-      (button?.offsetWidth ? button : document.getElementById('workspace-switcher'))?.focus();
-    }
+    document.getElementById('command-palette-trigger')?.focus();
   };
 
   const requestClose = async (kind: CloseRequest['kind'], id: string) => {

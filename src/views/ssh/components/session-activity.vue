@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
-import { ScrollText } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
-  DialogTrigger,
   DialogContent,
   DialogHeader,
   DialogTitle,
@@ -24,6 +22,18 @@ const emit = defineEmits<{ askAi: [text: string]; plain: [] }>();
 const { t, locale } = useLang();
 const app = useAppStore();
 const open = ref(false);
+let opener: HTMLElement | null;
+const show = () => {
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  open.value = true;
+};
+const restoreFocus = (event: Event) => {
+  if (opener?.isConnected) {
+    event.preventDefault();
+    opener.focus();
+  }
+  opener = null;
+};
 const section = ref<'blocks' | 'tmux' | 'jobs' | 'settings'>('blocks');
 const hostId = computed(() => props.session.connection.id ?? '');
 const settings = computed(() => app.shellSettings[hostId.value] ?? defaultShellSettings);
@@ -122,27 +132,20 @@ const analyze = async (block: CommandBlock) => {
   }
 };
 const sections = ['blocks', 'tmux', 'jobs', 'settings'] as const;
+defineExpose({ show, activityLabel });
 </script>
 
 <template>
+  <span
+    v-if="runningCount"
+    class="activity-count tabular-nums"
+    :title="activityLabel"
+    :aria-label="activityLabel"
+  >
+    {{ $t('continuity.runningJobs', { count: runningCount }) }}
+  </span>
   <Dialog v-model:open="open">
-    <DialogTrigger as-child>
-      <Button
-        id="session-activity"
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        :aria-label="activityLabel"
-        :title="activityLabel"
-        class="relative"
-      >
-        <ScrollText :size="16" aria-hidden="true" />
-        <span v-if="runningCount" class="activity-count tabular-nums" aria-hidden="true">{{
-          runningCount
-        }}</span>
-      </Button>
-    </DialogTrigger>
-    <DialogContent mobile="page" class="session-activity">
+    <DialogContent mobile="page" class="session-activity" @close-auto-focus="restoreFocus">
       <DialogHeader>
         <DialogTitle>{{ $t('continuity.title') }}</DialogTitle>
         <DialogDescription class="truncate"
@@ -417,14 +420,8 @@ pre {
   color: hsl(var(--muted-foreground));
 }
 .activity-count {
-  position: absolute;
-  inset-block-start: -2px;
-  inset-inline-end: -2px;
-  font-size: 10px;
-  line-height: 14px;
-  min-width: 14px;
-  border-radius: 8px;
-  background: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
+  font-size: 11px;
+  padding-inline: 4px;
+  color: hsl(var(--muted-foreground));
 }
 </style>

@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { focusStep } from './keyboard';
 import { expect, test } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
@@ -20,7 +21,7 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   expect(shellActionsBox.x + shellActionsBox.width).toBeGreaterThan(barBox.x + barBox.width - 24);
   await expect(
     shellActions.getByRole('button', { name: 'Local terminal', exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(
     shellActions.getByRole('button', { name: 'Command palette', exact: true }),
   ).toBeVisible();
@@ -176,6 +177,7 @@ test('empty Home renders minimal landing state without redundant table headers o
   await expect(page.getByRole('heading', { name: 'No hosts yet', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add host', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import hosts', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add or transfer hosts' })).toHaveCount(0);
   await expect(page.locator('#home-hosts table')).toHaveCount(0);
   await expect(page.locator('#home-keychains ul.keychain-list')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Sessions', exact: true })).toHaveCount(0);
@@ -289,8 +291,7 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
   const initialTabLeft = await page
     .locator('.session-tab-liquid-pill')
     .evaluate(el => el.getBoundingClientRect().left);
-  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Default shell', exact: true }).click();
+  await chooseCommand(page, 'Open local terminal');
   await expect
     .poll(() =>
       page.locator('.session-tab-liquid-pill').evaluate(el => el.getBoundingClientRect().left),

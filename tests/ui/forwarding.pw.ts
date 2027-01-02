@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -7,8 +8,7 @@ test('saved rules restore into a terminal tab and a failed start can be retried'
   await page.addInitScript(installDesktopFixture, { jumpHost: true });
   await page.goto('/');
   const menu = page.getByRole('button', { name: 'Actions for host Example host' });
-  await menu.click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await editor.getByRole('tab', { name: 'Route' }).click();
   await editor.getByRole('combobox', { name: 'Jump hosts' }).click();
@@ -22,7 +22,7 @@ test('saved rules restore into a terminal tab and a failed start can be retried'
     ),
   ).toMatchObject({ args: { routeHops: ['jump-1'] }, connectionId: 'host-1' });
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(menu).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Open details for Example host' })).toBeFocused();
 
   await menu.press('Enter');
   await page.getByRole('menuitem', { name: 'Port forwarding' }).click();
@@ -146,8 +146,7 @@ test('signed-out users can start forwarding and keep their SSH jump route', asyn
   await page.getByRole('button', { name: 'Close Example host' }).click();
   await expect(page.locator('#home-add-item')).toBeFocused();
 
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await editor.getByRole('tab', { name: 'Route' }).click();
   await editor.getByRole('combobox', { name: 'Jump hosts' }).click();
@@ -175,8 +174,7 @@ test('an ordered route can be reordered by keyboard and a saved fingerprint can 
 }) => {
   await page.addInitScript(installDesktopFixture, { jumpHost: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await expect(editor.getByText('SHA256:fixture-host-key')).toBeVisible();
   await editor.getByRole('button', { name: 'Clear fingerprint' }).click();
@@ -210,8 +208,7 @@ test('a second terminal shows the same listener and takes ownership when the fir
 }) => {
   await page.addInitScript(installDesktopFixture, { ultimate: false });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await editor.getByRole('tab', { name: 'Port forwarding' }).click();
   await editor.getByRole('button', { name: 'Add rule' }).click();
@@ -223,8 +220,7 @@ test('a second terminal shows the same listener and takes ownership when the fir
 
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'New session' }).click();
-  await page.getByRole('menuitem', { name: /Example host/ }).click();
+  await chooseCommand(page, /^Open .*Example host/);
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   const forwarding = page.getByRole('button', { name: 'Port forwarding' });
   await forwarding.click();
@@ -249,10 +245,8 @@ test('editing a host does not discard inline rules or inherit a closed SSH test'
 }) => {
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
-  const menu = page.getByRole('button', { name: 'Actions for host Example host' });
   const edit = async () => {
-    await menu.click();
-    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    await page.getByRole('button', { name: 'Open details for Example host' }).click();
   };
   await edit();
   const editor = page.getByRole('dialog', { name: 'Edit host' });

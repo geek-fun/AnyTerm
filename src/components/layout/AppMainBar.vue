@@ -1,21 +1,13 @@
 <script setup lang="ts">
-import { touchTerminal, supportsLocalShell } from '@/composables/usePlatform';
-import { useMediaQuery } from '@vueuse/core';
+import { touchTerminal } from '@/composables/usePlatform';
 import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
-import { House, Command, SquareTerminal, Sparkles } from 'lucide-vue-next';
+import { House, Command, Sparkles } from 'lucide-vue-next';
 import WindowControls from './WindowControls.vue';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import TransferPopover from '@/views/ssh/components/transfer-popover.vue';
-import LocalShellItems from '@/components/terminal/local-shell-items.vue';
-import { refreshLocalShells, type LocalShell } from '@/common/localShells';
 import { shortcutLabel } from '@/common/terminalShortcuts';
-import { useAppStore, useSessionStore } from '@/store';
+import { useAppStore } from '@/store';
 
 defineProps<{
   pageTitle?: string;
@@ -24,23 +16,13 @@ defineProps<{
   showWindowControls: boolean;
 }>();
 
-const emit = defineEmits<{ palette: []; localShell: [shell: LocalShell] }>();
-const narrow = useMediaQuery('(max-width: 359px)');
+const emit = defineEmits<{ palette: [] }>();
 const app = useAppStore();
 const { dockOpen, toggleDock } = useAssistantWorkspace();
-const sessions = useSessionStore();
-let selected: LocalShell | undefined;
 const openPalette = (event: MouseEvent) => {
   if (event.currentTarget instanceof HTMLElement)
     event.currentTarget.focus({ preventScroll: true });
   emit('palette');
-};
-const launch = (event: Event) => {
-  if (!selected) return;
-  event.preventDefault();
-  const shell = selected;
-  selected = undefined;
-  emit('localShell', shell);
 };
 </script>
 
@@ -48,7 +30,7 @@ const launch = (event: Event) => {
   <header
     role="banner"
     class="app-main-bar grid shrink-0 h-10 items-center relative isolate"
-    :class="{ 'app-main-bar--native-controls': showWindowControls }"
+    :class="{ 'app-main-bar--native-controls': showWindowControls, 'touch-bar': touchTerminal }"
     data-tauri-drag-region
   >
     <div class="h-full" aria-hidden="true" data-tauri-drag-region />
@@ -99,64 +81,29 @@ const launch = (event: Event) => {
       class="app-main-bar-shell-actions flex shrink-0 items-center gap-1"
       :class="{ 'pr-1.5': showWindowControls }"
     >
-      <template v-if="!desktopActive">
-        <TransferPopover />
-        <DropdownMenu
-          v-if="supportsLocalShell && !(touchTerminal && (narrow || $route.name === 'Agents'))"
-          @update:open="open => open && refreshLocalShells()"
-        >
-          <DropdownMenuTrigger as-child>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              class="h-7 w-7 text-muted-foreground hover:text-foreground disabled:pointer-events-auto disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
-              :aria-label="$t('localTerminal.title')"
-              :title="$t('localTerminal.title')"
-              :disabled="!sessions.canOpenTerminal"
-            >
-              <SquareTerminal :size="15" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            class="max-h-72 w-56 overflow-auto"
-            align="end"
-            @close-auto-focus="launch"
+      <TransferPopover v-if="!desktopActive" />
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <Button
+            id="command-palette-trigger"
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="h-7 w-7 text-muted-foreground hover:text-foreground"
+            :aria-label="$t('terminalExperience.palette')"
+            @click="openPalette"
           >
-            <LocalShellItems @launch="shell => (selected = shell)" />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <Tooltip
-          v-if="
-            !(
-              touchTerminal &&
-              narrow &&
-              $route.name === 'Terminal' &&
-              sessions.activeSession?.kind === 'ssh'
-            )
-          "
-        >
-          <TooltipTrigger as-child>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              class="h-7 w-7 text-muted-foreground hover:text-foreground"
-              :aria-label="$t('terminalExperience.palette')"
-              @click="openPalette"
-            >
-              <Command :size="15" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            {{
-              [$t('terminalExperience.palette'), shortcutLabel(app.shortcutBindings.palette)]
-                .filter(Boolean)
-                .join(' · ')
-            }}
-          </TooltipContent>
-        </Tooltip>
-      </template>
+            <Command :size="15" aria-hidden="true" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {{
+            [$t('terminalExperience.palette'), shortcutLabel(app.shortcutBindings.palette)]
+              .filter(Boolean)
+              .join(' · ')
+          }}
+        </TooltipContent>
+      </Tooltip>
       <Tooltip v-if="$route.name !== 'Agents'">
         <TooltipTrigger as-child>
           <Button
@@ -271,7 +218,7 @@ const launch = (event: Event) => {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .app-main-bar {
+  .app-main-bar:not(.touch-bar) {
     transition: grid-template-columns var(--sidebar-duration, 150ms)
       var(--sidebar-easing, cubic-bezier(0.16, 1, 0.3, 1));
   }

@@ -33,25 +33,12 @@ export type LaunchOptions = {
   allowPendingTunnel?: boolean;
 };
 
-export const launchSavedConnection = (
+const resolveSavedTarget = (
   host: HostRecord,
   conn: ConnectionRecord,
-  options: LaunchOptions,
-): LaunchResult => {
-  if (conn.repairIssue) {
-    return {
-      kind: 'repair_required',
-      issue: conn.repairIssue,
-      hostId: host.id,
-      connectionId: conn.id,
-    };
-  }
+  options: Pick<LaunchOptions, 'allHosts' | 'secrets'>,
+) => {
   const sessions = useSessionStore();
-  const mode = options.splitFrom ? 'split' : options.newSession ? 'new' : 'focus';
-  // A request lives exactly as long as its connecting pane. Closing the pane
-  // releases its slot even when no native connection has started yet.
-  // Separate splits of the same saved connection can be pending in different tabs.
-  const launchKey = JSON.stringify([mode, conn.id, options.splitFrom?.paneId]);
   const ssh =
     conn.protocol === 'ssh'
       ? savedSshTarget(host, conn, options.allHosts, options.secrets)
@@ -93,6 +80,47 @@ export const launchSavedConnection = (
     const parent = sessions.sshSessions.find(s => s.id === session.parentSshSessionId);
     return !!via && !!parent && matchesSshTarget(parent, via);
   };
+  return { ssh, profile, via, sshHost, sshConnection, sameDesktop };
+};
+
+// An edited connection can still have tabs for its previous address or route.
+export const openSessionsForConnection = (
+  host: HostRecord,
+  conn: ConnectionRecord,
+  options: Pick<LaunchOptions, 'allHosts' | 'secrets'>,
+) => {
+  if (conn.repairIssue) return [];
+  const sessions = useSessionStore();
+  const { ssh, sameDesktop } = resolveSavedTarget(host, conn, options);
+  return ssh
+    ? sessions.sshSessions.filter(session => matchesSshTarget(session, ssh))
+    : sessions.desktopSessions.filter(sameDesktop);
+};
+
+export const launchSavedConnection = (
+  host: HostRecord,
+  conn: ConnectionRecord,
+  options: LaunchOptions,
+): LaunchResult => {
+  if (conn.repairIssue) {
+    return {
+      kind: 'repair_required',
+      issue: conn.repairIssue,
+      hostId: host.id,
+      connectionId: conn.id,
+    };
+  }
+  const sessions = useSessionStore();
+  const mode = options.splitFrom ? 'split' : options.newSession ? 'new' : 'focus';
+  // A request lives exactly as long as its connecting pane. Closing the pane
+  // releases its slot even when no native connection has started yet.
+  // Separate splits of the same saved connection can be pending in different tabs.
+  const launchKey = JSON.stringify([mode, conn.id, options.splitFrom?.paneId]);
+  const { ssh, profile, via, sshHost, sshConnection, sameDesktop } = resolveSavedTarget(
+    host,
+    conn,
+    options,
+  );
   const inFlight = sessions.sessions.find(
     s =>
       s.launchKey === launchKey &&

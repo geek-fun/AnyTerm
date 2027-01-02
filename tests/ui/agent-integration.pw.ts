@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -283,8 +284,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await panelAlert.getByRole('link', { name: 'Unlock vault' }).click();
   await page.locator('form').getByLabel('Master password').fill('test fixture passphrase');
   await page.locator('form').getByLabel('Master password').press('Enter');
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /^Switch to /);
   await expect(panel.getByRole('alert')).toBeHidden();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('Explain disk usage');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
@@ -381,8 +381,7 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
 
   // Host Edit Dialog -> AI tab: per-host permission override + Host AI Prompt (L3).
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const hostDialog = page.getByRole('dialog');
   await hostDialog.getByRole('tab', { name: 'AI', exact: true }).click();
   await expect(hostDialog.getByText('Inherits global default (Read-only)')).toBeVisible();
@@ -442,8 +441,7 @@ test('assistant dock collapses, resizes by keyboard, and works on local terminal
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'zsh', exact: true }).click();
+  await chooseCommand(page, 'Open zsh');
   await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
 
   const panel = page.getByRole('region', { name: 'Assistant' });
@@ -671,8 +669,7 @@ test('revoking while reviewing elsewhere dismisses the old direct approval on re
   await expect
     .poll(() => page.evaluate(() => window.anytermFixture.calls.includes('control_agent')))
     .toBe(true);
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /^Switch to /);
   await expect(input).toBeEnabled();
   await expect(review).toBeHidden();
   expect(

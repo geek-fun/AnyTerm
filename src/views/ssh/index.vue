@@ -31,18 +31,12 @@
             <DropdownMenuItem @select="openForwarding">{{
               $t('forwarding.title')
             }}</DropdownMenuItem>
-            <DropdownMenuItem v-if="narrowTools" @select="openPalette?.()">{{
-              $t('terminalExperience.palette')
-            }}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem @select="copyTerminal">{{
               $t('terminalShortcuts.copy')
             }}</DropdownMenuItem>
             <DropdownMenuItem @select="pasteTerminal(activeId)">{{
               $t('terminalShortcuts.paste')
-            }}</DropdownMenuItem>
-            <DropdownMenuItem @select="showShortcuts?.()">{{
-              $t('terminalExperience.shortcuts')
             }}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -101,21 +95,6 @@
             <TooltipContent side="bottom">{{ $t('files.open') }}</TooltipContent>
           </Tooltip>
         </template>
-        <Tooltip v-if="!compactTools">
-          <TooltipTrigger as-child>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              class="h-7 w-7 text-muted-foreground hover:text-foreground"
-              :aria-label="$t('terminalExperience.shortcuts')"
-              @click="openShortcutsFromButton"
-            >
-              <Keyboard :size="15" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ $t('terminalExperience.shortcuts') }}</TooltipContent>
-        </Tooltip>
       </div>
     </Teleport>
 
@@ -332,6 +311,7 @@
               </Button>
               <SessionActivity
                 v-if="activeSshSession && activeTerminal"
+                ref="sessionActivity"
                 :key="activeSshSession.id"
                 :session="activeSshSession"
                 :pane="activeTerminal"
@@ -987,7 +967,6 @@ import {
   Ellipsis,
   ExternalLink,
   Folder,
-  Keyboard,
   Maximize2,
   Monitor,
   Unplug,
@@ -1000,7 +979,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
-import { useElementSize, useMediaQuery } from '@vueuse/core';
+import { useElementSize } from '@vueuse/core';
 import { WindowControls } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -1028,8 +1007,6 @@ import {
 } from '@/components/ui/dialog';
 import {
   beforeTerminalPaletteOpen,
-  openCommandPalette,
-  openTerminalShortcuts,
   terminalPaletteActions,
   type PaletteAction,
 } from '@/components/terminal/paletteActions';
@@ -1099,8 +1076,6 @@ const activeSshSession = computed(() =>
 const isPageActive = useRouteActive();
 const desktopActive = computed(() => isDesktopSession(activeSession.value));
 const compactTools = touchTerminal;
-const narrowTools = useMediaQuery('(max-width: 359px)');
-const openPalette = inject(openCommandPalette);
 const {
   compactDock,
   showAssistant,
@@ -1389,11 +1364,7 @@ const openDesktopAlongside = (anchorId: string) => {
   openQuickDesktop(anchorId);
 };
 
-const showShortcuts = inject(openTerminalShortcuts);
-const openShortcutsFromButton = (event: MouseEvent) => {
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-  showShortcuts?.();
-};
+const sessionActivity = useTemplateRef<InstanceType<typeof SessionActivity>>('sessionActivity');
 const paletteActions = inject(terminalPaletteActions);
 const beforePaletteOpen = inject(beforeTerminalPaletteOpen);
 const library = useTemplateRef<InstanceType<typeof CommandLibrary>>('library');
@@ -2196,6 +2167,15 @@ watchEffect(() => {
     return;
   }
   paletteActions.value = [
+    ...(session.kind === 'ssh' && sessionActivity.value
+      ? [
+          {
+            id: 'session-activity',
+            label: sessionActivity.value.activityLabel,
+            run: () => sessionActivity.value?.show(),
+          },
+        ]
+      : []),
     ...tabActions,
     shortcut('find', toggleSearch),
     shortcut('snippets', () => library.value?.toggle('snippets')),

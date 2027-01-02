@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Eye, Layers, X } from 'lucide-vue-next';
+import { ChevronDown, Eye, X } from 'lucide-vue-next';
 import { useElementSize } from '@vueuse/core';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -18,7 +18,6 @@ import { useLiquidIndicator } from '@/composables';
 import { usePhoneLayout } from '@/composables/useMobileNavigation';
 import { shortcutActionKey, shortcutLabel } from '@/common/terminalShortcuts';
 import { useWorkspaceTabs } from './workspaceTabs';
-import NewSessionMenu from './new-session-menu.vue';
 import SessionIcon from './session-icon.vue';
 
 const sessionStore = useSessionStore();
@@ -39,6 +38,9 @@ const closeHint = computed(() =>
 );
 const picker = ref(false);
 const search = ref('');
+watch([selectedId, phone, () => tabViews.value.length], () => {
+  if (!phone.value || !current.value || tabViews.value.length < 2) picker.value = false;
+});
 const searchable = computed(() => tabViews.value.length > 4);
 watch(picker, open => {
   if (!open) search.value = '';
@@ -65,7 +67,7 @@ const acceptClose = () => {
   void confirmDisconnect();
 };
 const afterConfirmation = (event: Event) => {
-  const opener = closeOpener;
+  const opener = closeOpener ?? document.getElementById('command-palette-trigger');
   closeOpener = undefined;
   if (!opener?.isConnected) return;
   event.preventDefault();
@@ -85,7 +87,6 @@ const afterPicker = (event: Event) => {
 };
 const sessionTabsRef = ref<HTMLElement | null>(null);
 const { width } = useElementSize(sessionTabsRef);
-const overflow = ref(false);
 const tabLabels = computed(() =>
   tabViews.value.map(v => v.id + v.name + v.icon + (v.address ?? '')).join(),
 );
@@ -100,7 +101,6 @@ watch(
   async () => {
     await nextTick();
     const strip = sessionTabsRef.value;
-    overflow.value = !!strip && strip.scrollWidth > strip.clientWidth + 1;
     strip
       ?.querySelector('.session-tab[data-active="true"]')
       ?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
@@ -117,9 +117,9 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
 });
 </script>
 <template>
-  <div class="session-bar" :class="{ 'phone-bar': phone }">
+  <div v-if="current" class="session-bar" :class="{ 'phone-bar': phone }">
     <div
-      v-if="!phone && selectedId && tabViews.length"
+      v-if="!phone"
       ref="sessionTabsRef"
       class="session-tabs relative isolate"
       :class="{ 'session-tabs--liquid-ready': tabIndicatorVisible }"
@@ -179,23 +179,24 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
       </div>
     </div>
 
-    <Popover v-if="tabViews.length && (phone || !selectedId || overflow)" v-model:open="picker">
+    <span v-else-if="tabViews.length === 1" class="phone-title truncate text-sm">{{
+      current.name
+    }}</span>
+    <Popover v-else v-model:open="picker">
       <PopoverTrigger as-child>
         <Button
           id="workspace-switcher"
           type="button"
           variant="ghost"
           size="sm"
-          class="workspace-switcher"
-          :class="{ 'phone-current': phone && current }"
+          class="workspace-switcher phone-current"
           :aria-label="$t('sessions.switchTabs', { count: tabViews.length })"
           :title="$t('sessions.tabs')"
         >
-          <span v-if="phone && current" class="truncate">{{ current.name }}</span>
-          <small v-if="phone && current?.number" class="tab-number">{{ current.number }}</small>
-          <Layers :size="15" aria-hidden="true" /><span class="text-xs tabular-nums">{{
-            tabViews.length
-          }}</span>
+          <span class="truncate">{{ current.name }}</span>
+          <small v-if="current.number" class="tab-number">{{ current.number }}</small>
+          <span class="text-xs tabular-nums">{{ tabViews.length }}</span>
+          <ChevronDown :size="14" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -254,7 +255,7 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
       </PopoverContent>
     </Popover>
     <Button
-      v-if="phone && current"
+      v-if="phone && tabViews.length === 1"
       variant="ghost"
       type="button"
       size="icon-sm"
@@ -264,7 +265,6 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
       @click="closeFromBar(current.id, $event.currentTarget)"
       ><X :size="15" aria-hidden="true"
     /></Button>
-    <NewSessionMenu />
   </div>
   <Dialog :open="!!disconnectConfirm" @update:open="open => !open && (disconnectConfirm = null)">
     <DialogContent @close-auto-focus="afterConfirmation">
@@ -412,6 +412,9 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
   background: hsl(var(--border));
 }
 
+.phone-title {
+  flex: 1;
+}
 .workspace-switcher {
   flex: none;
   gap: 4px;

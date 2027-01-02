@@ -2,74 +2,76 @@
   <section class="home-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="home-actions">
-        <div class="search">
-          <Search :size="14" aria-hidden="true" />
-          <Input
-            v-model="query"
-            type="search"
-            class="h-7 text-xs"
-            :placeholder="$t('home.search')"
-            :aria-label="$t('home.search')"
-            aria-controls="home-hosts"
-          />
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button
-              id="home-add-item"
-              type="button"
-              size="icon-sm"
-              class="add-menu-trigger h-7 w-7"
-              :aria-label="$t('home.addItem')"
-              :title="$t('hostLibrary.hostActions')"
-            >
-              <Plus :size="16" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="min-w-36">
-            <DropdownMenuItem class="gap-2" @select="openHostDialog('home-add-item')">
-              <Server :size="15" aria-hidden="true" />{{ $t('home.addHost') }}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem class="gap-2" @select="openImportDialog('home-add-item')">
-              <FileUp :size="15" aria-hidden="true" />{{ $t('hostLibrary.importHosts') }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              class="gap-2"
-              :disabled="exporting || loading || !hostRecords.length"
-              @select="exportConnections"
-            >
-              <FileDown :size="15" aria-hidden="true" />{{ $t('hostLibrary.exportHosts') }}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="h-7 w-7"
-              :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
-              :title="$t('home.' + filter)"
-            >
-              <component
-                :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
-                :size="16"
-              />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              v-for="choice in ['all', 'favorites', 'recent'] as const"
-              :key="choice"
-              :aria-current="filter === choice ? 'true' : undefined"
-              @select="filter = choice"
-            >
-              {{ $t('home.' + choice) }}
-              <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <template v-if="hostRecords.length || loading || loadError">
+          <div class="search">
+            <Search :size="14" aria-hidden="true" />
+            <Input
+              v-model="query"
+              type="search"
+              class="h-7 text-xs"
+              :placeholder="$t('home.search')"
+              :aria-label="$t('home.search')"
+              aria-controls="home-hosts"
+            />
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                id="home-add-item"
+                type="button"
+                size="icon-sm"
+                class="add-menu-trigger h-7 w-7"
+                :aria-label="$t('home.addItem')"
+                :title="$t('hostLibrary.hostActions')"
+              >
+                <Plus :size="16" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="min-w-36">
+              <DropdownMenuItem class="gap-2" @select="openHostDialog('home-add-item')">
+                <Server :size="15" aria-hidden="true" />{{ $t('home.addHost') }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem class="gap-2" @select="openImportDialog('home-add-item')">
+                <FileUp :size="15" aria-hidden="true" />{{ $t('hostLibrary.importHosts') }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                class="gap-2"
+                :disabled="exporting || loading || !hostRecords.length"
+                @select="exportConnections"
+              >
+                <FileDown :size="15" aria-hidden="true" />{{ $t('hostLibrary.exportHosts') }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="h-7 w-7"
+                :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
+                :title="$t('home.' + filter)"
+              >
+                <component
+                  :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
+                  :size="16"
+                />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                v-for="choice in ['all', 'favorites', 'recent'] as const"
+                :key="choice"
+                :aria-current="filter === choice ? 'true' : undefined"
+                @select="filter = choice"
+              >
+                {{ $t('home.' + choice) }}
+                <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </template>
         <KeychainControls
           v-if="app.keychainsCollapsed || dockOpen"
           ref="collapsedKeychainControls"
@@ -150,10 +152,10 @@
           </p>
           <div class="home-empty-actions">
             <Button
-              id="home-empty-add-host"
+              id="home-add-item"
               type="button"
               class="gap-1.5"
-              @click="openHostDialog('home-empty-add-host')"
+              @click="openHostDialog('home-add-item')"
             >
               <Plus :size="15" aria-hidden="true" />
               {{ $t('home.addHost') }}
@@ -246,9 +248,6 @@
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem @select="toggleFavorite(host)">
                           {{ $t(isFavorite(host) ? 'home.unfavorite' : 'home.favorite') }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem @select="openHostDialog(`host-actions-${host.id}`, host)">
-                          {{ $t('ssh.operations.edit') }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="hostRecords.length > 1 && host.connections.length"
@@ -429,24 +428,27 @@
                                   {{ describeRoute(conn, hostRecords, secrets) }}
                                 </p>
                               </div>
-                              <div class="flex shrink-0 items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  class="h-6 px-2 text-xs"
-                                  @click="
-                                    handleProtocolClick(
-                                      host,
-                                      conn,
-                                      `host-picker-${host.id}-${group.protocol}`,
-                                      true,
-                                    )
-                                  "
-                                >
-                                  {{ $t('home.newSession') }}
-                                </Button>
-                              </div>
+                              <Button
+                                v-if="
+                                  openSessionsForConnection(host, conn, {
+                                    allHosts: hostRecords,
+                                    secrets,
+                                  }).length === 0
+                                "
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                class="h-6 shrink-0 px-2 text-xs"
+                                @click="
+                                  handleProtocolClick(
+                                    host,
+                                    conn,
+                                    `host-picker-${host.id}-${group.protocol}`,
+                                  )
+                                "
+                              >
+                                {{ $t(conn.repairIssue ? 'common.edit' : 'desktop.connect') }}
+                              </Button>
                             </div>
                             <!-- Keep failed and disconnected tabs reachable for diagnostics and retry. -->
                             <div
@@ -477,16 +479,9 @@
                       </PopoverContent>
                     </Popover>
                   </template>
-                  <Button
-                    v-if="!groups.length && !host.connections.length"
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    class="text-xs text-muted-foreground"
-                    @click="openHostDialog(`host-detail-${host.id}`, host)"
-                  >
+                  <span v-if="!groups.length && !host.connections.length" class="subtle">
                     {{ $t('home.noConnections') }}
-                  </Button>
+                  </span>
                   <span v-else-if="!groups.length" class="truncate text-muted-foreground">{{
                     $t('hostLibrary.desktopOnly')
                   }}</span>
@@ -569,32 +564,17 @@
                     </small>
                   </span>
                 </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button
-                      :id="`keychain-actions-${secret.id}`"
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      :aria-label="$t('home.keyActions', { name: secret.name })"
-                    >
-                      <Ellipsis :size="17" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      @select="openKeyDialog(`keychain-actions-${secret.id}`, secret)"
-                    >
-                      {{ $t('ssh.operations.edit') }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      class="text-destructive-text"
-                      @select="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
-                    >
-                      {{ $t('common.remove') }}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <Button
+                  :id="`keychain-actions-${secret.id}`"
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  :aria-label="$t('home.removeNamedKeychain', { name: secret.name })"
+                  :title="$t('home.removeKeychain')"
+                  @click="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
+                >
+                  <Trash2 :size="15" aria-hidden="true" />
+                </Button>
               </li>
             </ul>
             <p v-if="loading && !secrets.length" class="empty-row subtle" role="status">
@@ -659,32 +639,17 @@
                     </small>
                   </span>
                 </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button
-                      :id="`keychain-actions-${secret.id}`"
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      :aria-label="$t('home.keyActions', { name: secret.name })"
-                    >
-                      <Ellipsis :size="17" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      @select="openKeyDialog(`keychain-actions-${secret.id}`, secret)"
-                    >
-                      {{ $t('ssh.operations.edit') }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      class="text-destructive-text"
-                      @select="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
-                    >
-                      {{ $t('common.remove') }}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <Button
+                  :id="`keychain-actions-${secret.id}`"
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  :aria-label="$t('home.removeNamedKeychain', { name: secret.name })"
+                  :title="$t('home.removeKeychain')"
+                  @click="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
+                >
+                  <Trash2 :size="15" aria-hidden="true" />
+                </Button>
               </li>
             </ul>
             <p v-if="loading && !secrets.length" class="empty-row subtle" role="status">
@@ -811,6 +776,7 @@ import {
   Search,
   Server,
   Star,
+  Trash2,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
@@ -835,7 +801,7 @@ import {
   localShellsFailed,
   refreshLocalShells,
 } from '@/common/localShells';
-import { launchSavedConnection } from '@/common/sessionLauncher';
+import { openSessionsForConnection, launchSavedConnection } from '@/common/sessionLauncher';
 import { WindowControls } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1138,14 +1104,8 @@ const focusRunningSession = async (sessionId: string) => {
   await router.push({ name: 'Terminal' });
 };
 
-const handleProtocolClick = async (
-  host: HostRecord,
-  conn: ConnectionRecord,
-  opener: string,
-  newSession = false,
-) => {
+const handleProtocolClick = async (host: HostRecord, conn: ConnectionRecord, opener: string) => {
   const result = launchSavedConnection(host, conn, {
-    newSession,
     allHosts: hostRecords.value,
     secrets: secrets.value,
   });
@@ -1900,11 +1860,6 @@ onMounted(load);
   }
 }
 
-:global(.app-shell:not([data-touch]) .app-main-bar:has(.session-tabs) .home-actions .search) {
-  flex: none;
-  width: clamp(90px, calc(100cqw - 552px), 220px);
-  min-width: 0;
-}
 @container main-bar (max-width: 500px) {
   :global(.app-shell:not([data-touch]) .home-actions .search) {
     flex: none;

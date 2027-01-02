@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture } from './sftp-fixture';
@@ -23,8 +24,7 @@ test('reconnect and Files use the edited SSH endpoint', async ({ page }) => {
   await edit.locator('#host-address').fill('new.example.test');
   await edit.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(edit).toBeHidden();
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /^Switch to /);
   await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
   await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(2);
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();

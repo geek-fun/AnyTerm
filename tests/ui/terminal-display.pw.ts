@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -176,8 +177,7 @@ test('terminal font controls persist, refit an existing pane and reset with keyb
   await page.getByLabel('Font size (px)').fill('18');
   await page.keyboard.press('Tab');
   await page.getByLabel('Character width').selectOption('6');
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /^Switch to /);
   await expect(page.locator('.xterm-rows')).toContainText('steady output');
   await expect(page.locator('.xterm-rows > div').first()).toHaveCSS('font-size', '18px');
   await page.reload();

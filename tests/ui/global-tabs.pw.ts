@@ -1,3 +1,4 @@
+import { chooseCommand, paletteTrigger } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture } from './sftp-fixture';
@@ -22,24 +23,32 @@ test('only the workspace renders tabs and every destination can return to the sa
   const tab = page.locator('header .session-tab-select');
   const input = page.locator('.xterm-helper-textarea');
   const terminal = await input.elementHandle();
-  const picker = page.locator('#workspace-switcher');
+  const launcher = paletteTrigger(page);
   for (const name of ['Hosts', 'Monitoring', 'Agents', 'Settings']) {
     await page.getByRole('link', { name, exact: true }).click();
     await expect(tab).toHaveCount(0);
+    await expect(page.locator('#new-session, #workspace-switcher, #session-activity')).toHaveCount(
+      0,
+    );
+    await expect(
+      page.getByRole('button', { name: /^(New session|Local terminal|Keyboard shortcuts)$/ }),
+    ).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Command palette' })).toHaveCount(1);
     await expect(page.locator('.session-tabs')).toHaveCount(0);
     await expect(input).toHaveCount(0);
-    await expect(picker).toBeVisible();
-    const box = await picker.boundingBox();
-    await picker.hover();
+    await expect(launcher).toBeVisible();
+    const box = await launcher.boundingBox();
+    await launcher.hover();
     await page.mouse.down();
     await expect
-      .poll(() => picker.evaluate(el => getComputedStyle(el, '::after').opacity))
+      .poll(() => launcher.evaluate(el => getComputedStyle(el, '::after').opacity))
       .not.toBe('0');
-    expect(await picker.boundingBox()).toEqual(box);
+    expect(await launcher.boundingBox()).toEqual(box);
     await page.mouse.up();
-    const item = page.locator('.picker-select');
+    const item = page.getByRole('option', { name: /^Switch to Example host/ });
     await expect(item).toContainText('SSH');
-    await item.press('Enter');
+    await expect(item).toHaveAttribute('aria-selected', 'true');
+    await page.locator('#command-palette-query').press('Enter');
     await expect(input).toBeFocused();
     await expect(tab).toHaveAttribute('aria-pressed', 'true');
     expect(await terminal!.evaluate(el => el.isConnected)).toBe(true);
@@ -52,8 +61,7 @@ test('short tab names fit the strip without a redundant overflow picker', async 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page);
-  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'zsh', exact: true }).click();
+  await chooseCommand(page, 'Open zsh');
   await expect(page.locator('.session-tab[data-active=true]')).toContainText('zsh');
   const strip = page.locator('.session-tabs');
   await expect.poll(() => strip.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
@@ -65,24 +73,27 @@ test('closing a background tab stays on the current page until the final tab clo
 }) => {
   await open(page);
   await page.getByRole('link', { name: 'Monitoring', exact: true }).click();
-  await page.locator('#new-session').click();
-  await page.getByRole('menuitem', { name: /Default shell/ }).click();
+  await chooseCommand(page, 'Open local terminal');
   await expect(page.locator('.session-tab')).toHaveCount(2);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.locator('.settings-sidebar')).toBeVisible();
-  const picker = page.locator('#workspace-switcher');
-  await picker.click();
-  const close = page.getByRole('button', { name: 'Close Example host' });
+  const launcher = paletteTrigger(page);
+  await launcher.click();
+  const close = page.getByRole('option', { name: 'Close Example host' });
   await page.evaluate(() => window.anytermFixture.defer('ssh_session_dependents'));
-  await close.press('Enter');
+  await page.locator('#command-palette-query').fill('Close Example host');
+  await page.keyboard.press('Enter');
   await expect.poll(() => calls(page, 'ssh_session_dependents')).toBe(1);
-  await picker.click();
+  await launcher.click();
+  await page.locator('#command-palette-query').fill('Close Example host');
   await expect(close).toBeDisabled();
   await page.evaluate(() => window.anytermFixture.settle('ssh_session_dependents'));
-  await expect(page.locator('.picker-row')).toHaveCount(1);
+  await page.locator('#command-palette-query').clear();
+  await expect(page.getByRole('option', { name: /^Switch to / })).toHaveCount(1);
   await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Settings');
   await expect.poll(() => calls(page, 'ssh_disconnect')).toBe(1);
-  await page.locator('.picker-row button').last().click();
+  await page.locator('#command-palette-query').fill('Close Default shell');
+  await page.getByRole('option', { name: 'Close Default shell' }).click();
   await expect(page.locator('.app-shell')).toHaveAttribute('data-page', 'Home');
   await expect(page.locator('#home-add-item')).toBeFocused();
   await expect(page.locator('.session-tab, #workspace-switcher, .terminal-page')).toHaveCount(0);
@@ -100,17 +111,19 @@ test('shared SSH close still asks for confirmation over Hosts and cancellation k
     window.anytermFixture.setMcpShared([args.args.sessionId]);
   });
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
-  const picker = page.locator('#workspace-switcher');
-  await picker.click();
-  const close = page.locator('.picker-row button').last();
+  const launcher = paletteTrigger(page);
+  await launcher.click();
+  const close = page.getByRole('option', { name: 'Close Example host' });
+  await page.locator('#command-palette-query').fill('Close Example host');
   await close.click();
   const dialog = page.getByRole('dialog', { name: 'Disconnect shared SSH transport?' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
-  await expect(picker).toBeFocused();
-  await picker.click();
+  await expect(launcher).toBeFocused();
+  await launcher.click();
   expect(await calls(page, 'ssh_disconnect')).toBe(0);
+  await page.locator('#command-palette-query').fill('Close Example host');
   await close.click();
   await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await expect.poll(() => calls(page, 'ssh_disconnect')).toBe(1);
@@ -123,9 +136,9 @@ test('quick SSH starts from the shell, preserves fields on a failed save and ope
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
   await page.getByRole('link', { name: 'Monitoring', exact: true }).click();
-  const create = page.locator('#new-session');
+  const create = paletteTrigger(page);
   await create.press('Enter');
-  const quick = page.getByRole('menuitem', { name: /Quick connect/ });
+  const quick = page.getByRole('option', { name: /Quick connect/ });
   await quick.click();
   const dialog = page.getByRole('dialog', { name: /Quick connect/ });
   await dialog.getByLabel('Host', { exact: true }).fill('test.example');
@@ -150,7 +163,7 @@ test('quick SSH starts from the shell, preserves fields on a failed save and ope
   expect(await calls(page, 'save_host_record')).toBe(2);
 });
 
-test('compact desktop keeps the session switcher and host search separate and restores keyboard focus', async ({
+test('compact desktop keeps host search beside a single palette and restores keyboard focus', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 920, height: 620 });
@@ -162,18 +175,17 @@ test('compact desktop keeps the session switcher and host search separate and re
   await page.getByRole('link', { name: '主机', exact: true }).click();
   for (const width of [920, 380, 1280]) {
     await page.setViewportSize({ width, height: 620 });
-    const picker = page.locator('#workspace-switcher');
-    await expect(picker).toBeInViewport({ ratio: 1 });
+    const launcher = paletteTrigger(page);
+    await expect(launcher).toBeInViewport({ ratio: 1 });
     const search = await page.getByRole('searchbox').boundingBox();
-    const trigger = await picker.boundingBox();
-    expect(trigger!.x + trigger!.width).toBeLessThanOrEqual(search!.x);
-    await picker.press('Enter');
-    await expect(page.locator('.tab-picker')).toBeVisible();
+    const trigger = await launcher.boundingBox();
+    expect(search!.x + search!.width).toBeLessThanOrEqual(trigger!.x);
+    await launcher.press('Enter');
+    await expect(page.getByRole('option', { name: /切换到 Example host/ })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(picker).toBeFocused();
+    await expect(launcher).toBeFocused();
   }
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-select').click();
+  await chooseCommand(page, /切换到 Example host/);
   await expect(page.locator('.session-tab[data-active=true]')).toHaveCount(1);
   expect(await calls(page, 'ssh_connect')).toBe(1);
 });
@@ -187,8 +199,9 @@ test('a late file attachment cannot recreate a workspace after its host tab clos
   await page.getByRole('button', { name: 'Open SFTP' }).click();
   await expect.poll(() => calls(page, 'sftp_attach')).toBe(1);
   await page.getByRole('link', { name: 'Monitoring', exact: true }).click();
-  await page.locator('#workspace-switcher').click();
-  await page.locator('.picker-row button').last().click();
+  await paletteTrigger(page).click();
+  await page.locator('#command-palette-query').fill('Close Example host');
+  await page.keyboard.press('Enter');
   await expect(page.locator('#home-add-item')).toBeFocused();
   await page.evaluate(() => window.anytermFixture.settle('sftp_attach'));
   await expect.poll(() => calls(page, 'sftp_detach')).toBe(1);
@@ -204,8 +217,24 @@ test('the command palette switches to an existing tab without opening a new sess
   await page.getByRole('button', { name: 'Command palette' }).click();
   const palette = page.getByRole('dialog', { name: 'Command palette' });
   await expect(palette.getByRole('option', { name: 'Sessions', exact: true })).toHaveCount(0);
+  await palette.getByRole('combobox').fill('Example host');
+  await expect(palette.getByRole('option', { name: /^Close / })).toHaveCount(0);
+  await expect(palette.getByRole('option', { selected: true })).toContainText(
+    'Switch to Example host',
+  );
+  await expect(
+    palette.getByRole('option', { name: /^Open another session for Example host/ }),
+  ).toHaveCount(1);
   await palette.getByRole('combobox').fill('Switch to Example host');
   await expect(palette.getByRole('option')).toContainText('SSH · #1');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+  await paletteTrigger(page).click();
+  await expect(palette.getByRole('option', { name: /^Switch to Example host/ })).toHaveCount(0);
+  await palette.getByRole('combobox').fill('open host example');
+  await expect(palette.getByRole('option', { selected: true })).toContainText(
+    'Switch to Example host',
+  );
   await page.keyboard.press('Enter');
   await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
   expect(await calls(page, 'ssh_connect')).toBe(1);
@@ -219,10 +248,10 @@ test('a long list of sessions can be filtered and restored with the keyboard', a
     await expect(page.locator('.session-tab[data-active=true]')).toContainText(name);
     await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   }
-  await page.locator('#workspace-switcher').press('Enter');
-  await page.locator('.tab-picker').getByRole('searchbox').fill('worker 3');
-  await expect(page.locator('.picker-select')).toHaveCount(1);
-  await page.locator('.picker-select').press('Enter');
+  await paletteTrigger(page).press('Enter');
+  await page.locator('#command-palette-query').fill('switch to worker 3');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Switch to Worker 3');
+  await page.keyboard.press('Enter');
   await expect(page.locator('.session-tab[data-active=true]')).toContainText('Worker 3');
   expect(await calls(page, 'ssh_connect')).toBe(5);
 });

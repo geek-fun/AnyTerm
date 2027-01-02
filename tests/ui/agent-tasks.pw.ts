@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { test, expect, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -118,7 +119,7 @@ test('operator returns to the exact original pane without another connection', a
   await show(page, [task('A', 'running', sessionId)]);
   await page.getByRole('button', { name: /Diagnostics A/ }).click();
   await page.getByRole('button', { name: 'Take over', exact: true }).press('Enter');
-  await expect(page.locator('#session-activity')).toBeVisible();
+  await expect(page.locator('.terminal-page')).toBeVisible();
   expect(await controls(page)).toEqual([['control_agent', { id: 'A', action: 'takeOver' }]]);
   expect(
     await page.evaluate(() =>
@@ -239,7 +240,7 @@ test('the session activity view shows only this SSH session and Agents lists bot
     entries => window.anytermFixture.setTasks(entries),
     [task('A', 'running', id), task('B', 'succeeded', 'elsewhere')],
   );
-  await page.locator('#session-activity').click();
+  await chooseCommand(page, /^Session activity/);
   const dialog = page.getByRole('dialog', { name: 'Session activity' });
   await dialog.getByRole('button', { name: 'Agent jobs' }).click();
   await expect(dialog).toContainText('Diagnostics A');
