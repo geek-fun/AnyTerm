@@ -672,6 +672,8 @@ test.describe('tablet', () => {
     await connect(page);
     await expect(page.locator('.sidebar')).toBeVisible();
     await page.getByRole('link', { name: 'Agents', exact: true }).tap();
+    await button(page, 'Agents views').tap();
+    await page.getByRole('menuitem', { name: 'Audit log', exact: true }).tap();
     await expect(page.locator('#audit-title')).toBeVisible();
     await expect(page.locator('.session-tabs')).toHaveCount(0);
     await page.locator('#workspace-switcher').tap();
@@ -1238,9 +1240,7 @@ test('a narrow phone keeps tabs, transfers and tools separate during an upload',
     expect(target.x).toBeGreaterThanOrEqual(targets[index - 1]?.right ?? 0);
     expect(target.right).toBeLessThanOrEqual(320);
   }
-  await button(page, 'Session tools').tap();
-  await expect(page.getByRole('menuitem', { name: 'Toggle Assistant panel' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(button(page, 'Toggle Assistant panel')).toBeInViewport({ ratio: 1 });
   await button(page, 'Close Example host').tap();
   await expect(page.locator('#workspace-switcher')).toHaveCount(0);
   await button(page, 'Transfers').tap();

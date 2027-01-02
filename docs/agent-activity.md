@@ -1,6 +1,8 @@
 # Agent activity and operator control
 
-Open **Agents** to review requests and find work across connections. Use **Needs attention** for decisions, requests for input, expired reviews, failures and uncertain outcomes. Search by host, environment, route, capability, caller or request ID. Expand a row for its timeline, expiry, original target and controls. **Related actions** groups a background job with status and cancellation requests from its owner. **Mute jobs 30 min** silences job completion notices locally. Reviews remain visible.
+Open **Agents → Chat** for conversations and chat history. Use **Agents → Audit log** for recorded decisions.
+
+Open **Agents → Activity** to review requests and find work across connections. Use **Needs attention** for decisions, requests for input, expired reviews, failures and uncertain outcomes. Search by host, environment, route, capability, caller or request ID. Expand a row for its timeline, expiry, original target and controls. **Related actions** groups a background job with status and cancellation requests from its owner. **Mute jobs 30 min** silences job completion notices locally. Reviews remain visible.
 
 In an SSH pane, open **Session activity → Agent jobs** to see just that terminal. **Go to session** activates the original pane. When it has ended, inspect the saved target and reconnect manually if needed. A new tab with the same address has a different runtime identity.
 

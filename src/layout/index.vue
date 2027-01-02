@@ -66,7 +66,8 @@
           v-show="!showWorkspaceLock"
           ref="viewport"
           class="app-main-body"
-          :inert="showWorkspaceLock"
+          :class="{ 'app-main-body--chat': assistant.fullPage.value }"
+          :inert="showWorkspaceLock || assistant.overlay.value"
         >
           <RouterView v-slot="{ Component }">
             <KeepAlive :include="cachedViews">
@@ -74,6 +75,7 @@
             </KeepAlive>
           </RouterView>
         </div>
+        <AssistantWorkspace @connect="openSavedConnection" />
       </main>
       <aside
         v-show="rightPane.rendered.value"
@@ -82,7 +84,12 @@
         :aria-hidden="!rightPane.config.value.open"
         :inert="!rightPane.config.value.open"
       >
-        <div id="app-right-pane" class="app-right-pane-surface" />
+        <div
+          v-show="!assistant.dockOpen.value"
+          id="app-right-pane"
+          class="app-right-pane-surface"
+        />
+        <div v-show="assistant.dockOpen.value" id="assistant-pane" class="app-right-pane-surface" />
       </aside>
     </div>
     <LinuxResizeHandles v-if="!sandboxed" />
@@ -116,6 +123,8 @@ import {
   useWindowControls,
 } from '@/composables';
 import LockedWorkspace from './components/locked-workspace.vue';
+import AssistantWorkspace from '@/components/assistant/AssistantWorkspace.vue';
+import { provideAssistantWorkspace } from '@/composables/useAssistantWorkspace';
 import AppSidebar from './components/the-aside.vue';
 import {
   isDesktopSession,
@@ -140,6 +149,7 @@ import CommandPalette from '@/components/terminal/command-palette.vue';
 import ShortcutsDialog from '@/components/terminal/shortcuts-dialog.vue';
 import {
   beforeTerminalPaletteOpen,
+  openCommandPalette,
   openTerminalShortcuts,
   terminalPaletteActions,
   type PaletteAction,
@@ -243,7 +253,8 @@ const pageTitle = computed(() =>
 const showWindowControlsInPane = computed(
   () => !compactShell.value && showWindowControls.value && rightPane.config.value.open,
 );
-const rightPane = provideShellRightPane(showWindowControlsInPane);
+const assistant = provideAssistantWorkspace();
+const rightPane = provideShellRightPane(showWindowControlsInPane, assistant.pane);
 const mainTrack = ref<HTMLElement>();
 const shellReady = ref(false);
 const suppressPaneTransition = ref(false);
@@ -324,6 +335,7 @@ const togglePalette = () => {
   palette.value?.toggle();
 };
 
+provide(openCommandPalette, togglePalette);
 const shortcutsOpen = ref(false);
 let shortcutsOpener: HTMLElement | null = null;
 let editOnClose = false;
@@ -800,6 +812,9 @@ onBeforeUnmount(() => {
   overflow: auto;
 }
 
+.app-main-body--chat {
+  flex: none;
+}
 .app-right-pane {
   grid-column: 3;
   display: flex;

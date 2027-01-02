@@ -1,24 +1,39 @@
 <template>
   <section class="agents-page">
-    <Teleport v-if="isPageActive && supportsMcp" to="#app-main-bar-actions" defer>
+    <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
+      <DropdownMenu v-if="compact">
+        <DropdownMenuTrigger as-child>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            class="h-7 w-7"
+            :aria-label="$t('agents.views')"
+            ><Ellipsis :size="16"
+          /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem v-for="item in viewOptions" :key="item.id" @select="setView(item.id)">
+            {{ item.label }} <Check v-if="item.id === view" class="ms-auto" :size="14" />
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <SegmentedControl
+        v-else
         :model-value="view"
         :options="viewOptions"
         :aria-label="$t('agents.views')"
-        @update:model-value="setView($event as 'activity' | 'access')"
+        @update:model-value="setView"
       />
     </Teleport>
     <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
     <p v-if="exportNotice" class="page-notice" role="status">{{ $t(exportNotice) }}</p>
 
-    <div v-if="view === 'activity'" class="agents-columns">
-      <section
-        class="agent-pane"
-        :aria-labelledby="!supportsMcp ? 'audit-title' : 'requests-title'"
-      >
-        <template v-if="supportsMcp">
+    <div v-if="view === 'activity'" class="agents-columns" :class="{ 'has-requests': hasRequests }">
+      <section class="agent-pane">
+        <template v-if="hasRequests">
           <h2 id="requests-title">{{ $t('agents.requests') }}</h2>
-          <p v-if="!mcpState.requests.length" class="subtle">{{ $t('agents.emptyRequests') }}</p>
+
           <ul class="request-list">
             <li v-for="request in mcpState.requests" :key="request.id">
               <Button
@@ -34,95 +49,9 @@
             </li>
           </ul>
         </template>
-        <AgentActivity v-if="!supportsMcp && isPageActive" />
-        <div class="audit-header">
-          <h2 id="audit-title" class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
-          <div class="audit-export-actions">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              class="h-7 px-2 text-xs"
-              :disabled="!filteredAuditRows.length"
-              @click="exportAudit('json')"
-            >
-              {{ $t('agents.exportJson') }}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              class="h-7 px-2 text-xs"
-              :disabled="!filteredAuditRows.length"
-              @click="exportAudit('csv')"
-            >
-              {{ $t('agents.exportCsv') }}
-            </Button>
-          </div>
-        </div>
-
-        <div class="audit-filters" role="group" :aria-label="$t('agents.auditFilters')">
-          <div
-            v-if="supportsMcp"
-            class="actor-filter-pills"
-            role="group"
-            :aria-label="$t('agents.filterByActor')"
-          >
-            <button
-              v-for="option in actorFilterOptions"
-              :key="option.id"
-              type="button"
-              class="actor-filter-pill ui-pressable"
-              :aria-pressed="actorFilter === option.id"
-              @click="actorFilter = option.id as 'all' | 'assistant' | 'mcp'"
-            >
-              {{ option.label }}
-            </button>
-          </div>
-          <select
-            v-model="riskFilter"
-            class="audit-select ui-field"
-            :aria-label="$t('agents.filterByRisk')"
-          >
-            <option value="">{{ $t('agents.allRisks') }}</option>
-            <option value="safe">{{ $t('assistant.riskSafeShort') }}</option>
-            <option value="elevated">{{ $t('assistant.riskElevatedShort') }}</option>
-            <option value="destructive">{{ $t('assistant.riskDestructiveShort') }}</option>
-          </select>
-        </div>
-
-        <p v-if="!filteredAuditRows.length" class="subtle">{{ $t('mcp.noAudit') }}</p>
-        <ul class="audit-list">
-          <li v-for="row in filteredAuditRows" :key="row.key">
-            <div class="audit-row-main">
-              <div class="audit-row-top">
-                <Badge :variant="row.actorKind === 'assistant' ? 'secondary' : 'outline'">
-                  {{
-                    $t(row.actorKind === 'assistant' ? 'agents.actorAssistant' : 'agents.actorMcp')
-                  }}
-                </Badge>
-                <span class="audit-op">{{ $t(mcpOperationKey(row.toolName)) }}</span>
-                <Badge v-if="row.riskLevel" :variant="riskBadgeVariant(row.riskLevel)">
-                  {{ $t(riskLabelKey(row.riskLevel)) }}
-                </Badge>
-              </div>
-              <code v-if="row.commandPreview" class="audit-command">{{ row.commandPreview }}</code>
-              <small>
-                {{ row.actorName }}
-                <template v-if="row.targetLabel"> · {{ row.targetLabel }}</template>
-              </small>
-            </div>
-            <div class="audit-row-meta">
-              <small v-if="row.decisionLabel">{{ row.decisionLabel }}</small>
-              <span class="audit-outcome">{{ row.outcomeLabel }}</span>
-              <small v-if="row.durationMs">{{ row.durationMs }}ms</small>
-              <small>{{ new Date(row.timestampMs).toLocaleString() }}</small>
-            </div>
-          </li>
-        </ul>
+        <AgentActivity v-if="isPageActive" @review="openRequest" />
       </section>
-
-      <section v-if="supportsMcp" class="agent-pane agent-detail" aria-labelledby="review-title">
+      <section v-if="hasRequests" class="agent-pane agent-detail" aria-labelledby="review-title">
         <h2 id="review-title" ref="reviewHeading" tabindex="-1">{{ $t('agents.review') }}</h2>
         <div v-if="active" :key="active.id" :data-request="active.id" class="grid gap-3">
           <dl class="review-details">
@@ -177,11 +106,102 @@
         </div>
         <p v-else-if="selected" role="status">{{ $t('tasks.phase.expired') }}</p>
         <p v-else>{{ $t('agents.reviewDescription') }}</p>
-        <AgentActivity v-if="isPageActive" class="mt-5" @review="openRequest" />
       </section>
     </div>
 
-    <section v-else class="agent-pane client-access" aria-labelledby="client-title">
+    <section v-else-if="view === 'audit'" class="agent-pane" aria-labelledby="audit-title">
+      <div class="audit-header">
+        <h2 id="audit-title" class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
+        <div class="audit-export-actions">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            class="h-7 px-2 text-xs"
+            :disabled="!filteredAuditRows.length"
+            @click="exportAudit('json')"
+          >
+            {{ $t('agents.exportJson') }}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            class="h-7 px-2 text-xs"
+            :disabled="!filteredAuditRows.length"
+            @click="exportAudit('csv')"
+          >
+            {{ $t('agents.exportCsv') }}
+          </Button>
+        </div>
+      </div>
+
+      <div class="audit-filters" role="group" :aria-label="$t('agents.auditFilters')">
+        <div
+          v-if="supportsMcp"
+          class="actor-filter-pills"
+          role="group"
+          :aria-label="$t('agents.filterByActor')"
+        >
+          <button
+            v-for="option in actorFilterOptions"
+            :key="option.id"
+            type="button"
+            class="actor-filter-pill ui-pressable"
+            :aria-pressed="actorFilter === option.id"
+            @click="actorFilter = option.id as 'all' | 'assistant' | 'mcp'"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <select
+          v-model="riskFilter"
+          class="audit-select ui-field"
+          :aria-label="$t('agents.filterByRisk')"
+        >
+          <option value="">{{ $t('agents.allRisks') }}</option>
+          <option value="safe">{{ $t('assistant.riskSafeShort') }}</option>
+          <option value="elevated">{{ $t('assistant.riskElevatedShort') }}</option>
+          <option value="destructive">{{ $t('assistant.riskDestructiveShort') }}</option>
+        </select>
+      </div>
+
+      <p v-if="!filteredAuditRows.length" class="subtle">{{ $t('mcp.noAudit') }}</p>
+      <ul class="audit-list">
+        <li v-for="row in filteredAuditRows" :key="row.key">
+          <div class="audit-row-main">
+            <div class="audit-row-top">
+              <Badge :variant="row.actorKind === 'assistant' ? 'secondary' : 'outline'">
+                {{
+                  $t(row.actorKind === 'assistant' ? 'agents.actorAssistant' : 'agents.actorMcp')
+                }}
+              </Badge>
+              <span class="audit-op">{{ $t(mcpOperationKey(row.toolName)) }}</span>
+              <Badge v-if="row.riskLevel" :variant="riskBadgeVariant(row.riskLevel)">
+                {{ $t(riskLabelKey(row.riskLevel)) }}
+              </Badge>
+            </div>
+            <code v-if="row.commandPreview" class="audit-command">{{ row.commandPreview }}</code>
+            <small>
+              {{ row.actorName }}
+              <template v-if="row.targetLabel"> · {{ row.targetLabel }}</template>
+            </small>
+          </div>
+          <div class="audit-row-meta">
+            <small v-if="row.decisionLabel">{{ row.decisionLabel }}</small>
+            <span class="audit-outcome">{{ row.outcomeLabel }}</span>
+            <small v-if="row.durationMs">{{ row.durationMs }}ms</small>
+            <small>{{ new Date(row.timestampMs).toLocaleString() }}</small>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <section
+      v-else-if="view === 'access'"
+      class="agent-pane client-access"
+      aria-labelledby="client-title"
+    >
       <div class="section-heading">
         <h2 id="client-title">{{ $t('agents.localClients') }}</h2>
         <span class="status" :data-tone="mcpState.port ? 'success' : undefined">
@@ -269,6 +289,7 @@
 <script setup lang="ts">
 import { isOhos, supportsMcp } from '@/composables/usePlatform';
 
+import { agentView } from '@/composables/useAssistantWorkspace';
 import AgentActivity from '@/components/assistant/AgentActivity.vue';
 import { matchesSshTarget, savedSshTarget } from '@/common/hosts';
 import { useSecretStore } from '@/store';
@@ -278,7 +299,15 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { ulid } from 'ulidx';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Ellipsis, Check } from 'lucide-vue-next';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { useMediaQuery } from '@vueuse/core';
 import { useRouteActive } from '@/composables';
 import {
   assistantConfig,
@@ -320,15 +349,22 @@ type UnifiedAuditDisplayRow = {
 const route = useRoute();
 const router = useRouter();
 const isPageActive = useRouteActive();
+const compact = useMediaQuery('(max-width: 1023px)');
 const { t, te } = useLang();
 const hostStore = useConnectionStore();
 const sessionStore = useSessionStore();
-const view = computed(() => (supportsMcp && route.query.view === 'access' ? 'access' : 'activity'));
-const views = [
-  { id: 'activity', label: 'agents.activity' },
-  { id: 'access', label: 'agents.access' },
-] as const;
-const viewOptions = computed(() => views.map(item => ({ id: item.id, label: t(item.label) })));
+const view = computed(() => agentView(route.query));
+const hasRequests = computed(() => supportsMcp && !!mcpState.value.requests.length);
+const viewOptions = computed(() => [
+  { id: 'chat', label: t('agents.chat') },
+  {
+    id: 'activity',
+    label:
+      t('agents.activity') + (hasRequests.value ? ' (' + mcpState.value.requests.length + ')' : ''),
+  },
+  { id: 'audit', label: t('agents.audit') },
+  ...(supportsMcp ? [{ id: 'access', label: t('agents.access') }] : []),
+]);
 const grants = [
   { id: 'openSession', label: 'mcp.openSession' },
   { id: 'readOutput', label: 'mcp.readOutput' },
@@ -506,7 +542,7 @@ let auditTimer: ReturnType<typeof setInterval> | undefined;
 let disposed = false;
 
 const loadAudit = async () => {
-  if (view.value !== 'activity') return;
+  if (view.value !== 'audit') return;
   const [unified, legacy] = await Promise.all([
     listAiAuditLog({ limit: 200 }).catch(() => null),
     invoke<McpAudit[]>('get_mcp_audit').catch(() => null),
@@ -545,11 +581,13 @@ onUnmounted(() => {
   clearInterval(auditTimer);
 });
 watch(view, () => {
+  error.value = '';
+  exportNotice.value = '';
   if (isTauri()) void loadAudit();
 });
 
-const setView = (next: 'activity' | 'access') =>
-  router.replace({ name: 'Agents', query: next === 'access' ? { view: next } : {} });
+const setView = (next: string) =>
+  router.replace({ name: 'Agents', query: next === 'chat' ? {} : { view: next } });
 
 const checked = (event: Event) => (event.currentTarget as HTMLInputElement).checked;
 
@@ -665,7 +703,7 @@ const resolve = (request: McpRequest, allowed: boolean, allowDiagnostics = false
   min-height: 100%;
   flex-direction: column;
 }
-.agents-columns {
+.agents-columns.has-requests {
   display: grid;
   grid-template-columns: minmax(260px, 1.1fr) minmax(0, 1.15fr);
   flex: 1;
@@ -872,7 +910,7 @@ const resolve = (request: McpRequest, allowed: boolean, allowDiagnostics = false
   font-weight: 500;
 }
 @media (max-width: 680px) {
-  .agents-columns {
+  .agents-columns.has-requests {
     grid-template-columns: minmax(0, 1fr);
   }
   .agent-detail {

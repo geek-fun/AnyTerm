@@ -1955,6 +1955,8 @@ export const installDesktopFixture = ({
               updatedAt: now,
               messageCount: 0,
             };
+            if (!summary.messageCount && !summary.titleCustomized)
+              summary.title = userText.trim().split('\n')[0].slice(0, 60) || 'New chat';
             summary.updatedAt = now;
             summary.messageCount += 2;
             assistantSessions.set(threadId, summary);

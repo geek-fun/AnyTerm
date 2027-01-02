@@ -246,6 +246,14 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   await expect(page.locator('canvas[data-desktop-input]')).toBeVisible();
   expect(await calls(page, 'desktop_close')).toHaveLength(0);
 
+  const [ssh] = (await calls(page, 'ssh_connect')) as { args: { sessionId: string } }[];
+  const filesAssistant = page.getByRole('button', { name: 'Toggle Assistant panel' });
+  await filesAssistant.click();
+  await expect(page.getByRole('combobox', { name: 'Assistant target' })).toHaveValue(
+    ssh.args.sessionId,
+  );
+  await filesAssistant.click();
+
   // Step 3: Add second SSH account (diagnostics) + VNC without disturbing open sessions.
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await row.getByRole('button', { name: 'Open details for Design workstation' }).click();
@@ -306,16 +314,20 @@ test('end-to-end opening workflow: unified host, mixed desktop+SSH+Files, second
   if ((await assistantToggle.getAttribute('aria-pressed')) !== 'true') {
     await assistantToggle.click();
   }
-  await expect(page.getByText(/Context from/)).toBeVisible();
-  await expect(page.getByText(/Other accounts, desktops, files and credentials/)).toBeVisible();
+  const assistantTarget = page.getByRole('combobox', { name: 'Assistant target' });
+  await expect(assistantTarget.locator('option:checked')).toContainText('Staging');
 
   // Switch back to the mixed Design workstation tab and focus RDP desktop pane.
   await page.locator('.session-tab-select').first().click();
   await page.locator('canvas[data-desktop-input]').click();
-  await expect(assistantToggle).toHaveCount(0);
+  await expect(assistantToggle).toBeVisible();
   await expect(page.locator('.terminal-dock:visible')).toHaveCount(0);
   await expect(page.locator('.terminal-pane[data-kind=rdp] .desktop-actions')).toBeVisible();
   await expect(page.locator('#app-main-bar-actions .desktop-actions')).toHaveCount(0);
+
+  await assistantToggle.click();
+  await expect(assistantTarget.locator('option:checked')).toHaveText('Select terminal');
+  await assistantToggle.click();
 
   // Step 6: Layout snapshot v2 excludes secrets and sensitive payloads and restores deliberately.
   const layoutRaw = await page.evaluate(() => localStorage.getItem('anyterm.workspaceLayout.v2'));

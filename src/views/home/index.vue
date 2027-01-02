@@ -71,7 +71,7 @@
           </DropdownMenuContent>
         </DropdownMenu>
         <KeychainControls
-          v-if="app.keychainsCollapsed"
+          v-if="app.keychainsCollapsed || dockOpen"
           ref="collapsedKeychainControls"
           :expanded="false"
           :show-count-badge="!loading && !loadError"
@@ -793,6 +793,7 @@
 </template>
 
 <script setup lang="ts">
+import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
 import SessionIcon from '@/components/terminal/session-icon.vue';
 import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
 import {
@@ -882,6 +883,7 @@ import MoveConnectionDialog from './move-connection-dialog.vue';
 const app = useAppStore();
 const isPageActive = useRouteActive();
 const compactHome = useMediaQuery('(max-width: 620px)');
+const { dockOpen, closeDock } = useAssistantWorkspace();
 const rightPane = useShellRightPane();
 const syncHomeRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
@@ -1359,7 +1361,12 @@ const resetHostScroll = () => {
 watch([query, filter, virtualized], resetHostScroll);
 
 const toggleKeychains = async (event?: MouseEvent) => {
-  app.keychainsCollapsed = !app.keychainsCollapsed;
+  if (dockOpen.value) {
+    closeDock();
+    app.keychainsCollapsed = false;
+  } else {
+    app.keychainsCollapsed = !app.keychainsCollapsed;
+  }
   await nextTick();
   const keyboardActivation = !event || event.detail === 0;
   if (app.keychainsCollapsed) {

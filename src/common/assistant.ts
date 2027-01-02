@@ -912,7 +912,11 @@ export const saveAssistantConfig = async (config: AssistantConfig) => {
   return saved;
 };
 
-export const clearAssistantHistory = () => invoke<void>('clear_assistant_history');
+export const assistantHistoryRevision = ref(0);
+export const clearAssistantHistory = async () => {
+  await invoke<void>('clear_assistant_history');
+  assistantHistoryRevision.value++;
+};
 
 export const listAssistantSessions = (scopeId?: string | null, includeArchived = false) =>
   invoke<AssistantSessionSummary[]>('list_assistant_sessions', {

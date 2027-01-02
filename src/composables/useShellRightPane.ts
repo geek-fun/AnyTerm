@@ -1,6 +1,6 @@
-import { inject, provide, ref, type InjectionKey, type Ref } from 'vue';
+import { computed, inject, provide, ref, type InjectionKey, type Ref } from 'vue';
 
-export type ShellRightPaneOwner = 'home' | 'terminal';
+export type ShellRightPaneOwner = 'home' | 'terminal' | 'assistant';
 
 export type ShellRightPaneConfig = {
   owner?: ShellRightPaneOwner;
@@ -30,7 +30,10 @@ export const defaultRightPaneConfig = (): ShellRightPaneConfig => ({
 
 const SHELL_RIGHT_PANE_KEY: InjectionKey<ShellRightPaneContext> = Symbol('shellRightPane');
 
-export const provideShellRightPane = (showWindowControlsInPane: Ref<boolean>) => {
+export const provideShellRightPane = (
+  showWindowControlsInPane: Ref<boolean>,
+  override?: Ref<ShellRightPaneConfig | undefined>,
+) => {
   const config = ref<ShellRightPaneConfig>(defaultRightPaneConfig());
   const rendered = ref(false);
 
@@ -44,7 +47,7 @@ export const provideShellRightPane = (showWindowControlsInPane: Ref<boolean>) =>
   };
 
   const context: ShellRightPaneContext = {
-    config,
+    config: computed(() => override?.value ?? config.value),
     rendered,
     showWindowControlsInPane,
     setConfig,

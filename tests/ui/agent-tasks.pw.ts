@@ -26,6 +26,7 @@ const task = (id: string, phase: string, sessionId = 'ssh-lab') => ({
 const show = async (page: Page, entries: ReturnType<typeof task>[]) => {
   await page.evaluate(rows => window.anytermFixture.setTasks(rows), entries);
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: /^Activity/ }).click();
 };
 const controls = (page: Page) =>
   page.evaluate(() => window.anytermFixture.arguments.filter(([k]) => k === 'control_agent'));
@@ -208,6 +209,8 @@ test('compact Chinese dark mode keeps the original task and controls reachable b
     [task('A', 'waitingInput'), task('B', 'failed')],
   );
   await page.getByRole('link', { name: '智能体', exact: true }).click();
+  await page.getByRole('button', { name: '智能体视图' }).click();
+  await page.getByRole('menuitem', { name: /^活动/ }).click();
   const panel = page.getByRole('region', { name: '代理任务' });
   await panel.getByRole('button', { name: /待处理/ }).press('Enter');
   const row = panel.getByRole('button', { name: /Diagnostics A/ });
@@ -243,6 +246,7 @@ test('the session activity view shows only this SSH session and Agents lists bot
   await expect(dialog).not.toContainText('Diagnostics B');
   await page.keyboard.press('Escape');
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: /^Activity/ }).click();
   const activity = page.getByRole('region', { name: 'Agent tasks' });
   await expect(activity).toContainText('Diagnostics A');
   await expect(activity).toContainText('Diagnostics B');

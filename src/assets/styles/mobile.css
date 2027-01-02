@@ -594,3 +594,13 @@ html[data-mobile] [data-mobile-surface='sheet'] [role='option'][data-state='chec
     translate: 0;
   }
 }
+
+@media (max-width: 380px) {
+  html[data-mobile] [data-page='Agents']:has(#workspace-switcher) .app-main-bar-title {
+    display: none;
+  }
+  html[data-mobile] [data-page='Agents'] .app-main-bar-shell-actions,
+  html[data-mobile] [data-page='Agents'] #app-main-bar-actions {
+    gap: 0;
+  }
+}

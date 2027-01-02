@@ -13,3 +13,5 @@ export const beforeTerminalPaletteOpen: InjectionKey<ShallowRef<(() => void) | u
   Symbol();
 
 export const openTerminalShortcuts: InjectionKey<() => void> = Symbol();
+
+export const openCommandPalette: InjectionKey<() => void> = Symbol();

@@ -43,6 +43,8 @@
     </Popover>
     <Button
       v-if="usage && canCompact"
+      :aria-label="$t(compacting ? 'assistant.compacting' : 'assistant.compact')"
+      :title="$t(compacting ? 'assistant.compacting' : 'assistant.compact')"
       type="button"
       size="sm"
       variant="ghost"
@@ -50,12 +52,16 @@
       :disabled="!connected || busy"
       @click="emit('compact')"
     >
-      {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
+      <Minimize2 class="compact-icon" :size="14" aria-hidden="true" />
+      <span class="compact-label">{{
+        $t(compacting ? 'assistant.compacting' : 'assistant.compact')
+      }}</span>
     </Button>
   </div>
 </template>
 
 <script setup lang="ts">
+import { Minimize2 } from 'lucide-vue-next';
 import { computed } from 'vue';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -194,5 +200,17 @@ const usageLabel = computed(() =>
 .context-popover-grid dd {
   margin: 0;
   font-weight: 500;
+}
+.compact-icon {
+  display: none;
+}
+@container assistant (max-width: 880px) {
+  .compact-label,
+  .context-ring-text {
+    display: none;
+  }
+  .compact-icon {
+    display: block;
+  }
 }
 </style>

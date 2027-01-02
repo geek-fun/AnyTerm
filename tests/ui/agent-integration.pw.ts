@@ -1,13 +1,18 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
+
+const openSshAssistant = async (page: Page) => {
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+};
 
 test('assistant binds IPC to a host ID and inserts a reviewed command without Enter', async ({
   page,
 }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
   await expect(panel.getByRole('textbox', { name: 'Message' })).toBeEnabled();
   await panel.getByRole('button', { name: 'Attach terminal output' }).click();
@@ -18,13 +23,19 @@ test('assistant binds IPC to a host ID and inserts a reviewed command without En
   await expect(panel.getByRole('button', { name: 'Sending…' })).toBeDisabled();
   await page.evaluate(() => window.anytermFixture.settle('run_agent_loop'));
   await expect(panel.getByText('Show the current directory.')).toBeVisible();
-  await expect(panel.getByText('Context 120 / 4000 tokens')).toBeVisible();
+  await expect(panel.locator('.context-ring-trigger')).toHaveAttribute(
+    'title',
+    'Context 120 / 4000 tokens',
+  );
   await page.evaluate(() => window.anytermFixture.defer('compact_agent_session'));
   await panel.getByRole('button', { name: 'Compact context' }).click();
   await expect(panel.getByRole('button', { name: 'Compacting context…' })).toBeDisabled();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toBeDisabled();
   await page.evaluate(() => window.anytermFixture.settle('compact_agent_session'));
-  await expect(panel.getByText('Context 45 / 4000 tokens')).toBeVisible();
+  await expect(panel.locator('.context-ring-trigger')).toHaveAttribute(
+    'title',
+    'Context 45 / 4000 tokens',
+  );
   await panel.getByRole('button', { name: 'Insert', exact: true }).click();
   await expect(panel.getByRole('status')).toContainText('Inserted');
 
@@ -102,6 +113,7 @@ test('MCP review keeps command approval explicit and bound to the requested term
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: /^Activity/ }).click();
   const review = page.getByRole('region', { name: 'Request review' });
   await expect(review.getByRole('button', { name: 'Approve once' })).toBeHidden();
   await page.evaluate(() => window.anytermFixture.requestCommand());
@@ -116,12 +128,15 @@ test('MCP review keeps command approval explicit and bound to the requested term
   await review.getByRole('button', { name: 'Deny', exact: true }).click();
   await expect(review.getByRole('button', { name: 'Approve once' })).toBeHidden();
   const denied = page.getByRole('listitem').filter({ hasText: 'Denied' });
+  await page.getByRole('button', { name: 'Audit log', exact: true }).click();
   await expect(denied).toContainText('Did not complete');
 
+  await page.getByRole('button', { name: /^Activity/ }).click();
   await page.evaluate(() => window.anytermFixture.requestCommand());
   await review.getByRole('button', { name: 'Approve once' }).press('Enter');
   await expect(review.getByRole('button', { name: 'Approve once' })).toBeHidden();
   const approved = page.getByRole('listitem').filter({ hasText: 'Approved' });
+  await page.getByRole('button', { name: 'Audit log', exact: true }).click();
   await expect(approved).toContainText('Did not complete');
   expect(await responses()).toEqual([
     ['resolve_mcp_request', { id: 'approval-1', approvedSessionId: null }],
@@ -134,8 +149,7 @@ test('the Assistant and local MCP work with platform accounts disabled before v1
 }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true, ultimate: false });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   await expect(page.getByRole('status').filter({ hasText: 'Connected' })).toBeVisible();
   await expect(
     page.getByRole('region', { name: 'Assistant' }).getByRole('textbox', { name: 'Message' }),
@@ -169,8 +183,7 @@ test('a legacy saved session and foreground resume trigger no platform account r
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   await expect(
     page.getByRole('region', { name: 'Assistant' }).getByRole('textbox', { name: 'Message' }),
   ).toBeEnabled();
@@ -187,8 +200,7 @@ test('a legacy saved session and foreground resume trigger no platform account r
 test('assistant stays hidden when no model provider is configured', async ({ page }) => {
   await page.addInitScript(installDesktopFixture, { assistant: false, ultimate: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   await expect(page.getByRole('status').filter({ hasText: 'Connected' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeHidden();
   await expect(page.getByRole('link', { name: 'Set up assistant' })).toBeVisible();
@@ -251,10 +263,12 @@ test('assistant provider uses the credential vault with unlock recovery and stab
 
   // Locking the vault keeps context usage readable, preserves drafts, and recovers after unlock.
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
-  await expect(panel.getByText('Context 30 / 4000 tokens')).toBeVisible();
+  await expect(panel.locator('.context-ring-trigger')).toHaveAttribute(
+    'title',
+    'Context 30 / 4000 tokens',
+  );
   await page.evaluate(() => window.anytermFixture.lockVault());
   await panel.getByRole('textbox', { name: 'Message' }).fill('Explain disk usage');
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
@@ -278,8 +292,7 @@ test('unified model picker switches models, steps reasoning slider to Max, and r
 }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
 
   // Open unified Model + Reasoning popover and select GLM-5.3-Flash.
@@ -474,8 +487,7 @@ test('docked confirmation card gates elevated and destructive runs, supports Mar
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
 
   const panel = page.getByRole('region', { name: 'Assistant' });
   await page.evaluate(() =>
@@ -533,14 +545,15 @@ test('docked confirmation card gates elevated and destructive runs, supports Mar
   await expect(confirmCard).toBeHidden();
 
   // Thread history switcher & New chat.
-  await panel.getByRole('button', { name: 'New chat' }).click();
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
   await expect(panel.getByText('Explain recent output')).toBeVisible();
-  await panel.getByRole('button', { name: 'Chat history' }).click();
+  await page.getByRole('button', { name: 'Chat history', exact: true }).click();
   await page.getByRole('option', { name: /Reload nginx/ }).click();
   await expect(panel.getByText('Reload complete.')).toBeVisible();
 
   // Unified AI & MCP Activity log shows the Assistant executions and exports cleanly.
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: 'Audit log', exact: true }).click();
   await page.getByRole('button', { name: 'Assistant', exact: true }).click();
   await expect(page.getByText('systemctl reload nginx')).toBeVisible();
   await page.getByRole('button', { name: 'Export CSV' }).click();
@@ -562,8 +575,7 @@ test('live regenerate rewinds exactly once and retains attachments across reopen
 }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
   const input = panel.getByRole('textbox', { name: 'Message' });
   await panel.getByRole('button', { name: 'Attach terminal output' }).click();
@@ -587,8 +599,8 @@ test('live regenerate rewinds exactly once and retains attachments across reopen
   expect(calls[2][1]).toMatchObject({
     request: { excerpt: 'API_TOKEN=[redacted]\nexample error' },
   });
-  await panel.getByRole('button', { name: 'New chat' }).click();
-  await panel.getByRole('button', { name: 'Chat history' }).click();
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.getByRole('button', { name: 'Chat history', exact: true }).click();
   await page.getByRole('option', { name: /Review these logs/ }).click();
   await expect(
     panel.locator('.assistant-turn').getByText('Review these logs', { exact: true }),
@@ -614,8 +626,7 @@ test('live regenerate rewinds exactly once and retains attachments across reopen
 const startReviewedCodeBlock = async (page: import('@playwright/test').Page, ttl = 300000) => {
   await page.addInitScript(installDesktopFixture, { assistant: true, directReviewTtl: ttl });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   await page.evaluate(() =>
     window.anytermFixture.configureAssistantTurn({
       markdown: '```bash\nsystemctl reload nginx\n```',
@@ -650,6 +661,7 @@ test('revoking while reviewing elsewhere dismisses the old direct approval on re
 }) => {
   const { review, input } = await startReviewedCodeBlock(page);
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: /^Activity/ }).click();
   await page.evaluate(() => window.anytermFixture.setTasks([]));
   await page.getByRole('button', { name: 'Revoke all access' }).click();
   await expect
@@ -689,8 +701,7 @@ test('direct command stays on the originating turn and blocks duplicate requests
 }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
   const input = panel.getByRole('textbox', { name: 'Message' });
   await page.evaluate(() =>
@@ -713,7 +724,7 @@ test('direct command stays on the originating turn and blocks duplicate requests
   await page.mouse.up();
   await expect(run).toBeDisabled();
   await expect(input).toBeDisabled();
-  await expect(panel.getByRole('button', { name: 'New chat' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeDisabled();
   await run.evaluate(el => el.click());
   expect(
     await page.evaluate(
@@ -754,8 +765,7 @@ test('standalone denials retain policy review and reopened tool-only replies hid
 }) => {
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
   await page.evaluate(() =>
     window.anytermFixture.configureAssistantTurn({ standaloneDenial: true }),
@@ -766,8 +776,8 @@ test('standalone denials retain policy review and reopened tool-only replies hid
   await expect(panel.getByText('File writes are disabled for this host.')).toBeVisible();
   await expect(panel.getByText('/fixture')).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Review permissions' })).toBeVisible();
-  await panel.getByRole('button', { name: 'New chat' }).click();
-  await panel.getByRole('button', { name: 'Chat history' }).click();
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.getByRole('button', { name: 'Chat history', exact: true }).click();
   await page.getByRole('option', { name: /Save the file/ }).click();
   await expect(panel.getByText('Risk unknown')).toBeVisible();
   await expect(panel.getByText(/private tool argument|tool_calls/)).toHaveCount(0);
@@ -780,8 +790,7 @@ test('file approval previews distinguish create from empty replacement in Assist
   await page.setViewportSize({ width: 950, height: 690 });
   await page.addInitScript(installDesktopFixture, { assistant: true });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
+  await openSshAssistant(page);
   const panel = page.getByRole('region', { name: 'Assistant' });
   await page.evaluate(() =>
     window.anytermFixture.configureAssistantTurn({
@@ -803,6 +812,8 @@ test('file approval previews distinguish create from empty replacement in Assist
   await card.getByRole('button', { name: 'Deny', exact: true }).click();
   await expect(card).toBeHidden();
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('button', { name: 'Agents views' }).click();
+  await page.getByRole('menuitem', { name: /^Activity/ }).click();
   await page.evaluate(() =>
     window.anytermFixture.requestCommand({ path: '/fixture', content: '', revision: 'version-1' }),
   );
@@ -825,7 +836,8 @@ test('MCP grants work by keyboard in compact Simplified Chinese and recover afte
   await page.getByRole('combobox', { name: 'Language' }).click();
   await page.getByRole('option', { name: '简体中文' }).click();
   await page.getByRole('link', { name: '智能体', exact: true }).click();
-  await page.getByRole('button', { name: '客户端权限' }).click();
+  await page.getByRole('button', { name: '智能体视图' }).click();
+  await page.getByRole('menuitem', { name: '客户端权限' }).click();
   await page.getByRole('checkbox', { name: '启用本地 MCP 客户端' }).check();
   const write = page.getByRole('checkbox', { name: '写入远程文件' });
   await expect(write).not.toBeChecked();

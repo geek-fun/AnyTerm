@@ -554,7 +554,10 @@ for (const family of ['2in1', 'tablet', 'phone'] as const) {
       });
       await launch(page, family);
       await page.getByRole('link', { name: 'Agents', exact: true }).click();
-      await page.getByRole('button', { name: 'Client access' }).click();
+      if (family !== '2in1') await page.getByRole('button', { name: 'Agents views' }).click();
+      await page
+        .getByRole(family === '2in1' ? 'button' : 'menuitem', { name: 'Client access' })
+        .click();
       const enable = page.getByRole('checkbox', { name: 'Enable local MCP clients' });
       const copy = page.getByRole('button', { name: 'Copy bearer token' });
       await expect(copy).toHaveCount(0);

@@ -1,51 +1,5 @@
 <template>
   <section class="assistant-shell" :aria-label="$t('agents.assistant')">
-    <!-- Zone 1: Compact Header (36px) -->
-    <header class="assistant-header">
-      <div class="assistant-header-left">
-        <SessionHistoryPopover
-          :sessions="hostSessions"
-          :active-thread-id="activeThreadId"
-          :include-archived="includeArchived"
-          @select="selectThread"
-          @new-chat="startNewThread"
-          @rename="renameThread"
-          @pin="pinThread"
-          @archive="archiveThread"
-          @delete="deleteThread"
-          @export="exportThread"
-          @toggle-archived="toggleArchived"
-        />
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              class="h-6 w-6 shrink-0"
-              :disabled="busy"
-              :aria-label="$t('assistant.newChat')"
-              @click="startNewThread"
-            >
-              <Plus :size="14" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ $t('assistant.newChat') }}</TooltipContent>
-        </Tooltip>
-      </div>
-      <div class="assistant-header-right">
-        <ContextIndicator
-          :usage="usage"
-          :can-compact="turns.length > 0"
-          :connected="connected"
-          :busy="busy"
-          :compacting="compacting"
-          @compact="compact"
-        />
-      </div>
-    </header>
-
-    <!-- Zone 2: Dedicated Scrollable Transcript -->
     <div class="assistant-transcript-wrap">
       <div
         ref="scrollViewport"
@@ -56,15 +10,29 @@
       >
         <div ref="transcriptContent" class="assistant-transcript-inner">
           <!-- Empty state with host permission badge + 3 starter chips -->
-          <div v-if="!turns.length && !compactionMarkers.length" class="assistant-empty-state">
-            <div class="assistant-scope-badge">
+          <div
+            v-if="session.kind !== 'history' && !turns.length && !compactionMarkers.length"
+            class="assistant-empty-state"
+          >
+            <h2 v-if="isWorkspace" class="text-lg font-semibold tracking-tight">
+              {{ $t('assistant.welcome') }}
+            </h2>
+            <div v-else class="assistant-scope-badge">
               <Terminal :size="13" aria-hidden="true" />
               <span class="truncate">{{ scopeLabel }}</span>
               <span class="assistant-scope-sep" aria-hidden="true">·</span>
               <span class="assistant-scope-policy">{{ $t(policyLabelKey) }}</span>
             </div>
             <p class="assistant-empty-hint">
-              {{ $t(isLocal ? 'assistant.emptyHintLocal' : 'assistant.emptyHintSsh') }}
+              {{
+                $t(
+                  isWorkspace
+                    ? 'assistant.workspaceHint'
+                    : isLocal
+                      ? 'assistant.emptyHintLocal'
+                      : 'assistant.emptyHintSsh',
+                )
+              }}
             </p>
             <div
               class="assistant-starters"
@@ -267,7 +235,7 @@
                 <MarkdownMessage
                   v-if="turn.response"
                   :content="turn.response"
-                  :connected="connected"
+                  :connected="connected && !isWorkspace"
                   :busy="busy || inserting"
                   @insert="insert"
                   @copy="copy"
@@ -292,6 +260,7 @@
                   <p class="suggestion-explanation">{{ suggestion.explanation }}</p>
                   <div class="assistant-actions">
                     <Button
+                      v-if="!isWorkspace && session.kind !== 'history'"
                       type="button"
                       size="sm"
                       variant="outline"
@@ -301,6 +270,7 @@
                       {{ $t('assistant.insert') }}
                     </Button>
                     <Button
+                      v-if="!isWorkspace && session.kind !== 'history'"
                       type="button"
                       size="sm"
                       variant="outline"
@@ -468,8 +438,11 @@
 
       <p v-if="status" role="status" class="assistant-status">{{ $t(status) }}</p>
 
-      <!-- Clean 4-Control Composer -->
-      <form class="assistant-composer" @submit.prevent="send()">
+      <div v-if="session.kind === 'history'" class="flex flex-wrap items-center gap-2">
+        <slot />
+        <span class="text-xs text-muted-foreground">{{ $t('assistant.historyReadOnly') }}</span>
+      </div>
+      <form v-else class="assistant-composer" @submit.prevent="send()">
         <!-- Staged context chip + expandable preview -->
         <details v-if="excerpt !== undefined" open class="assistant-excerpt">
           <summary class="assistant-excerpt-summary">
@@ -504,7 +477,9 @@
           ref="composerInput"
           v-model="message"
           class="assistant-textarea ui-field"
-          :placeholder="$t('assistant.messagePlaceholder')"
+          :placeholder="
+            $t(isWorkspace ? 'assistant.workspacePlaceholder' : 'assistant.messagePlaceholder')
+          "
           :disabled="!connected || busy"
           maxlength="4000"
           rows="2"
@@ -512,6 +487,7 @@
         ></textarea>
 
         <div class="assistant-composer-bar">
+          <slot />
           <!-- Control 1: Approval Mode Pill (Ask / Auto) -->
           <Tooltip>
             <TooltipTrigger as-child>
@@ -540,7 +516,7 @@
           </Tooltip>
 
           <!-- Control 2: Attach Terminal Output Icon -->
-          <Tooltip v-if="connected">
+          <Tooltip v-if="connected && !isWorkspace">
             <TooltipTrigger as-child>
               <Button
                 type="button"
@@ -573,6 +549,14 @@
             @update:reasoning-effort="onSelectReasoning"
           />
 
+          <ContextIndicator
+            :usage="usage"
+            :can-compact="turns.length > 0"
+            :connected="connected"
+            :busy="busy"
+            :compacting="compacting"
+            @compact="compact"
+          />
           <!-- Control 4: Send / Stop -->
           <div class="composer-send-group">
             <Button
@@ -611,7 +595,6 @@ import {
   Copy,
   Paperclip,
   Pencil,
-  Plus,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
@@ -623,7 +606,6 @@ import {
   ContextIndicator,
   MarkdownMessage,
   ModelPickerPopover,
-  SessionHistoryPopover,
   ToolConfirmationCard,
   ToolPermissionReview,
   type PendingToolConfirmation,
@@ -634,7 +616,6 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
-  archiveAssistantSession,
   assistantConfig,
   assistantErrorKey,
   assistantProvider,
@@ -642,13 +623,8 @@ import {
   confirmAssistantToolCall,
   createAssistantSession,
   deleteAssistantConfirmationRule,
-  deleteAssistantSession,
   errorCategoryKey,
-  exportAssistantSessionMarkdown,
   getAssistantSessionMessages,
-  listAssistantSessions,
-  pinAssistantSession,
-  renameAssistantSession,
   rewindAssistantSession,
   runAssistantCommandDirect,
   setAssistantSessionMode,
@@ -718,7 +694,12 @@ type CompactionMarker = {
 };
 
 const props = defineProps<{
-  session: TerminalSession;
+  session:
+    | TerminalSession
+    | { kind: 'workspace'; id: string; status: 'connected' }
+    | { kind: 'history'; id: string; scopeId: string; status: 'disconnected' };
+  summaries: AssistantSessionSummary[];
+  refreshHistory: () => Promise<void>;
   visible: boolean;
   insertCommand: (sessionId: string, command: string) => Promise<void>;
 }>();
@@ -726,14 +707,23 @@ const props = defineProps<{
 const { t, te } = useLang();
 const vault = useVaultStore();
 
+const isWorkspace = computed(() => props.session.kind === 'workspace');
 const isLocal = computed(() => props.session.kind === 'local');
 const connectionId = computed(() =>
-  props.session.kind === 'local' ? 'local' : (props.session.connection.id ?? ''),
+  props.session.kind === 'history'
+    ? props.session.scopeId
+    : props.session.kind === 'workspace'
+      ? 'anyterm:workspace'
+      : props.session.kind === 'local'
+        ? 'local'
+        : (props.session.connection.id ?? ''),
 );
 const scopeLabel = computed(() =>
-  props.session.kind === 'local'
-    ? props.session.shell.name
-    : props.session.connection.name || props.session.connection.host,
+  props.session.kind === 'workspace' || props.session.kind === 'history'
+    ? ''
+    : props.session.kind === 'local'
+      ? props.session.shell.name
+      : props.session.connection.name || props.session.connection.host,
 );
 
 const hostAccessLevel = computed<AiAccessLevel>(() => {
@@ -762,46 +752,53 @@ const policyLabelKey = computed(() => {
 });
 
 const starterChips = computed(() =>
-  isLocal.value
-    ? [
-        {
-          id: 'explain',
-          label: t('assistant.starterExplainOutput'),
-          prompt: t('assistant.starterExplainOutputPrompt'),
-        },
-        {
-          id: 'disk',
-          label: t('assistant.starterLocalEnv'),
-          prompt: t('assistant.starterLocalEnvPrompt'),
-        },
-        {
-          id: 'ports',
-          label: t('assistant.starterCheckPorts'),
-          prompt: t('assistant.starterCheckPortsPrompt'),
-        },
-      ]
-    : [
-        {
-          id: 'explain',
-          label: t('assistant.starterExplainOutput'),
-          prompt: t('assistant.starterExplainOutputPrompt'),
-        },
-        {
-          id: 'health',
-          label: t('assistant.starterSystemHealth'),
-          prompt: t('assistant.starterSystemHealthPrompt'),
-        },
-        {
-          id: 'services',
-          label: t('assistant.starterFailedServices'),
-          prompt: t('assistant.starterFailedServicesPrompt'),
-        },
-      ],
+  isWorkspace.value
+    ? ['Hosts', 'Troubleshoot', 'Command'].map(id => ({
+        id,
+        label: t('assistant.starter' + id),
+        prompt: t('assistant.starter' + id + 'Prompt'),
+      }))
+    : isLocal.value
+      ? [
+          {
+            id: 'explain',
+            label: t('assistant.starterExplainOutput'),
+            prompt: t('assistant.starterExplainOutputPrompt'),
+          },
+          {
+            id: 'disk',
+            label: t('assistant.starterLocalEnv'),
+            prompt: t('assistant.starterLocalEnvPrompt'),
+          },
+          {
+            id: 'ports',
+            label: t('assistant.starterCheckPorts'),
+            prompt: t('assistant.starterCheckPortsPrompt'),
+          },
+        ]
+      : [
+          {
+            id: 'explain',
+            label: t('assistant.starterExplainOutput'),
+            prompt: t('assistant.starterExplainOutputPrompt'),
+          },
+          {
+            id: 'health',
+            label: t('assistant.starterSystemHealth'),
+            prompt: t('assistant.starterSystemHealthPrompt'),
+          },
+          {
+            id: 'services',
+            label: t('assistant.starterFailedServices'),
+            prompt: t('assistant.starterFailedServicesPrompt'),
+          },
+        ],
 );
 
 const activeThreadId = ref(props.session.id);
-const hostSessions = ref<AssistantSessionSummary[]>([]);
-const includeArchived = ref(false);
+const hostSessions = computed(() =>
+  props.summaries.filter(item => item.scopeId === connectionId.value),
+);
 const approvalMode = ref<ApprovalMode>('Ask');
 const approvalModeLabel = computed(() =>
   t(approvalMode.value === 'Auto' ? 'assistant.modeAuto' : 'assistant.modeAsk'),
@@ -1004,6 +1001,7 @@ watch(
     excerptKind.value = 'selection';
     nextTick(() => composerInput.value?.focus());
   },
+  { immediate: true },
 );
 
 // ---------------------------------------------------------------------------
@@ -1258,18 +1256,14 @@ const hydrateFromMessages = (rows: HydratedMessage[]) => {
   turns.value = built;
 };
 
-const refreshHostSessions = async () => {
-  if (!isTauri() || !connectionId.value) return;
-  try {
-    const list = await listAssistantSessions(connectionId.value, includeArchived.value);
-    if (Array.isArray(list)) hostSessions.value = list;
-  } catch {
-    // Graceful fallback when running against minimal test fixtures.
-  }
-};
-
 const selectThread = async (threadId: string) => {
-  if (busy.value) return;
+  if (busy.value || !hostSessions.value.some(s => s.id === threadId)) return;
+  initializedHostHistory = true;
+  if (activeThreadId.value !== threadId) {
+    message.value = '';
+    clearExcerpt();
+    usage.value = undefined;
+  }
   activeThreadId.value = threadId;
   pendingConfirmation.value = null;
   permissionReview.value = null;
@@ -1286,6 +1280,7 @@ const selectThread = async (threadId: string) => {
     hydrateFromMessages(rows);
     forceScrollToBottom();
   } catch {
+    error.value = 'assistant.historyError';
     turns.value = [];
     compactionMarkers.value = [];
   } finally {
@@ -1295,6 +1290,9 @@ const selectThread = async (threadId: string) => {
 
 const startNewThread = async () => {
   if (busy.value) return;
+  initializedHostHistory = true;
+  message.value = '';
+  clearExcerpt();
   pendingConfirmation.value = null;
   permissionReview.value = null;
   stoppedBanner.value = null;
@@ -1310,7 +1308,7 @@ const startNewThread = async () => {
     turns.value = [];
     compactionMarkers.value = [];
     usage.value = undefined;
-    await refreshHostSessions();
+    await props.refreshHistory();
   } catch {
     activeThreadId.value = `${props.session.id}-${Date.now()}`;
     turns.value = [];
@@ -1322,47 +1320,29 @@ const startNewThread = async () => {
   nextTick(() => composerInput.value?.focus());
 };
 
-const renameThread = async (threadId: string, title: string) => {
-  await renameAssistantSession(threadId, title, connectionId.value).catch(() => {});
-  await refreshHostSessions();
+const forgetThread = (id?: string) => {
+  if (id && activeThreadId.value !== id) return;
+  activeThreadId.value = props.session.id + '-' + Date.now();
+  turns.value = [];
+  compactionMarkers.value = [];
+  usage.value = undefined;
+  message.value = '';
+  clearExcerpt();
+  pendingConfirmation.value = null;
+  stoppedBanner.value = null;
+  permissionReview.value = null;
+  status.value = '';
+  dismissError();
 };
-
-const pinThread = async (threadId: string, pinned: boolean) => {
-  await pinAssistantSession(threadId, pinned, connectionId.value).catch(() => {});
-  await refreshHostSessions();
-};
-
-const archiveThread = async (threadId: string, archived: boolean) => {
-  await archiveAssistantSession(threadId, archived, connectionId.value).catch(() => {});
-  await refreshHostSessions();
-};
-
-const deleteThread = async (threadId: string) => {
-  if (busy.value) return;
-  await deleteAssistantSession(threadId, connectionId.value).catch(() => {});
-  if (activeThreadId.value === threadId) {
-    activeThreadId.value = props.session.id;
-    turns.value = [];
-    compactionMarkers.value = [];
-    usage.value = undefined;
-  }
-  await refreshHostSessions();
-};
-
-const exportThread = async (threadId: string) => {
-  try {
-    const markdown = await exportAssistantSessionMarkdown(connectionId.value, threadId);
-    await copyText(markdown);
-    status.value = 'assistant.exportedMarkdown';
-  } catch {
-    error.value = 'assistant.copyFailed';
-  }
-};
-
-const toggleArchived = async (include: boolean) => {
-  includeArchived.value = include;
-  await refreshHostSessions();
-};
+defineExpose({
+  sessionId: props.session.id,
+  connectionId,
+  activeThreadId,
+  busy,
+  selectThread,
+  startNewThread,
+  forgetThread,
+});
 
 const toggleApprovalMode = async () => {
   if (busy.value) return;
@@ -1378,11 +1358,18 @@ watch(
   connected,
   async isConn => {
     if (!isConn || initializedHostHistory) return;
+    await props.refreshHistory();
+    if (initializedHostHistory || !connected.value) return;
     initializedHostHistory = true;
-    await refreshHostSessions();
     // Auto-resume latest non-archived host thread if it has messages and we haven't started typing.
     const latest = hostSessions.value.find(s => !s.archivedAt && s.messageCount > 0);
-    if (latest && !turns.value.length) {
+    if (
+      latest &&
+      !turns.value.length &&
+      !message.value &&
+      !excerpt.value &&
+      activeThreadId.value === props.session.id
+    ) {
       await selectThread(latest.id);
     }
   },
@@ -1445,7 +1432,7 @@ const compact = async () => {
 };
 
 const preview = async () => {
-  if (!connected.value || loadingExcerpt.value || busy.value) return;
+  if (isWorkspace.value || !connected.value || loadingExcerpt.value || busy.value) return;
   loadingExcerpt.value = true;
   dismissError();
   try {
@@ -1662,7 +1649,7 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
         Math.round((Date.now() - turn.thinkingStartedAt) / 1000),
       );
     }
-    await refreshHostSessions();
+    await props.refreshHistory();
   } catch (failure) {
     turn.status = 'error';
     if (!error.value) {
@@ -1715,7 +1702,7 @@ const rewindTurn = async (index: number) => {
       return;
     }
     turns.value.splice(index);
-    await refreshHostSessions();
+    await props.refreshHistory();
     return turn;
   } catch {
     error.value = 'assistant.rewindFailed';
@@ -1819,7 +1806,7 @@ const executeDirectCommand = async (
   declined?: 'deny' | 'insert_instead' | 'cancel',
   confirmationToken?: string | null,
 ) => {
-  if (busy.value || !connected.value || !command.trim()) return;
+  if (isWorkspace.value || busy.value || !connected.value || !command.trim()) return;
   const threadId = activeThreadId.value;
   const origin = turns.value.find(turn => turn.id === turnId);
   if (!origin) return;
@@ -1910,7 +1897,7 @@ const runDirectCommand = (command: string, turn: ConversationTurn) => {
 };
 
 const insert = async (command: string) => {
-  if (!connected.value || inserting.value) return;
+  if (isWorkspace.value || !connected.value || inserting.value) return;
   inserting.value = true;
   dismissError();
   try {
@@ -1936,32 +1923,13 @@ const copy = async (text: string) => {
 
 <style scoped>
 .assistant-shell {
+  container: assistant / inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   background: hsl(var(--background));
-}
-
-/* Zone 1: Compact Header */
-.assistant-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 36px;
-  flex: 0 0 auto;
-  border-block-end: 1px solid var(--workspace-divider);
-  padding: 0 8px;
-}
-
-.assistant-header-left,
-.assistant-header-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
 }
 
 /* Zone 2: Scrollable Transcript */

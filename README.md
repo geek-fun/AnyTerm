@@ -88,7 +88,9 @@ Add RDP or VNC directly to any host in **Hosts**, or open a quick connection fro
 
 ### Assistant and MCP
 
-- Configure a model in **Settings → Assistant**. Open a connected terminal to chat with the assistant. You can preview redacted terminal output before attaching it. A proposed command can be copied or inserted into a shell with bracketed paste.
+- Configure a model in **Settings → Assistant**. Open the Assistant in the top right or go to **Agents → Chat**. Both views share conversations, tools and approvals. Search chat history by title or connection. You can read past chats after closing a terminal.
+- Select a terminal by the message box to run commands or work with files. The sidebar picks up the current terminal, the SSH session behind Files or a single matching session in Monitoring. Without a terminal you can ask questions, get command suggestions and approve a request to list available connections.
+- Preview redacted terminal output before attaching it. You can copy a proposed command or insert it into a shell with bracketed paste. Review past decisions in **Agents → Audit log**.
 - **Compact context** summarizes earlier messages for the model. The token count in the assistant panel shows the current context usage.
 - Add blocked command patterns in **Settings → Assistant → Command safety**. They apply to assistant suggestions and MCP command requests.
 - Enable the bridge in **Agents → Client access** and grant specific capabilities per saved host. Grant terminal output access to individual tabs. Approve or deny requests to open a terminal or run a command in **Agents → Activity**.
