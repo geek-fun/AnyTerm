@@ -586,6 +586,7 @@
 </template>
 
 <script setup lang="ts">
+import { ulid } from 'ulidx';
 import { copyText } from '@/common/clipboard';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
@@ -621,7 +622,6 @@ import {
   assistantProvider,
   assistantProviders,
   confirmAssistantToolCall,
-  createAssistantSession,
   deleteAssistantConfirmationRule,
   errorCategoryKey,
   getAssistantSessionMessages,
@@ -1289,41 +1289,9 @@ const selectThread = async (threadId: string) => {
   }
 };
 
-const startNewThread = async () => {
-  if (busy.value) return;
-  initializedHostHistory = true;
-  message.value = '';
-  clearExcerpt();
-  pendingConfirmation.value = null;
-  permissionReview.value = null;
-  stoppedBanner.value = null;
-  error.value = '';
-  updatingThread.value = true;
-  try {
-    const created = await createAssistantSession({
-      scopeId: connectionId.value,
-      permissionsMode: approvalMode.value,
-      modelId: activeModelName.value || null,
-    });
-    activeThreadId.value = created.id;
-    turns.value = [];
-    compactionMarkers.value = [];
-    usage.value = undefined;
-    await props.refreshHistory();
-  } catch {
-    activeThreadId.value = `${props.session.id}-${Date.now()}`;
-    turns.value = [];
-    compactionMarkers.value = [];
-    usage.value = undefined;
-  } finally {
-    updatingThread.value = false;
-  }
-  nextTick(() => composerInput.value?.focus());
-};
-
 const forgetThread = (id?: string) => {
   if (id && activeThreadId.value !== id) return;
-  activeThreadId.value = props.session.id + '-' + Date.now();
+  activeThreadId.value = ulid();
   turns.value = [];
   compactionMarkers.value = [];
   usage.value = undefined;
@@ -1334,6 +1302,13 @@ const forgetThread = (id?: string) => {
   permissionReview.value = null;
   status.value = '';
   dismissError();
+};
+const startNewThread = () => {
+  if (busy.value) return;
+  initializedHostHistory = true;
+  // The first turn creates the stored thread, just like the initial chat.
+  forgetThread();
+  nextTick(() => composerInput.value?.focus());
 };
 defineExpose({
   sessionId: props.session.id,

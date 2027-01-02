@@ -57,6 +57,12 @@ test('one assistant moves from Hosts to the window bar with drafts, searchable h
   await search.clear();
   await page.getByRole('button', { name: 'New chat' }).click();
   await expect(chat(page).getByText('How can I help?')).toBeVisible();
+  await expect(page.getByRole('listbox', { name: 'Chat history' }).getByRole('option')).toHaveCount(
+    1,
+  );
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'create_assistant_session',
+  );
   await row.click();
   await expect(chat(page).getByText('First question')).toBeVisible();
   await nav(page, 'Monitoring');

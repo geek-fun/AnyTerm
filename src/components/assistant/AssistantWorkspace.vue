@@ -91,7 +91,9 @@ const refreshHistory = async () => {
   try {
     const result = await listAssistantSessions(null, includeArchived.value);
     if (current === generation && Array.isArray(result))
-      summaries.value = result.filter(s => !!s.scopeId);
+      summaries.value = result.filter(
+        s => s.scopeId && (s.messageCount > 0 || s.titleCustomized || s.pinnedAt),
+      );
   } catch {
     if (current === generation && visible.value) toast.error(t('assistant.historyError'));
   }
@@ -147,7 +149,7 @@ const startNew = async () => {
   historyOpen.value = false;
   if (targetId.value === preview.value?.id) targetId.value = workspace.id;
   await nextTick();
-  await active.value?.startNewThread();
+  active.value?.startNewThread();
 };
 const changeHistory = async (id: string, change: (scope: string) => Promise<unknown>) => {
   const scope = scopeFor(id);
