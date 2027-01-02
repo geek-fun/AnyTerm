@@ -20,7 +20,7 @@ test('assistant binds IPC to a host ID and inserts a reviewed command without En
   await panel.getByRole('textbox', { name: 'Message' }).fill('How do I see my current directory?');
   await page.evaluate(() => window.anytermFixture.defer('run_agent_loop'));
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'Sending…' })).toBeDisabled();
+  await expect(panel.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
   await page.evaluate(() => window.anytermFixture.settle('run_agent_loop'));
   await expect(panel.getByText('Show the current directory.')).toBeVisible();
   await expect(panel.locator('.context-ring-trigger')).toHaveAttribute(
@@ -28,14 +28,18 @@ test('assistant binds IPC to a host ID and inserts a reviewed command without En
     'Context 120 / 4000 tokens',
   );
   await page.evaluate(() => window.anytermFixture.defer('compact_agent_session'));
-  await panel.getByRole('button', { name: 'Compact context' }).click();
-  await expect(panel.getByRole('button', { name: 'Compacting context…' })).toBeDisabled();
+  const context = panel.getByRole('button', { name: 'Context window details' });
+  await context.click();
+  await page.getByRole('button', { name: 'Compact context' }).click();
+  await expect(page.getByRole('button', { name: 'Compacting context…' })).toBeDisabled();
   await expect(panel.getByRole('textbox', { name: 'Message' })).toBeDisabled();
   await page.evaluate(() => window.anytermFixture.settle('compact_agent_session'));
   await expect(panel.locator('.context-ring-trigger')).toHaveAttribute(
     'title',
     'Context 45 / 4000 tokens',
   );
+  await page.keyboard.press('Escape');
+  await expect(context).toBeFocused();
   await panel.getByRole('button', { name: 'Insert', exact: true }).click();
   await expect(panel.getByRole('status')).toContainText('Inserted');
 

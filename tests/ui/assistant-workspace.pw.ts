@@ -36,7 +36,8 @@ test('one assistant moves from Hosts to the window bar with drafts, searchable h
   expect((await chat(page).boundingBox())!.y).toBe(40);
   await page.evaluate(() => window.anytermFixture.defer('run_agent_loop'));
   await message(page).press('Enter');
-  await expect(page.getByRole('button', { name: 'Sending…' })).toBeDisabled();
+  await expect(chat(page).getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+  await expect(message(page)).toBeDisabled();
   await expect(page.getByRole('button', { name: 'New chat' })).toBeDisabled();
   await page.evaluate(() => window.anytermFixture.settle('run_agent_loop'));
   const row = page.getByRole('option', { name: /First question/ });
@@ -154,6 +155,73 @@ test('a monitored host supplies its live terminal and switching away never redir
   await expect(message(page)).toHaveValue('Only here');
 });
 
+test('the narrow terminal composer grows with the draft and waits for IME confirmation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1190, height: 730 });
+  await page.addInitScript(() => localStorage.setItem('anyterm.terminalDock.width', '280'));
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await toggle(page).click();
+  await expect(target(page).locator('option:checked')).toContainText('Example host');
+  const input = message(page);
+  await input.click();
+  await page.keyboard.insertText('检查');
+  const height = () => input.evaluate(el => el.clientHeight);
+  const short = await height();
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await input.press('Shift+Enter');
+  await expect(input).toHaveValue('检查\n');
+  await input.fill('检查\n内存\n磁盘\n负载');
+  await expect.poll(height).toBeGreaterThan(short);
+  await input.fill('检查负载');
+  await expect.poll(height).toBe(short);
+  expect(await requests(page)).toHaveLength(0);
+  const bar = chat(page).locator('.assistant-composer-bar');
+  const positions = await bar.evaluate(el => {
+    const rects = Array.from(el.children, c => c.getBoundingClientRect()).filter(r => r.height);
+    const centers = rects.map(r => r.top + r.height / 2);
+    return {
+      overflow: el.scrollWidth - el.clientWidth,
+      shift: Math.max(...centers) - Math.min(...centers),
+    };
+  });
+  expect(positions.overflow).toBe(0);
+  expect(positions.shift).toBeLessThanOrEqual(1);
+  await input.press('Enter');
+  await expect.poll(() => requests(page)).toHaveLength(1);
+});
+
+test('Send becomes Stop in place and stays disabled while cancellation is pending', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await nav(page, 'Agents');
+  await message(page).fill('Check uptime');
+  await page.evaluate(() => window.anytermFixture.defer('run_agent_loop'));
+  const send = chat(page).getByRole('button', { name: 'Send', exact: true });
+  await send.hover();
+  const rect = (await send.boundingBox())!;
+  expect(rect.width).toBe(rect.height);
+  await page.mouse.down();
+  await expect.poll(() => send.evaluate(el => getComputedStyle(el, '::after').content)).toBe('""');
+  await page.mouse.up();
+  const stop = chat(page).getByRole('button', { name: 'Stop', exact: true });
+  await expect(stop).toBeEnabled();
+  expect(await stop.boundingBox()).toEqual(rect);
+  await stop.click();
+  await expect(chat(page).getByRole('button', { name: 'Stopping…' })).toBeDisabled();
+  expect(
+    await page.evaluate(() => window.anytermFixture.calls.filter(c => c === 'cancel_agent_loop')),
+  ).toHaveLength(1);
+  await page.evaluate(() => window.anytermFixture.settle('run_agent_loop', 'cancelled'));
+  await expect(message(page)).toBeEnabled();
+  await expect(send).toBeVisible();
+});
+
 test('compact Chinese chat uses the window bar for history and keeps a single composer', async ({
   page,
 }) => {
@@ -192,7 +260,13 @@ test('compact Chinese chat uses the window bar for history and keeps a single co
   await expect(page.getByRole('option', { name: /查找主机/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(history).toBeFocused();
+  await page.setViewportSize({ width: 320, height: 660 });
   await expect(input).toBeInViewport();
+  expect(
+    await page
+      .locator('.assistant-composer-bar:visible')
+      .evaluate(el => el.scrollWidth - el.clientWidth),
+  ).toBe(0);
   expect(await page.getByRole('banner').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
 });
 

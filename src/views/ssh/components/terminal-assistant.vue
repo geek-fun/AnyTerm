@@ -459,11 +459,12 @@
             <Button
               type="button"
               variant="ghost"
-              size="sm"
-              class="h-5 px-1.5 text-[11px]"
+              size="icon-xs"
+              :aria-label="$t('assistant.removeExcerpt')"
+              :title="$t('assistant.removeExcerpt')"
               @click.stop="clearExcerpt"
             >
-              {{ $t('assistant.removeExcerpt') }}
+              <X :size="14" aria-hidden="true" />
             </Button>
           </summary>
           <pre class="assistant-excerpt-pre">{{ excerpt || $t('assistant.noExcerpt') }}</pre>
@@ -482,25 +483,51 @@
           "
           :disabled="!connected || busy"
           maxlength="4000"
-          rows="2"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          rows="1"
           @keydown="handleComposerKeydown"
         ></textarea>
 
         <div class="assistant-composer-bar">
+          <Tooltip v-if="connected && !isWorkspace">
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                class="composer-action"
+                :disabled="loadingExcerpt || busy"
+                :aria-label="
+                  $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt')
+                "
+                @click="preview"
+              >
+                <Spinner v-if="loadingExcerpt" size="sm" />
+                <Paperclip v-else :size="16" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {{ $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt') }}
+            </TooltipContent>
+          </Tooltip>
+
           <slot />
-          <!-- Control 1: Approval Mode Pill (Ask / Auto) -->
           <Tooltip>
             <TooltipTrigger as-child>
               <button
                 type="button"
-                class="approval-mode-pill ui-pressable"
+                class="approval-mode ui-pressable"
                 :data-mode="approvalMode"
                 :aria-label="$t('assistant.approvalModeToggle', { mode: approvalModeLabel })"
                 :aria-pressed="approvalMode === 'Auto'"
                 :disabled="busy"
                 @click="toggleApprovalMode"
               >
-                <ShieldCheck :size="12" aria-hidden="true" />
+                <Zap v-if="approvalMode === 'Auto'" :size="16" aria-hidden="true" />
+                <ShieldCheck v-else :size="16" aria-hidden="true" />
                 <span>{{ approvalModeLabel }}</span>
               </button>
             </TooltipTrigger>
@@ -515,30 +542,14 @@
             </TooltipContent>
           </Tooltip>
 
-          <!-- Control 2: Attach Terminal Output Icon -->
-          <Tooltip v-if="connected && !isWorkspace">
-            <TooltipTrigger as-child>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                class="h-7 w-7 shrink-0"
-                :disabled="loadingExcerpt || busy"
-                :aria-label="
-                  $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt')
-                "
-                @click="preview"
-              >
-                <Spinner v-if="loadingExcerpt" size="sm" />
-                <Paperclip v-else :size="14" aria-hidden="true" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {{ $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt') }}
-            </TooltipContent>
-          </Tooltip>
-
-          <!-- Control 3: Unified Model + Reasoning Picker -->
+          <ContextIndicator
+            :usage="usage"
+            :can-compact="turns.length > 0"
+            :connected="connected"
+            :busy="busy"
+            :compacting="compacting"
+            @compact="compact"
+          />
           <ModelPickerPopover
             v-if="assistantProvider"
             :provider-id="activeProviderId"
@@ -549,36 +560,30 @@
             @update:reasoning-effort="onSelectReasoning"
           />
 
-          <ContextIndicator
-            :usage="usage"
-            :can-compact="turns.length > 0"
-            :connected="connected"
-            :busy="busy"
-            :compacting="compacting"
-            @compact="compact"
-          />
-          <!-- Control 4: Send / Stop -->
-          <div class="composer-send-group">
-            <Button
-              v-if="pending"
-              type="button"
-              size="sm"
-              variant="outline"
-              class="h-7 px-2 text-xs"
-              :disabled="stopping"
-              @click="stop"
-            >
-              {{ $t(stopping ? 'assistant.stopping' : 'assistant.stop') }}
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              class="h-7 px-2.5 text-xs"
-              :disabled="!connected || busy || !message.trim()"
-            >
-              {{ $t(pending ? 'assistant.sending' : 'assistant.send') }}
-            </Button>
-          </div>
+          <Button
+            v-if="pending"
+            type="button"
+            size="icon"
+            class="composer-submit"
+            :aria-label="$t(stopping ? 'assistant.stopping' : 'assistant.stop')"
+            :title="$t(stopping ? 'assistant.stopping' : 'assistant.stop')"
+            :disabled="stopping"
+            @click="stop"
+          >
+            <Spinner v-if="stopping" size="sm" />
+            <Square v-else :size="13" fill="currentColor" aria-hidden="true" />
+          </Button>
+          <Button
+            v-else
+            type="submit"
+            size="icon"
+            class="composer-submit"
+            :aria-label="$t('assistant.send')"
+            :title="$t('assistant.send')"
+            :disabled="!connected || busy || loadingExcerpt || !message.trim()"
+          >
+            <ArrowUp :size="18" :stroke-width="2.4" aria-hidden="true" />
+          </Button>
         </div>
       </form>
     </div>
@@ -587,11 +592,15 @@
 
 <script setup lang="ts">
 import { ulid } from 'ulidx';
+import { useTextareaAutosize } from '@vueuse/core';
 import { copyText } from '@/common/clipboard';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowUp,
+  Square,
+  Zap,
   CheckCircle2,
   Copy,
   Paperclip,
@@ -804,7 +813,7 @@ const approvalModeLabel = computed(() =>
   t(approvalMode.value === 'Auto' ? 'assistant.modeAuto' : 'assistant.modeAsk'),
 );
 
-const message = ref('');
+const { textarea: composerInput, input: message } = useTextareaAutosize({ input: '' });
 const excerpt = ref<string>();
 const excerptKind = ref<'output' | 'selection'>('output');
 const loadingExcerpt = ref(false);
@@ -896,7 +905,6 @@ const livePhaseLabel = computed(() => {
 // ---------------------------------------------------------------------------
 const scrollViewport = ref<HTMLElement>();
 const transcriptContent = ref<HTMLElement>();
-const composerInput = ref<HTMLTextAreaElement>();
 const stickToBottom = ref(true);
 let lastScrollPosition: ScrollPosition = { top: 0, height: 0, viewportHeight: 0 };
 let scrollRafId: number | undefined;
@@ -1425,7 +1433,7 @@ const preview = async () => {
 };
 
 const handleComposerKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     void send();
   }
@@ -1612,7 +1620,7 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
   dismissError();
   stoppedBanner.value = null;
   permissionReview.value = null;
-  status.value = 'assistant.thinking';
+  status.value = '';
   pending.value = true;
 
   try {
@@ -2306,8 +2314,9 @@ const copy = async (text: string) => {
   display: grid;
   gap: 8px;
   flex: 0 0 auto;
-  border-block-start: 1px solid var(--workspace-divider);
-  padding: 8px 10px 10px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 8px 12px 12px;
   background: hsl(var(--background));
 }
 
@@ -2363,16 +2372,25 @@ const copy = async (text: string) => {
 }
 
 .assistant-composer {
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid hsl(var(--input));
+  border-radius: 14px;
+  background: hsl(var(--background));
+}
+
+.assistant-composer:has(.assistant-textarea:focus) {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -1px;
 }
 
 .assistant-excerpt {
-  border: 1px solid hsl(var(--border));
-  border-radius: 6px;
+  margin: 8px 8px 0;
+  border-radius: 8px;
   background: hsl(var(--surface));
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .assistant-excerpt-summary {
@@ -2395,65 +2413,104 @@ const copy = async (text: string) => {
   overflow-wrap: anywhere;
 }
 
-.assistant-textarea {
+.assistant-composer .assistant-textarea.ui-field {
+  display: block;
   width: 100%;
-  min-height: 52px;
-  max-height: 140px;
-  resize: vertical;
-  border: 1px solid hsl(var(--border));
-  border-radius: 7px;
-  background: hsl(var(--card));
-  padding: 7px 9px;
-  font-size: 13px;
-  line-height: 1.4;
+  min-height: 56px;
+  max-height: min(28dvh, 200px);
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: inherit;
+  background: transparent;
+  padding: 12px 14px 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: hsl(var(--foreground));
 }
 
+.assistant-textarea::placeholder {
+  color: hsl(var(--muted-foreground));
+}
 .assistant-composer-bar {
+  --action-size: 32px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.approval-mode-pill {
-  display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 999px;
-  background: hsl(var(--surface));
-  padding: 0 8px;
-  font-size: 11px;
-  font-weight: 500;
-  color: hsl(var(--foreground));
-  cursor: pointer;
+  padding: 0 8px 8px;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
 }
 
-.approval-mode-pill[data-mode='Auto'] {
-  border-color: hsl(var(--ring) / 0.6);
-  background: hsl(var(--ring) / 0.12);
+.composer-action,
+.approval-mode,
+.composer-submit {
+  flex: none;
+  height: var(--action-size);
+  min-width: var(--action-size);
+  border-radius: 8px;
+}
+
+.composer-action,
+.approval-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 6px;
+  color: inherit;
+}
+
+.approval-mode[data-mode='Auto'] {
+  background: hsl(var(--selection));
   color: hsl(var(--primary-text));
 }
 
-.approval-mode-pill:hover:not(:disabled) {
+.approval-mode:hover:not(:disabled) {
   background: var(--list-hover-bg);
+  color: hsl(var(--foreground));
 }
-
-.approval-mode-pill:disabled {
+.approval-mode:disabled {
   opacity: 0.55;
-  cursor: not-allowed;
 }
 
-.approval-mode-pill:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 1px;
+.composer-submit {
+  width: var(--action-size);
+  border-radius: 50%;
+  margin-inline-start: 4px;
 }
 
-.composer-send-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-inline-start: auto;
+.composer-submit:disabled {
+  opacity: 0.35;
+}
+
+@container assistant (max-width: 519px) {
+  .assistant-composer-bar {
+    --action-size: 28px;
+    gap: 2px;
+  }
+  .approval-mode span {
+    display: none;
+  }
+  .assistant-composer .assistant-textarea.ui-field {
+    min-height: 48px;
+  }
+}
+@media (pointer: coarse) {
+  .assistant-composer-bar {
+    --action-size: 40px;
+  }
+}
+@container assistant (max-width: 339px) {
+  .assistant-composer-bar {
+    gap: 0;
+    padding-inline: 6px;
+  }
+}
+@media (max-height: 520px) {
+  .assistant-composer .assistant-textarea.ui-field {
+    min-height: 36px;
+    padding-block: 8px;
+  }
 }
 </style>

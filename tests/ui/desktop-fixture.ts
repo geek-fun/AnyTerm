@@ -1933,6 +1933,8 @@ export const installDesktopFixture = ({
             if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             usedTokens = 45;
             return { usedTokens, capacity: 4000 };
+          case 'cancel_agent_loop':
+            return;
           case 'run_agent_loop': {
             if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             const req = (args.request ?? {}) as Record<string, unknown>;

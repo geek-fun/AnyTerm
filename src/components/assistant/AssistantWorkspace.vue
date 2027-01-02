@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { History, SquarePen, Expand, Sparkles, X } from 'lucide-vue-next';
+import {
+  ChevronDown,
+  History,
+  SquarePen,
+  SquareTerminal,
+  Expand,
+  Sparkles,
+  X,
+} from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import WindowControls from '@/components/layout/WindowControls.vue';
 import { useShellRightPane } from '@/composables/useShellRightPane';
@@ -223,13 +231,25 @@ const targetLabel = (s: TerminalSession) => {
     [s.username || s.connection.username, s.connection.host].filter(Boolean).join('@');
   return [s.connection.name, endpoint].filter(Boolean).join(' · ');
 };
+const targetName = (s: TerminalSession) =>
+  s.kind === 'local' ? s.shell.name : s.connection.name || s.connection.host;
 const choices = computed(() =>
   sessions.terminalSessions.map((session, index, all) => {
-    const name = targetLabel(session);
-    const duplicate = all.some(s => s.id !== session.id && targetLabel(s) === name);
-    return { session, name: duplicate ? name + ' · #' + (index + 1) : name };
+    const label = targetName(session);
+    const duplicate = all.some(s => s.id !== session.id && targetName(s) === label);
+    const prefix = duplicate ? '#' + (index + 1) + ' · ' : '';
+    return { session, name: prefix + targetLabel(session), label: prefix + label };
   }),
 );
+const selectedTarget = computed(() => {
+  const current = choices.value.find(item => item.session.id === targetId.value);
+  if (current) return current;
+  const label =
+    targetId.value === preview.value?.id
+      ? scopeName(preview.value.scopeId)
+      : t('assistant.selectTerminal');
+  return { label, name: label };
+});
 const saved = computed(() =>
   hosts.hostRecords.flatMap(host =>
     host.connections
@@ -407,39 +427,44 @@ const hide = async () => {
             :visible="visible && session.id === targetId"
             :insert-command="insert"
           >
-            <select
-              v-if="visible && session.id === targetId"
-              class="target ui-field"
-              :aria-label="$t('assistant.target')"
-              :value="targetId"
-              @change="selectTarget"
-            >
-              <option :value="workspace.id">{{ $t('assistant.selectTerminal') }}</option>
-              <option v-if="preview" disabled :value="preview.id">
-                {{ scopeName(preview.scopeId) }}
-              </option>
-              <optgroup v-if="choices.length" :label="$t('assistant.terminals')">
-                <option
-                  v-for="item in choices"
-                  :key="item.session.id"
-                  :value="item.session.id"
-                  :disabled="item.session.status !== 'connected'"
-                >
-                  {{ item.name }}
+            <label v-if="visible && session.id === targetId" class="target">
+              <SquareTerminal class="shrink-0" :size="15" aria-hidden="true" />
+              <span class="truncate">{{ selectedTarget.label }}</span>
+              <ChevronDown class="shrink-0" :size="12" aria-hidden="true" />
+              <select
+                class="ui-field"
+                :title="selectedTarget.name"
+                :aria-label="$t('assistant.target')"
+                :value="targetId"
+                @change="selectTarget"
+              >
+                <option :value="workspace.id">{{ $t('assistant.selectTerminal') }}</option>
+                <option v-if="preview" disabled :value="preview.id">
+                  {{ scopeName(preview.scopeId) }}
                 </option>
-              </optgroup>
-              <optgroup v-if="saved.length" :label="$t('assistant.connectHost')">
-                <option
-                  v-for="{ host, connection } in saved"
-                  :key="connection.id"
-                  :value="'connect:' + connection.id"
-                >
-                  {{ host.name }} · {{ connection.label }} · {{ connection.username }}@{{
-                    connection.effectiveHost
-                  }}:{{ connection.port }}
-                </option>
-              </optgroup>
-            </select>
+                <optgroup v-if="choices.length" :label="$t('assistant.terminals')">
+                  <option
+                    v-for="item in choices"
+                    :key="item.session.id"
+                    :value="item.session.id"
+                    :disabled="item.session.status !== 'connected'"
+                  >
+                    {{ item.name }}
+                  </option>
+                </optgroup>
+                <optgroup v-if="saved.length" :label="$t('assistant.connectHost')">
+                  <option
+                    v-for="{ host, connection } in saved"
+                    :key="connection.id"
+                    :value="'connect:' + connection.id"
+                  >
+                    {{ host.name }} · {{ connection.label }} · {{ connection.username }}@{{
+                      connection.effectiveHost
+                    }}:{{ connection.port }}
+                  </option>
+                </optgroup>
+              </select>
+            </label>
           </TerminalAssistant>
         </template>
       </div>
@@ -500,15 +525,52 @@ const hide = async () => {
   overflow: auto;
 }
 .target {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px;
+  height: var(--action-size, 32px);
   min-width: 0;
-  max-width: min(35%, 220px);
+  max-width: min(42%, 300px);
+  border-radius: 8px;
   font-size: 12px;
-  background: hsl(var(--background));
-  border: 1px solid var(--workspace-divider);
-  padding: 3px 4px;
-  border-radius: 5px;
-  text-overflow: ellipsis;
+  color: hsl(var(--foreground));
 }
+
+.target select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.target:hover {
+  background: var(--list-hover-bg);
+}
+.target:active {
+  background: var(--list-active-bg);
+}
+
+.target:focus-within {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+@container assistant (max-width: 519px) {
+  .target {
+    max-width: none;
+    padding-inline: 4px;
+  }
+}
+@container assistant (max-width: 399px) {
+  .target svg:first-child {
+    display: none;
+  }
+}
+
 .assistant-content {
   flex: 1;
   display: flex;
@@ -539,6 +601,9 @@ const hide = async () => {
   text-align: center;
   gap: 16px;
 }
+.assistant-page :deep(.assistant-scope-badge) {
+  justify-self: center;
+}
 .assistant-page :deep(.assistant-empty-state h2) {
   font-size: 22px;
 }
@@ -558,28 +623,6 @@ const hide = async () => {
   font-size: 13px;
 }
 .assistant-page :deep(.assistant-bottom) {
-  border: 0;
-  padding-bottom: clamp(10px, 3vh, 28px);
-}
-.assistant-page :deep(.assistant-composer) {
-  border: 1px solid hsl(var(--border));
-  border-radius: 12px;
-  padding: 10px;
-}
-.assistant-page :deep(.assistant-composer:focus-within) {
-  border-color: hsl(var(--ring));
-}
-.assistant-page :deep(.assistant-composer textarea) {
-  border: 0;
-  box-shadow: none;
-  outline: none;
-  background: transparent;
-  font-size: 14px;
-}
-@container assistant (max-width:559px) {
-  .target {
-    max-width: 100%;
-    width: 100%;
-  }
+  padding-bottom: clamp(12px, 3vh, 28px);
 }
 </style>

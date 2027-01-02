@@ -3,15 +3,21 @@
     <PopoverTrigger as-child>
       <button
         type="button"
-        class="model-pill ui-pressable"
+        class="model-trigger ui-pressable"
         :disabled="disabled"
         :aria-label="$t('assistant.chooseModel')"
+        :title="activeModelLabel"
       >
-        <span class="model-pill__name">{{ activeModelLabel }}</span>
-        <span v-if="showReasoningSuffix" class="model-pill__effort">
+        <Cpu class="model-trigger__icon" :size="16" aria-hidden="true" />
+        <span class="model-trigger__name">{{ activeModelLabel }}</span>
+        <span v-if="showReasoningSuffix" class="model-trigger__effort">
           {{ $t(reasoningEffortLabelKey(effectiveReasoning)) }}
         </span>
-        <ChevronDown :size="13" class="shrink-0 opacity-65" aria-hidden="true" />
+        <ChevronDown
+          :size="12"
+          class="model-trigger__arrow shrink-0 opacity-65"
+          aria-hidden="true"
+        />
       </button>
     </PopoverTrigger>
     <PopoverContent
@@ -143,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronDown, ChevronRight, RotateCcw, Search } from 'lucide-vue-next';
+import { Check, ChevronDown, ChevronRight, Cpu, RotateCcw, Search } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -293,41 +299,59 @@ watch(open, isOpen => {
 </script>
 
 <style scoped>
-.model-pill {
+.model-trigger {
   display: inline-flex;
-  max-width: 100%;
-  min-height: 26px;
+  min-width: 0;
+  max-width: 36%;
+  height: var(--action-size);
+  flex: 0 0 auto;
   align-items: center;
-  gap: 5px;
-  border-radius: 9999px;
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
-  padding: 2px 9px;
-  font-size: 12px;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 8px;
+  padding-inline: 6px;
   color: hsl(var(--foreground));
 }
-
-.model-pill:hover:not(:disabled) {
-  background: hsl(var(--accent));
+.model-trigger__icon {
+  display: none;
 }
-
-.model-pill:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 1px;
+.model-trigger:hover:not(:disabled) {
+  background: var(--list-hover-bg);
 }
-
-.model-pill__name {
-  max-width: 160px;
+.model-trigger:disabled {
+  opacity: 0.55;
+}
+.model-trigger__name {
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
 }
-
-.model-pill__effort {
-  color: hsl(var(--primary-text));
-  font-weight: 550;
+.model-trigger__effort {
+  color: hsl(var(--muted-foreground));
   white-space: nowrap;
+}
+@container assistant (max-width: 519px) {
+  .model-trigger {
+    max-width: min(30%, 88px);
+    padding-inline: 4px;
+  }
+  .model-trigger__effort {
+    display: none;
+  }
+}
+@container assistant (max-width: 339px) {
+  .model-trigger {
+    width: var(--action-size);
+  }
+  .model-trigger__name,
+  .model-trigger__arrow {
+    display: none;
+  }
+  .model-trigger__icon {
+    display: block;
+  }
 }
 
 .model-popover {
