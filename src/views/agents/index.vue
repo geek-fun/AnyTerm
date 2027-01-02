@@ -26,8 +26,21 @@
         @update:model-value="setView"
       />
     </Teleport>
-    <p v-if="error" class="page-notice" role="alert">{{ $t(error) }}</p>
-    <p v-if="exportNotice" class="page-notice" role="status">{{ $t(exportNotice) }}</p>
+    <div
+      v-if="error && (view === 'access' || view === 'activity')"
+      class="page-notice"
+      role="alert"
+    >
+      {{ $t(error) }}
+      <Button
+        v-if="error === 'mcp.loadFailed'"
+        size="sm"
+        variant="outline"
+        type="button"
+        @click="loadClients"
+        >{{ $t('common.retry') }}</Button
+      >
+    </div>
 
     <div v-if="view === 'activity'" class="agents-columns" :class="{ 'has-requests': hasRequests }">
       <section class="agent-pane">
@@ -114,24 +127,16 @@
         <h2 id="audit-title" class="audit-title">{{ $t('agents.unifiedAuditTitle') }}</h2>
         <div class="audit-export-actions">
           <Button
+            v-for="format in auditFormats"
+            :key="format"
             type="button"
             size="sm"
-            variant="ghost"
-            class="h-7 px-2 text-xs"
-            :disabled="!filteredAuditRows.length"
-            @click="exportAudit('json')"
+            variant="outline"
+            :disabled="!filteredAuditRows.length || !!exporting || auditFailed || loadingAudit"
+            :pending="exporting === format"
+            @click="exportAudit(format)"
           >
-            {{ $t('agents.exportJson') }}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            class="h-7 px-2 text-xs"
-            :disabled="!filteredAuditRows.length"
-            @click="exportAudit('csv')"
-          >
-            {{ $t('agents.exportCsv') }}
+            {{ $t(format === 'csv' ? 'agents.exportCsv' : 'agents.exportJson') }}
           </Button>
         </div>
       </div>
@@ -166,9 +171,33 @@
         </select>
       </div>
 
-      <p v-if="!filteredAuditRows.length" class="subtle">{{ $t('mcp.noAudit') }}</p>
+      <div v-if="auditFailed" class="flex flex-wrap gap-2 items-center" role="alert">
+        <span>{{ $t('agents.auditLoadFailed') }}</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="loadingAudit"
+          @click="loadAudit()"
+          >{{ $t('common.retry') }}</Button
+        >
+      </div>
+      <p v-else-if="loadingAudit" class="subtle" role="status">{{ $t('common.loading') }}</p>
+      <p v-else-if="!filteredAuditRows.length" class="subtle" role="status">
+        {{ $t(actorFilter !== 'all' || riskFilter ? 'agents.noMatchingAudit' : 'mcp.noAudit') }}
+      </p>
+      <p v-else class="text-xs text-muted-foreground">
+        {{ $t('agents.auditScope', { count: filteredAuditRows.length }) }}
+      </p>
+      <p
+        v-if="exportNotice"
+        :role="exportNotice === 'agents.auditExportFailed' ? 'alert' : 'status'"
+        class="page-notice"
+      >
+        {{ $t(exportNotice) }}
+      </p>
       <ul class="audit-list">
-        <li v-for="row in filteredAuditRows" :key="row.key">
+        <li v-for="row in filteredAuditRows.slice(0, visibleAuditCount)" :key="row.key">
           <div class="audit-row-main">
             <div class="audit-row-top">
               <Badge :variant="row.actorKind === 'assistant' ? 'secondary' : 'outline'">
@@ -195,6 +224,14 @@
           </div>
         </li>
       </ul>
+      <Button
+        v-if="visibleAuditCount < filteredAuditRows.length"
+        variant="outline"
+        type="button"
+        size="sm"
+        @click="visibleAuditCount += 100"
+        >{{ $t('agents.moreAudit') }}</Button
+      >
     </section>
 
     <section
@@ -333,6 +370,7 @@ import { useConnectionStore, useSessionStore, type Connection, type SshSession }
 import { useLang } from '@/lang';
 
 type UnifiedAuditDisplayRow = {
+  entry: AuditLogEntry;
   key: string;
   timestampMs: number;
   actorKind: 'assistant' | 'mcp';
@@ -392,6 +430,11 @@ const busy = ref(false);
 const loaded = ref(false);
 const error = ref('');
 const exportNotice = ref('');
+const auditFormats = ['json', 'csv'] as const;
+const exporting = ref<'json' | 'csv'>();
+const loadingAudit = ref(false);
+const auditFailed = ref(false);
+const visibleAuditCount = ref(100);
 const legacyAudit = ref<McpAudit[]>([]);
 const unifiedAudit = ref<AuditLogEntry[]>([]);
 const actorFilter = ref<'all' | 'assistant' | 'mcp'>('all');
@@ -471,6 +514,7 @@ const decisionLabel = (decision: string) => {
 
 const displayRows = computed<UnifiedAuditDisplayRow[]>(() => {
   const fromUnified: UnifiedAuditDisplayRow[] = unifiedAudit.value.map(entry => ({
+    entry,
     key: `u-${entry.id}`,
     timestampMs: entry.timestampMs,
     actorKind: entry.actorKind === 'assistant' ? 'assistant' : 'mcp',
@@ -506,6 +550,18 @@ const displayRows = computed<UnifiedAuditDisplayRow[]>(() => {
   const fromLegacy: UnifiedAuditDisplayRow[] = hasUnifiedMcp
     ? []
     : legacyAudit.value.map((row, idx) => ({
+        entry: {
+          id: `legacy-${row.time}-${idx}`,
+          timestampMs: row.time,
+          actorKind: 'mcp',
+          actorName: row.client,
+          targetId: row.connectionId,
+          toolName: row.operation,
+          commandOrSummary: row.operation,
+          riskLevel: 'unknown',
+          decision: row.decision,
+          error: row.status === 200 ? null : row.status === 0 ? 'pending' : String(row.status),
+        },
         key: `l-${row.time}-${idx}`,
         timestampMs: row.time,
         actorKind: 'mcp',
@@ -527,7 +583,9 @@ const displayRows = computed<UnifiedAuditDisplayRow[]>(() => {
         ),
       }));
 
-  return [...fromUnified, ...fromLegacy].sort((a, b) => b.timestampMs - a.timestampMs);
+  return [...fromUnified, ...fromLegacy]
+    .sort((a, b) => b.timestampMs - a.timestampMs)
+    .slice(0, 2000);
 });
 
 const filteredAuditRows = computed(() =>
@@ -538,53 +596,95 @@ const filteredAuditRows = computed(() =>
   }),
 );
 
-let auditTimer: ReturnType<typeof setInterval> | undefined;
-let disposed = false;
-
-const loadAudit = async () => {
-  if (view.value !== 'audit') return;
-  const [unified, legacy] = await Promise.all([
-    listAiAuditLog({ limit: 200 }).catch(() => null),
-    invoke<McpAudit[]>('get_mcp_audit').catch(() => null),
-  ]);
-  if (Array.isArray(unified)) unifiedAudit.value = [...unified];
-  if (Array.isArray(legacy)) legacyAudit.value = [...legacy];
-};
-
-const exportAudit = async (format: 'json' | 'csv') => {
-  exportNotice.value = '';
+let auditGeneration = 0;
+let pendingAudit = false;
+const loadAudit = async (background = false) => {
+  if (view.value !== 'audit' || !isPageActive.value || !isTauri() || pendingAudit) return;
+  const generation = auditGeneration;
+  pendingAudit = true;
+  loadingAudit.value = !background;
   try {
-    const payload = await exportAiAuditLog(format, {
+    const rows = await listAiAuditLog({
+      limit: 2000,
       actorKind: actorFilter.value === 'all' ? null : actorFilter.value,
       riskLevel: riskFilter.value || null,
     });
-    if (isTauri()) await invoke('write_terminal_clipboard', { text: payload });
-    else await navigator.clipboard.writeText(payload);
-    exportNotice.value = format === 'csv' ? 'agents.exportedAuditCsv' : 'agents.exportedAuditJson';
+    const legacy =
+      supportsMcp &&
+      !riskFilter.value &&
+      actorFilter.value !== 'assistant' &&
+      !rows.some(row => row.actorKind === 'mcp')
+        ? await invoke<McpAudit[]>('get_mcp_audit')
+        : [];
+    if (generation !== auditGeneration) return;
+    unifiedAudit.value = rows;
+    legacyAudit.value = legacy;
+    auditFailed.value = false;
   } catch {
-    error.value = 'assistant.copyFailed';
+    if (generation === auditGeneration) auditFailed.value = true;
+  } finally {
+    if (generation === auditGeneration) {
+      pendingAudit = false;
+      loadingAudit.value = false;
+    }
   }
 };
 
-onMounted(async () => {
-  if (!isTauri()) return;
+const exportAudit = async (format: 'json' | 'csv') => {
+  if (exporting.value || !filteredAuditRows.value.length || auditFailed.value || loadingAudit.value)
+    return;
+  exporting.value = format;
+  exportNotice.value = '';
+  const generation = auditGeneration;
   try {
-    await Promise.all([refreshMcp(), hostStore.fetchConnections(), loadAudit()]);
+    const saved = await exportAiAuditLog(
+      format,
+      filteredAuditRows.value.map(row => row.entry),
+    );
+    if (saved && generation === auditGeneration) exportNotice.value = 'agents.auditSaved';
+  } catch {
+    if (generation === auditGeneration) exportNotice.value = 'agents.auditExportFailed';
+  } finally {
+    exporting.value = undefined;
+  }
+};
+
+const loadClients = async () => {
+  if (!isTauri() || !supportsMcp) return;
+  error.value = '';
+  try {
+    await Promise.all([refreshMcp(), hostStore.fetchConnections()]);
     loaded.value = true;
   } catch {
     error.value = 'mcp.loadFailed';
   }
-  if (!disposed) auditTimer = setInterval(() => void loadAudit(), 1500);
-});
-onUnmounted(() => {
-  disposed = true;
-  clearInterval(auditTimer);
-});
+};
+onMounted(loadClients);
 watch(view, () => {
-  error.value = '';
-  exportNotice.value = '';
-  if (isTauri()) void loadAudit();
+  if (error.value !== 'mcp.loadFailed') error.value = '';
 });
+watch(
+  [view, isPageActive, actorFilter, riskFilter],
+  (_, __, onCleanup) => {
+    exportNotice.value = '';
+    visibleAuditCount.value = 100;
+    auditFailed.value = false;
+    unifiedAudit.value = [];
+    legacyAudit.value = [];
+    if (!isPageActive.value || view.value !== 'audit') return;
+    void loadAudit();
+    const timer = setInterval(() => {
+      if (!exporting.value && !auditFailed.value) void loadAudit(true);
+    }, 5000);
+    onCleanup(() => {
+      clearInterval(timer);
+      ++auditGeneration;
+      pendingAudit = false;
+      loadingAudit.value = false;
+    });
+  },
+  { immediate: true },
+);
 
 const setView = (next: string) =>
   router.replace({ name: 'Agents', query: next === 'chat' ? {} : { view: next } });
@@ -622,7 +722,11 @@ const copyToken = () =>
     copied.value = true;
   });
 
-const updateEnabled = (event: Event) => save({ ...mcpState.value.access, enabled: checked(event) });
+const updateEnabled = async (event: Event) => {
+  const input = event.currentTarget as HTMLInputElement;
+  await save({ ...mcpState.value.access, enabled: checked(event) });
+  input.checked = mcpState.value.access.enabled;
+};
 const updateGrant = async (id: string, field: keyof Grant, event: Event) => {
   const access = mcpState.value.access;
   const input = event.currentTarget as HTMLInputElement;
@@ -633,12 +737,14 @@ const updateGrant = async (id: string, field: keyof Grant, event: Event) => {
   });
   input.checked = !!mcpState.value.access.hosts[id]?.[field];
 };
-const share = (tab: SshSession, event: Event) => {
+const share = async (tab: SshSession, event: Event) => {
+  const input = event.currentTarget as HTMLInputElement;
   const shared = checked(event);
-  return perform('mcp.saveFailed', async () => {
+  await perform('mcp.saveFailed', async () => {
     if (!tab.connection.id) throw new Error('SSH_HOST_NOT_FOUND');
     await setTerminalSharing(tab.connection.id, tab.id, shared);
   });
+  input.checked = mcpState.value.shared.includes(tab.id);
 };
 
 const resolve = (request: McpRequest, allowed: boolean, allowDiagnostics = false) =>

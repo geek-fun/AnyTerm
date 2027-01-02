@@ -104,7 +104,7 @@
         </template>
 
         <p
-          v-if="!groupedProviders.length"
+          v-if="!groupedProviders.length && (search.trim() || !recentEntries.length)"
           class="px-3 py-4 text-center text-xs text-muted-foreground"
         >
           {{ $t('assistant.noMatchingModels') }}
@@ -191,17 +191,15 @@ const enabledProviders = computed(() =>
   assistantProviders.value.filter(provider => provider.enabled),
 );
 
-const activeProvider = computed(
-  () =>
-    enabledProviders.value.find(provider => provider.id === props.providerId) ??
-    enabledProviders.value.find(provider => provider.isDefault) ??
-    enabledProviders.value[0] ??
-    null,
+const activeProvider = computed(() =>
+  props.providerId
+    ? enabledProviders.value.find(provider => provider.id === props.providerId)
+    : (enabledProviders.value.find(provider => provider.isDefault) ?? enabledProviders.value[0]),
 );
 
 const providerModels = (provider: AssistantProviderProfile): AssistantModelEntry[] => {
   const enabled = provider.models.filter(item => item.enabled);
-  if (enabled.length) return enabled;
+  if (provider.models.length) return enabled;
   if (!provider.selectedModel) return [];
   return [
     {
@@ -227,8 +225,7 @@ const activeModelEntry = computed(() => {
 const activeModelLabel = computed(
   () =>
     activeModelEntry.value?.displayName ||
-    props.model ||
-    activeProvider.value?.selectedModel ||
+    activeModelEntry.value?.name ||
     t('assistant.chooseModel'),
 );
 
@@ -249,7 +246,10 @@ const groupedProviders = computed(() => {
   return enabledProviders.value
     .map(provider => {
       const models = providerModels(provider).filter(item => {
-        if (!query) return true;
+        if (!query)
+          return !recentEntries.value.some(
+            recent => recent.provider.id === provider.id && recent.model.name === item.name,
+          );
         return (
           item.name.toLowerCase().includes(query) ||
           (item.displayName?.toLowerCase().includes(query) ?? false) ||
@@ -279,7 +279,8 @@ const isSelected = (providerId: string, modelName: string) =>
 const choose = (providerId: string, modelName: string) => {
   const provider = enabledProviders.value.find(p => p.id === providerId);
   const entry = provider ? providerModels(provider).find(m => m.name === modelName) : null;
-  const nextStops = entry?.reasoningStops ?? [];
+  if (!entry) return;
+  const nextStops = entry.reasoningStops ?? [];
   const baseEffort =
     props.reasoningEffort !== 'auto'
       ? snapReasoningEffort(props.reasoningEffort, nextStops)

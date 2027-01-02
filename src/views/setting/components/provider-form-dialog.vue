@@ -513,9 +513,13 @@ const cloudPresets = computed(() => providerPresets.filter(p => p.group === 'clo
 const localPresets = computed(() => providerPresets.filter(p => p.group === 'local'));
 const customPresets = computed(() => providerPresets.filter(p => p.group === 'custom'));
 const activePreset = computed(() => getPreset(kind.value));
-const showApiKeyField = computed(
-  () => activePreset.value.requiresApiKey || authStyle.value !== 'none',
-);
+const showApiKeyField = computed(() => authStyle.value !== 'none');
+watch(showApiKeyField, show => {
+  if (!show) {
+    apiKey.value = '';
+    showApiKey.value = false;
+  }
+});
 
 const proxyOptions = computed(() => [
   { id: 'none', label: t('assistant.proxyNone') },
@@ -524,6 +528,22 @@ const proxyOptions = computed(() => [
 ]);
 
 const applyPreset = (nextKind: string) => {
+  // A preset starts a new draft. Never transfer credentials or network overrides.
+  hasSavedKey.value = false;
+  hasSavedProxyPassword.value = false;
+  clearProxyPassword.value = false;
+  apiKey.value = '';
+  showApiKey.value = false;
+  proxyMode.value = 'system';
+  proxyUrl.value = '';
+  proxyUsername.value = '';
+  proxyPassword.value = '';
+  skipTlsVerify.value = false;
+  contextWindowOverride.value = '';
+  maxOutputTokens.value = '';
+  savedHeaderNames.value = [];
+  editingHeaders.value = false;
+  headerRows.value = [];
   const preset = getPreset(nextKind);
   kind.value = preset.kind;
   name.value = preset.label;
@@ -540,21 +560,6 @@ const applyPreset = (nextKind: string) => {
 
 const openCreate = () => {
   editingId.value = null;
-  hasSavedKey.value = false;
-  hasSavedProxyPassword.value = false;
-  clearProxyPassword.value = false;
-  apiKey.value = '';
-  showApiKey.value = false;
-  proxyMode.value = 'system';
-  proxyUrl.value = '';
-  proxyUsername.value = '';
-  proxyPassword.value = '';
-  skipTlsVerify.value = false;
-  contextWindowOverride.value = '';
-  maxOutputTokens.value = '';
-  savedHeaderNames.value = [];
-  editingHeaders.value = false;
-  headerRows.value = [];
   applyPreset('openai');
   open.value = true;
 };
@@ -664,22 +669,36 @@ const buildPayload = (): SaveAssistantProviderInput => {
     contextWindowOverride: parseOptionalInt(contextWindowOverride.value),
     maxOutputTokens: parseOptionalInt(maxOutputTokens.value),
     selectedModel: selectedModel.value.trim() || null,
-    apiKey: apiKey.value.trim() || null,
+    apiKey: showApiKeyField.value ? apiKey.value.trim() || null : null,
+    clearApiKey: !showApiKeyField.value && hasSavedKey.value,
     customHeaders,
   };
 };
+
+let testRevision = 0;
+watch(
+  [open, buildPayload],
+  () => {
+    ++testRevision;
+    testResult.value = null;
+    testing.value = false;
+  },
+  { flush: 'sync' },
+);
 
 const runTest = async () => {
   if (busy.value) return;
   error.value = '';
   testResult.value = null;
+  const revision = ++testRevision;
   testing.value = true;
   try {
-    testResult.value = await testAssistantProvider(buildPayload());
+    const result = await testAssistantProvider(buildPayload());
+    if (revision === testRevision) testResult.value = result;
   } catch (failure) {
-    error.value = assistantErrorKey(failure);
+    if (revision === testRevision) error.value = assistantErrorKey(failure);
   } finally {
-    testing.value = false;
+    if (revision === testRevision) testing.value = false;
   }
 };
 

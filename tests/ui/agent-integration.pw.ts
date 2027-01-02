@@ -220,7 +220,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await page.getByRole('link', { name: 'Assistant', exact: true }).click();
   await expect(page.getByText('encrypted credential vault', { exact: false })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Add provider' }).first().click();
+  await page.getByRole('button', { name: 'Add provider' }).click();
   const dialog = page.getByRole('dialog');
   const apiKey = dialog.getByLabel('API key');
   const saveButton = dialog.getByRole('button', { name: 'Save', exact: true });
@@ -249,7 +249,7 @@ test('assistant provider uses the credential vault with unlock recovery and stab
   await expect(page.getByRole('button', { name: 'Lock vault' })).toBeVisible();
 
   await page.getByRole('link', { name: 'Assistant', exact: true }).click();
-  await page.getByRole('button', { name: 'Add provider' }).first().click();
+  await page.getByRole('button', { name: 'Add provider' }).click();
   await dialog.getByLabel('API key').fill('sk-fixture-secret-key');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -558,18 +558,37 @@ test('docked confirmation card gates elevated and destructive runs, supports Mar
   await page.getByRole('button', { name: 'Audit log', exact: true }).click();
   await page.getByRole('button', { name: 'Assistant', exact: true }).click();
   await expect(page.getByText('systemctl reload nginx')).toBeVisible();
-  await page.getByRole('button', { name: 'Export CSV' }).click();
-  expect(await page.evaluate(() => window.anytermFixture.calls)).toContain('export_ai_audit_log');
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          window.anytermFixture.arguments
-            .filter(([command]) => command === 'write_terminal_clipboard')
-            .at(-1)?.[1],
-      ),
-    )
-    .toEqual({ text: 'id,actorKind,toolName\n1,assistant,anyterm__run_command\n' });
+  const csv = page.getByRole('button', { name: 'Export CSV' });
+  const json = page.getByRole('button', { name: 'Export JSON' });
+  const clipboardWrites = () =>
+    page.evaluate(
+      () => window.anytermFixture.calls.filter(name => name === 'write_terminal_clipboard').length,
+    );
+  const before = await clipboardWrites();
+  await page.evaluate(() => window.anytermFixture.defer('export_ai_audit_log'));
+  await json.click();
+  await expect(csv).toBeDisabled();
+  await page.evaluate(() => window.anytermFixture.settle('export_ai_audit_log', 'WRITE_FAILED'));
+  await expect(page.getByText(/Could not save the audit log/)).toBeVisible();
+  await csv.click();
+  await expect(page.getByText('Audit log saved to the selected file.')).toBeVisible();
+  expect(await clipboardWrites()).toBe(before);
+  expect(
+    await page.evaluate(
+      () =>
+        window.anytermFixture.arguments
+          .filter(([command]) => command === 'export_ai_audit_log')
+          .at(-1)?.[1],
+    ),
+  ).toMatchObject({
+    format: 'csv',
+    entries: expect.arrayContaining([
+      expect.objectContaining({
+        actorKind: 'assistant',
+        commandOrSummary: 'systemctl reload nginx',
+      }),
+    ]),
+  });
 });
 
 test('live regenerate rewinds exactly once and retains attachments across reopen and edit', async ({

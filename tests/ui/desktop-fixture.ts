@@ -280,7 +280,7 @@ export const installDesktopFixture = ({
     }
   };
   const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value));
-  if (initialHostRecords && initialHostRecords.length) {
+  if (initialHostRecords) {
     for (const item of initialHostRecords as FixtureHostRecord[]) {
       hostRecords.set(item.id, cloneJson(item));
     }
@@ -2261,9 +2261,7 @@ export const installDesktopFixture = ({
           case 'list_ai_audit_log':
             return aiAuditLog.map(row => ({ ...row }));
           case 'export_ai_audit_log':
-            return args.format === 'csv'
-              ? 'id,actorKind,toolName\n1,assistant,anyterm__run_command\n'
-              : JSON.stringify(aiAuditLog, null, 2);
+            return true;
           case 'copy_mcp_token':
             return;
           case 'get_mcp_state':

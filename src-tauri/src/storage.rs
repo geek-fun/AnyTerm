@@ -2938,6 +2938,45 @@ mod tests {
             Some(HEADER_VAL)
         );
         assert_eq!(runtime.reasoning_effort, "max");
+        runtime.validate_chat_model().unwrap();
+        storage
+            .db
+            .execute(
+                "UPDATE assistant_models SET enabled = 0 WHERE provider_id = ?1",
+                [&profile.id],
+            )
+            .unwrap();
+        let disabled = storage
+            .resolve_assistant_runtime(Some(&profile.id), Some("gpt-5.4"), None, &legacy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            disabled.validate_chat_model(),
+            Err("ASSISTANT_MODEL_REQUIRED")
+        );
+        assert_eq!(
+            storage
+                .set_active_assistant_provider(&profile.id, Some("gpt-5.4".into()))
+                .err(),
+            Some("ASSISTANT_MODEL_REQUIRED")
+        );
+        storage
+            .toggle_assistant_provider_enabled(&profile.id, false)
+            .unwrap();
+        assert_eq!(
+            storage
+                .resolve_assistant_runtime(None, None, None, &legacy)
+                .err(),
+            Some("ASSISTANT_PROVIDER_REQUIRED")
+        );
+        assert_eq!(
+            storage
+                .resolve_assistant_runtime_metadata(Some(&profile.id), None, &legacy)
+                .unwrap()
+                .unwrap()
+                .validate_chat_model(),
+            Err("ASSISTANT_PROVIDER_REQUIRED")
+        );
 
         drop(storage);
         for file in [DB_FILENAME, "vault.snap", "vault.meta.json"] {

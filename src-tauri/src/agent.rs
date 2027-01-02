@@ -2127,9 +2127,7 @@ async fn load_agent_settings(
         agent_provider::load_runtime(app, provider_id, model_override, reasoning_override)
             .await?
             .ok_or("ASSISTANT_PROVIDER_REQUIRED")?;
-    if runtime.model.trim().is_empty() {
-        return Err("ASSISTANT_MODEL_REQUIRED".into());
-    }
+    runtime.validate_chat_model()?;
     attach_agent_loop_fields(
         runtime.to_agent_settings_json(),
         config,
@@ -2148,6 +2146,7 @@ async fn load_agent_context_settings(
     let runtime = agent_provider::load_runtime_metadata(app, provider_id, model_override)
         .await?
         .ok_or("ASSISTANT_PROVIDER_REQUIRED")?;
+    runtime.validate_chat_model()?;
     let system_prompt = build_layered_system_prompt(
         &config.system_prompt,
         None,
@@ -3125,6 +3124,16 @@ pub(crate) async fn list_ai_audit_log(
 }
 
 fn csv_escape(field: &str) -> String {
+    // Keep untrusted command and target text literal when opened in a spreadsheet.
+    let safe;
+    let field = if field.trim_start().starts_with(['=', '+', '-', '@'])
+        || field.starts_with(['\t', '\r', '\n'])
+    {
+        safe = format!("'{field}");
+        &safe
+    } else {
+        field
+    };
     if field.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", field.replace('"', "\"\""))
     } else {
@@ -3132,25 +3141,8 @@ fn csv_escape(field: &str) -> String {
     }
 }
 
-#[tauri::command]
-pub(crate) async fn export_ai_audit_log(
-    app: AppHandle,
-    runtime: State<'_, Runtime>,
-    format: String,
-    actor_kind: Option<String>,
-    target_id: Option<String>,
-    risk_level: Option<String>,
-) -> Result<String, String> {
-    let store = SqliteSessionStore::new(runtime.database(&app).await?.clone());
-    let entries = store
-        .list_audit_entries(AuditLogFilter {
-            actor_kind,
-            target_id,
-            risk_level,
-            limit: Some(2000),
-        })
-        .await?;
-    if format.eq_ignore_ascii_case("csv") {
+fn audit_document(entries: &[AuditLogEntry], csv: bool) -> Result<String, String> {
+    if csv {
         let mut out = String::from(
             "id,timestampMs,actorKind,actorName,targetId,targetLabel,sessionId,toolName,commandOrSummary,riskLevel,decision,exitStatus,durationMs,error\n",
         );
@@ -3180,12 +3172,48 @@ pub(crate) async fn export_ai_audit_log(
     }
 }
 
+// Export precisely the reviewed snapshot, including pre-unification MCP records.
+// This only writes a user-selected file. The immutable audit store is never modified.
+#[tauri::command]
+pub(crate) async fn export_ai_audit_log(
+    app: AppHandle,
+    format: String,
+    entries: Vec<AuditLogEntry>,
+) -> Result<bool, String> {
+    let (name, extension) = match format.as_str() {
+        "csv" => ("anyterm-audit.csv", "csv"),
+        "json" => ("anyterm-audit.json", "json"),
+        _ => return Err("AUDIT_EXPORT_INVALID".into()),
+    };
+    if entries.is_empty() || entries.len() > 2000 {
+        return Err("AUDIT_EXPORT_INVALID".into());
+    }
+    let data = audit_document(&entries, extension == "csv")?;
+    crate::host_transfer::save_export(app, name, extension, data.into_bytes()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::{http::header, routing::post, Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tauri::ipc::InvokeResponseBody;
+
+    #[test]
+    fn audit_export_preserves_rows_and_quotes_untrusted_csv_cells() {
+        let entry: AuditLogEntry = serde_json::from_value(json!({
+            "id":"event-1","timestampMs":1234,"actorKind":"assistant","actorName":"A, B",
+            "toolName":"test","commandOrSummary":" =1+1,\n\"hello\"","riskLevel":"safe","decision":"denied"
+        })).unwrap();
+        let rows = [entry];
+        let csv = audit_document(&rows, true).unwrap();
+        assert!(csv.contains("\"A, B\""));
+        assert!(csv.contains("\"' =1+1,\n\"\"hello\"\"\""));
+        let restored: Vec<AuditLogEntry> =
+            serde_json::from_str(&audit_document(&rows, false).unwrap()).unwrap();
+        assert_eq!(restored[0].command_or_summary, rows[0].command_or_summary);
+        assert_eq!(restored[0].decision, "denied");
+    }
 
     fn pending_direct(runtime: &Runtime, thread: &str, session: &str) -> (Ticket, DirectRunArgs) {
         let ticket = Tasks::default()

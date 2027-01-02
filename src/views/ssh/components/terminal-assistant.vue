@@ -35,6 +35,7 @@
               }}
             </p>
             <div
+              v-if="!message && excerpt === undefined && !loadingExcerpt && connected && modelReady"
               class="assistant-starters"
               role="group"
               :aria-label="$t('assistant.starterPrompts')"
@@ -45,7 +46,7 @@
                 type="button"
                 class="starter-chip ui-pressable"
                 :disabled="!connected || busy"
-                @click="sendStarter(starter.prompt)"
+                @click="stageStarter(starter.prompt)"
               >
                 <Sparkles :size="12" class="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span>{{ starter.label }}</span>
@@ -298,7 +299,7 @@
                     size="sm"
                     variant="outline"
                     class="h-6 px-2 text-xs"
-                    :disabled="!connected || busy"
+                    :disabled="!connected || busy || !modelReady"
                     @click="continueGeneration"
                   >
                     {{ $t('assistant.continue') }}
@@ -323,7 +324,7 @@
                   </button>
                   <button
                     v-if="index === turns.length - 1 && connected"
-                    :disabled="busy"
+                    :disabled="busy || !modelReady"
                     type="button"
                     class="turn-action-btn ui-pressable"
                     :aria-label="$t('assistant.regenerate')"
@@ -387,7 +388,7 @@
             size="sm"
             variant="outline"
             class="h-6 px-2 text-xs"
-            :disabled="!connected || busy"
+            :disabled="!connected || busy || !modelReady"
             @click="continueGeneration"
           >
             {{ $t('assistant.continue') }}
@@ -421,7 +422,8 @@
               errorCategory === 'proxy' ||
               errorCategory === 'tls'
             "
-            :to="{ name: 'Settings', query: { section: 'assistant' } }"
+            :to="{ name: 'Settings', query: { section: 'assistant', from: 'chat' } }"
+            @click="closeDock"
           >
             {{ $t('assistant.configure') }}
           </RouterLink>
@@ -443,6 +445,15 @@
         <span class="text-xs text-muted-foreground">{{ $t('assistant.historyReadOnly') }}</span>
       </div>
       <form v-else class="assistant-composer" @submit.prevent="send()">
+        <p v-if="!modelReady" class="flex flex-wrap gap-1 text-xs" role="status">
+          {{ $t('assistant.modelRequired') }}
+          <RouterLink
+            class="underline"
+            :to="{ name: 'Settings', query: { section: 'assistant', from: 'chat' } }"
+            @click="closeDock"
+            >{{ $t('assistant.configure') }}</RouterLink
+          >
+        </p>
         <!-- Staged context chip + expandable preview -->
         <details v-if="excerpt !== undefined" open class="assistant-excerpt">
           <summary class="assistant-excerpt-summary">
@@ -580,7 +591,7 @@
             class="composer-submit"
             :aria-label="$t('assistant.send')"
             :title="$t('assistant.send')"
-            :disabled="!connected || busy || loadingExcerpt || !message.trim()"
+            :disabled="!connected || busy || loadingExcerpt || !modelReady || !message.trim()"
           >
             <ArrowUp :size="18" :stroke-width="2.4" aria-hidden="true" />
           </Button>
@@ -593,6 +604,7 @@
 <script setup lang="ts">
 import { ulid } from 'ulidx';
 import { useTextareaAutosize } from '@vueuse/core';
+import { localShellName } from '@/common/localShells';
 import { copyText } from '@/common/clipboard';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
@@ -630,6 +642,7 @@ import {
   assistantErrorKey,
   assistantProvider,
   assistantProviders,
+  isUsableModel,
   confirmAssistantToolCall,
   deleteAssistantConfirmationRule,
   errorCategoryKey,
@@ -713,6 +726,8 @@ const props = defineProps<{
   insertCommand: (sessionId: string, command: string) => Promise<void>;
 }>();
 
+import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
+const { closeDock } = useAssistantWorkspace();
 const { t, te } = useLang();
 const vault = useVaultStore();
 
@@ -731,7 +746,7 @@ const scopeLabel = computed(() =>
   props.session.kind === 'workspace' || props.session.kind === 'history'
     ? ''
     : props.session.kind === 'local'
-      ? props.session.shell.name
+      ? localShellName(props.session.shell, t)
       : props.session.connection.name || props.session.connection.host,
 );
 
@@ -1022,13 +1037,13 @@ const overrideReasoning = ref<ReasoningEffort>();
 const activeProviderId = computed(
   () => overrideProviderId.value ?? assistantProvider.value?.id ?? '',
 );
-const activeProviderObj = computed(
-  () =>
-    assistantProviders.value.find(p => p.id === activeProviderId.value) ?? assistantProvider.value,
+const activeProviderObj = computed(() =>
+  assistantProviders.value.find(p => p.id === activeProviderId.value && p.enabled),
 );
 const activeModelName = computed(
   () => overrideModel.value ?? activeProviderObj.value?.selectedModel ?? '',
 );
+const modelReady = computed(() => isUsableModel(activeProviderObj.value, activeModelName.value));
 const activeModelDefaultReasoning = computed<ReasoningEffort>(() => {
   const entry = activeProviderObj.value?.models.find(m => m.name === activeModelName.value);
   return entry?.reasoningEffort ?? 'auto';
@@ -1068,7 +1083,7 @@ const target = () => {
   if (activeThreadId.value !== props.session.id) {
     base.threadId = activeThreadId.value;
   }
-  if (hasModelOverride()) {
+  if (hasModelOverride() || activeProviderObj.value?.isDefault === false) {
     if (activeProviderId.value) base.providerId = activeProviderId.value;
     if (activeModelName.value) base.model = activeModelName.value;
   }
@@ -1439,12 +1454,15 @@ const handleComposerKeydown = (event: KeyboardEvent) => {
   }
 };
 
-const sendStarter = (promptText: string) => {
+const stageStarter = async (promptText: string) => {
+  if (message.value || excerpt.value !== undefined || busy.value) return;
   message.value = promptText;
-  void send();
+  await nextTick();
+  composerInput.value?.focus();
 };
 
 const send = async (overrideText?: string, previous?: ConversationTurn) => {
+  if (!modelReady.value) return;
   const text = (overrideText ?? message.value).trim();
   if (!connected.value || busy.value || loadingExcerpt.value || !text) return;
 
@@ -1667,6 +1685,7 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
 };
 
 const continueGeneration = () => {
+  if (!modelReady.value) return;
   stoppedBanner.value = null;
   void send(t('assistant.continuePrompt'));
 };
@@ -1705,6 +1724,7 @@ const editAndResend = async (index: number) => {
 };
 
 const regenerateLast = async () => {
+  if (!modelReady.value) return;
   const turn = await rewindTurn(turns.value.length - 1);
   if (turn) await send(turn.message, turn);
 };

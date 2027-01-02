@@ -28,6 +28,6 @@ AnyTerm is a desktop and mobile remote workspace for macOS, Windows, Linux, iOS,
 
 ## Navigation
 
-**Hosts** is the landing view for saved machines, protocol actions, and Keychains. Global tabs keep SSH, RDP, VNC, Files, local terminals and mixed splits available across pages. Closing the last tab returns to **Hosts**. **Monitoring** tracks host health, **Agents** manages client access and unified activity/approvals, and **Settings** configures account, vault, assistant, terminal, and app preferences.
+**Hosts** is the landing view for saved machines, protocol actions, and Keychains. Workspace tabs group SSH, RDP, VNC, Files, local terminals and mixed splits. Sessions stay open across page changes and are reachable from the command palette. Closing the last tab returns to **Hosts**. **Monitoring** keeps sampling selected SSH connections in the background. **Agents** opens chat and its history, with separate views for activity, approvals, the audit log and available client access controls. **Settings** manages language, theme, terminal, assistant and vault preferences. Account controls depend on platform availability.
 
 See [Phase 1 — Unified workspace](https://github.com/geek-fun/AnyTerm/issues/66), the [modernization epic](https://github.com/geek-fun/AnyTerm/issues/30), and the [assistant and MCP workstream](https://github.com/geek-fun/AnyTerm/issues/28).

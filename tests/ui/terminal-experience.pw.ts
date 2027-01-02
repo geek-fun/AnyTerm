@@ -125,7 +125,16 @@ test('snippets recover from a failed save and insert without Enter, and history 
   await page.keyboard.press(appShortcut('J'));
   await expect(snippets.getByText('Current location')).toBeVisible();
   await snippets.getByRole('button', { name: 'Edit snippet Current location' }).click();
-  await snippets.getByRole('button', { name: 'Delete snippet' }).click();
+  const remove = snippets.getByRole('button', { name: 'Delete snippet' });
+  await remove.click();
+  await expect(snippets.getByRole('alert')).toContainText('Current location');
+  await snippets.getByRole('button', { name: 'Cancel' }).click();
+  await expect(remove).toBeFocused();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'remove_terminal_snippet',
+  );
+  await remove.click();
+  await remove.click();
   await expect(snippets.getByText('Save a command for quick insertion.')).toBeVisible();
 });
 

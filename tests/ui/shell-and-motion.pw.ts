@@ -246,13 +246,15 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
   const settingsPill = page.locator('.settings-liquid-pill');
   await expect(settingsPill).toBeVisible();
   const initialTop = await settingsPill.evaluate(el => el.getBoundingClientRect().top);
-  await page
+  const terminal = page
     .locator('.settings-sidebar')
-    .getByRole('link', { name: 'Terminal settings', exact: true })
-    .click();
+    .getByRole('link', { name: 'Terminal settings', exact: true });
+  await terminal.click();
+  const destination = await terminal.evaluate(el => el.getBoundingClientRect().top);
+  expect(destination).toBeGreaterThan(initialTop);
   await expect
     .poll(() => settingsPill.evaluate(el => el.getBoundingClientRect().top))
-    .toBeGreaterThan(initialTop + 40);
+    .toBeCloseTo(destination, 0);
 
   // Agents segmented control liquid pill glides horizontally
   await page.getByRole('link', { name: 'Agents', exact: true }).click();

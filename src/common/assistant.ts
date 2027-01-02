@@ -225,22 +225,6 @@ export const getPreset = (kind: string): ProviderPreset =>
   providerPresets.find(preset => preset.kind === kind.toLowerCase()) ??
   providerPresets.find(preset => preset.kind === 'custom-openai')!;
 
-export const providerDefaults = {
-  openai: { label: 'OpenAI', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  anthropic: { label: 'Anthropic', endpoint: 'https://api.anthropic.com/v1', model: '' },
-  deepseek: { label: 'DeepSeek', endpoint: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  ollama: { label: 'Ollama', endpoint: 'http://127.0.0.1:11434/v1', model: '' },
-};
-export type ProviderKind = keyof typeof providerDefaults;
-
-export type ProviderSettings = {
-  kind: ProviderKind;
-  endpoint: string;
-  model: string;
-  hasKey?: boolean;
-  legacyKeychainCleanupPending?: boolean;
-};
-
 export type AssistantModelEntry = {
   providerId: string;
   name: string;
@@ -696,6 +680,16 @@ export const rememberRecentModel = (providerId: string, model: string) => {
   }
 };
 
+export const isUsableModel = (
+  provider: AssistantProviderProfile | null | undefined,
+  name: string,
+) =>
+  !!provider?.enabled &&
+  !!name &&
+  (provider.models.length
+    ? provider.models.some(model => model.enabled && model.name === name)
+    : name === provider.selectedModel);
+
 export const activeAssistantProvider = computed<AssistantProviderProfile | null>(() => {
   const enabled = assistantProviders.value.filter(provider => provider.enabled);
   return enabled.find(provider => provider.isDefault) ?? enabled[0] ?? null;
@@ -706,79 +700,25 @@ export const assistantProvider = computed<AssistantProviderProfile | null>(
   () => activeAssistantProvider.value,
 );
 
-const profileFromLegacy = (legacy: ProviderSettings): AssistantProviderProfile => {
-  const preset = getPreset(legacy.kind);
-  return {
-    id: 'default',
-    name: preset.label,
-    kind: legacy.kind,
-    apiCompatibility: preset.apiCompatibility,
-    apiStyle: preset.apiStyle,
-    authStyle: preset.authStyle,
-    baseUrl: legacy.endpoint || preset.defaultBaseUrl,
-    modelsUrl: null,
-    proxyMode: 'system',
-    proxyUrl: null,
-    proxyUsername: null,
-    hasProxyPassword: false,
-    skipTlsVerify: false,
-    contextWindowOverride: null,
-    maxOutputTokens: null,
-    enabled: true,
-    isDefault: true,
-    selectedModel: legacy.model,
-    hasKey: legacy.hasKey ?? legacy.kind !== 'ollama',
-    headerNames: [],
-    modelsRefreshedAt: null,
-    legacyKeychainCleanupPending: legacy.legacyKeychainCleanupPending ?? false,
-    models: legacy.model
-      ? [
-          {
-            providerId: 'default',
-            name: legacy.model,
-            displayName: null,
-            enabled: true,
-            manual: true,
-            supportsReasoning: null,
-            reasoningEffort: 'auto',
-            reasoningStops: [],
-            contextWindowOverride: null,
-            maxOutputTokens: null,
-            lastProbeStatus: null,
-            lastProbeLatencyMs: null,
-            lastProbeError: null,
-            lastProbedAt: null,
-          },
-        ]
-      : [],
-  };
-};
-
 let providerLoad: Promise<void> | undefined;
 
 export const loadAssistantProvider = () => {
-  if (!isTauri()) return Promise.resolve();
+  if (!isTauri()) {
+    assistantProvidersLoaded.value = true;
+    return Promise.resolve();
+  }
   providerLoad ??= (async () => {
-    try {
-      const profiles = await invoke<AssistantProviderProfile[]>('list_assistant_providers');
-      if (Array.isArray(profiles)) {
-        assistantProviders.value = profiles;
-      } else {
-        const legacy = await invoke<ProviderSettings | null>('get_assistant_provider');
-        assistantProviders.value = legacy ? [profileFromLegacy(legacy)] : [];
-      }
-    } catch {
-      const legacy = await invoke<ProviderSettings | null>('get_assistant_provider');
-      assistantProviders.value = legacy ? [profileFromLegacy(legacy)] : [];
+    // The native list command also migrates legacy providers. A failed read must
+    // never replace a user's settings with a new profile or default permissions.
+    const [profiles, config] = await Promise.all([
+      invoke<AssistantProviderProfile[]>('list_assistant_providers'),
+      invoke<AssistantConfig>('get_assistant_config'),
+    ]);
+    if (!Array.isArray(profiles) || !config || typeof config !== 'object') {
+      throw new Error('ASSISTANT_CONFIG_UNAVAILABLE');
     }
-    try {
-      const config = await invoke<AssistantConfig>('get_assistant_config');
-      if (config && typeof config === 'object') {
-        assistantConfig.value = { ...defaultAssistantConfig(), ...config };
-      }
-    } catch {
-      // Keep defaults if config command is unavailable in legacy mocks.
-    }
+    assistantProviders.value = profiles;
+    assistantConfig.value = { ...defaultAssistantConfig(), ...config };
     assistantProvidersLoaded.value = true;
   })().finally(() => {
     providerLoad = undefined;
@@ -1031,20 +971,8 @@ export const listAiAuditLog = (filters?: {
     limit: filters?.limit ?? 200,
   });
 
-export const exportAiAuditLog = (
-  format: 'json' | 'csv',
-  filters?: {
-    actorKind?: string | null;
-    targetId?: string | null;
-    riskLevel?: string | null;
-  },
-) =>
-  invoke<string>('export_ai_audit_log', {
-    format,
-    actorKind: filters?.actorKind ?? null,
-    targetId: filters?.targetId ?? null,
-    riskLevel: filters?.riskLevel ?? null,
-  });
+export const exportAiAuditLog = (format: 'json' | 'csv', entries: AuditLogEntry[]) =>
+  invoke<boolean>('export_ai_audit_log', { format, entries });
 
 export type StagedTerminalSelection = {
   prompt?: string;

@@ -139,13 +139,8 @@ import {
   useSecretStore,
   useSessionStore,
 } from '@/store';
-import {
-  buildTargetSummary,
-  type ConnectionRecord,
-  type HostRecord,
-  type HostSystemUpdate,
-} from '@/common/hosts';
-import { openSessionsForConnection, launchSavedConnection } from '@/common/sessionLauncher';
+import { buildTargetSummary, type HostSystemUpdate } from '@/common/hosts';
+import { openSessionsForConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
@@ -373,22 +368,7 @@ const openHost = (host: (typeof hostStore.connections)[number]) => {
   if (sessions.open(host, true)) void workspace.showWorkspace();
   else toast.error(t('sessions.limit'));
 };
-const openSavedConnection = (host: HostRecord, conn: ConnectionRecord, newSession = false) => {
-  const result = launchSavedConnection(host, conn, {
-    newSession,
-    allHosts: hostStore.hostRecords,
-    secrets: secretStore.secrets,
-  });
-  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
-    void workspace.showWorkspace();
-  } else if (result.kind === 'limit_reached') {
-    toast.error(t('sessions.limit'));
-  } else if (result.kind === 'repair_required') {
-    toast.error(t('home.repairHelp', { issue: result.issue }));
-  } else if (result.kind === 'ssh_tunnel_required') {
-    toast.error(t('desktop.errors.VNC_SSH'));
-  }
-};
+const { openSavedConnection } = workspace;
 const openLocalShell = (shell: LocalShell) => {
   if (showWorkspaceLock.value) return;
   if (sessions.openLocal(shell)) void workspace.showWorkspace();

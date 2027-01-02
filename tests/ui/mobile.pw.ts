@@ -140,9 +140,16 @@ test('touch selection opens the existing terminal copy menu', async ({ page, bro
       fire('touchend', 77);
     });
   }
-  await expect(
-    page.locator('.terminal-context-menu').getByText('Copy', { exact: true }),
-  ).toBeVisible();
+  const copy = page.locator('.terminal-context-menu').getByText('Copy', { exact: true });
+  await page.evaluate(() => window.anytermFixture.defer('write_terminal_clipboard'));
+  await copy.tap();
+  await expect
+    .poll(() => page.evaluate(() => window.anytermFixture.calls))
+    .toContain('write_terminal_clipboard');
+  await page.evaluate(() =>
+    window.anytermFixture.settle('write_terminal_clipboard', 'CLIPBOARD_DENIED'),
+  );
+  await expect(page.getByText('Could not copy terminal text.')).toBeVisible();
 });
 test('mobile hides platform account UI and makes no account requests with a legacy profile', async ({
   page,

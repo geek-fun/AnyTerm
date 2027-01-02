@@ -129,7 +129,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   expect(await pressLayer(languageTrigger)).toBe('""');
   await page.keyboard.press('Escape');
   await expectSingleFocus(language);
-  await page.getByRole('link', { name: 'Appearance' }).click();
+  await expect(page.getByRole('link', { name: 'Appearance' })).toHaveCount(0);
   const dark = page.getByRole('radio', { name: 'Dark', exact: true });
   await dark.press('Space');
   await expect(dark).toBeChecked();
@@ -470,8 +470,8 @@ test('navigation leaves settings sections immediate and respects reduced motion'
   await page.getByRole('link', { name: 'Settings', exact: true }).press('Enter');
   await expect(main.getByRole('heading', { name: 'General' })).toBeVisible();
   await expect.poll(animationCount).toBe(0);
-  await page.getByRole('link', { name: 'Appearance', exact: true }).press('Enter');
-  await expect(main.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+  await page.getByRole('link', { name: 'About', exact: true }).press('Enter');
+  await expect(main.getByRole('heading', { name: 'About' })).toBeVisible();
   expect(await animationCount()).toBe(0);
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -540,16 +540,13 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   await expectPointer(page.getByRole('option', { name: 'English' }));
   await page.keyboard.press('Escape');
 
-  const appearanceLink = page.getByRole('link', { name: 'Appearance', exact: true });
-  await expectPointer(appearanceLink);
-  await appearanceLink.click();
   await expectPointer(page.getByRole('radio', { name: 'Dark', exact: true }));
 
   const assistantLink = page.getByRole('link', { name: 'Assistant', exact: true });
   await expectPointer(assistantLink);
   await assistantLink.click();
   await expectPointer(page.getByRole('tab', { name: 'Behavior & Permissions', exact: true }));
-  const addProvider = page.getByRole('button', { name: 'Add provider' }).first();
+  const addProvider = page.getByRole('button', { name: 'Add provider' });
   await expectPointer(addProvider);
   await addProvider.click();
   const providerDialog = page.getByRole('dialog');

@@ -108,6 +108,8 @@ const pendingVncInput = async (page: Page) => {
   await packet(page, [1, 5, 0, 3, 32]);
   const canvas = page.locator('canvas[data-desktop-input]');
   await expect(canvas).toBeFocused();
+  // Focus can precede the first ResizeObserver callback and fitted canvas.
+  await expect.poll(async () => (await canvas.boundingBox())?.width ?? 0).toBeGreaterThan(100);
   await page.evaluate(() => window.anytermFixture.defer('desktop_input'));
   await page.keyboard.press('a');
   return canvas;

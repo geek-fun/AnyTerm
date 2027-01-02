@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
+import { chooseCommand } from './palette';
 import { installFileFixture } from './sftp-fixture';
 
 const calls = (page: Page, cmd: string) =>
@@ -452,6 +453,11 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
   await expect(page.locator('.fleet-status')).toHaveText('Needs repair');
   await expect(page.locator('#monitoring-run')).toBeDisabled();
   await expect(page.locator('.row-actions button').first()).toBeDisabled();
+  await page.locator('.detail-error').getByRole('link', { name: 'Edit' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('.fleet-status')).toHaveText('Needs repair');
+  expect(await calls(page, 'ssh_connect')).toHaveLength(0);
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.locator('#host-actions-host-broken').click();
   await expect(page.getByRole('menuitem', { name: 'Monitor', exact: true })).toHaveAttribute(
@@ -497,7 +503,8 @@ test('regression 1: same endpoint with different routes, repair block, and tunne
     window.anytermFixture.defer('ssh_connect');
     window.anytermFixture.defer('desktop_open');
   });
-  await tunnelRow.locator('button[data-protocol="rdp"]').click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await chooseCommand(page, /^Open .*Tunneled Workstation.*RDP/i);
   await prompt.getByRole('button', { name: 'Connect SSH and open desktop' }).click();
   await expect.poll(() => calls(page, 'ssh_connect')).toHaveLength(1);
   const [ssh] = (await calls(page, 'ssh_connect')) as { args: { sessionId: string } }[];

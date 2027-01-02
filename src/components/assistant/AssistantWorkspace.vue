@@ -12,10 +12,11 @@ import { Button } from '@/components/ui/button';
 import WindowControls from '@/components/layout/WindowControls.vue';
 import { useShellRightPane } from '@/composables/useShellRightPane';
 import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
-import { useConnectionStore, useSessionStore } from '@/store';
+import { useConnectionStore, useSessionStore, useSecretStore } from '@/store';
 import type { TerminalSession } from '@/store/sessionStore';
 import {
   assistantProvider,
+  assistantProvidersLoaded as loaded,
   loadAssistantProvider,
   listAssistantSessions,
   archiveAssistantSession,
@@ -32,14 +33,19 @@ import { useLang } from '@/lang';
 import { useMediaQuery } from '@vueuse/core';
 import { copyText } from '@/common/clipboard';
 import { toast } from 'vue-sonner';
-import type { ConnectionRecord, HostRecord } from '@/common/hosts';
+import { buildTargetSummary, type ConnectionRecord, type HostRecord } from '@/common/hosts';
+import { openSessionsForConnection } from '@/common/sessionLauncher';
+import { localShellName } from '@/common/localShells';
 import TerminalAssistant from '@/views/ssh/components/terminal-assistant.vue';
 
-const emit = defineEmits<{ connect: [host: HostRecord, connection: ConnectionRecord] }>();
+const emit = defineEmits<{
+  connect: [host: HostRecord, connection: ConnectionRecord, newSession: boolean];
+}>();
 const router = useRouter();
 const route = useRoute();
 const sessions = useSessionStore();
 const hosts = useConnectionStore();
+const secrets = useSecretStore();
 const rightPane = useShellRightPane();
 const {
   workspace,
@@ -60,7 +66,7 @@ const {
   handleDockResizeKeydown,
 } = useAssistantWorkspace();
 const docked = computed(() => dockOpen.value && !overlay.value);
-const loaded = ref(false);
+const loadFailed = ref(false);
 const { t } = useLang();
 type ChatPanel = InstanceType<typeof TerminalAssistant>;
 const panels = shallowReactive(new Map<string, ChatPanel>());
@@ -209,30 +215,31 @@ const historyProps = computed(() => ({
     changeHistory(id, scope => renameAssistantSession(id, title, scope)),
 }));
 
+const loadProviders = async () => {
+  loadFailed.value = false;
+  try {
+    await loadAssistantProvider();
+  } catch {
+    loadFailed.value = true;
+  }
+};
 watch(
-  visible,
-  async show => {
-    if (!show || loaded.value) return;
-    try {
-      await loadAssistantProvider();
-    } catch {
-      // The setup action remains available when no provider can be loaded.
-    } finally {
-      loaded.value = true;
-    }
+  [visible, locked],
+  ([show, isLocked]) => {
+    if (show && !isLocked && !loaded.value) void loadProviders();
   },
   { immediate: true },
 );
 
 const targetLabel = (s: TerminalSession) => {
-  if (s.kind === 'local') return s.shell.name;
+  if (s.kind === 'local') return localShellName(s.shell, t);
   const endpoint =
     s.effectiveEndpoint ||
     [s.username || s.connection.username, s.connection.host].filter(Boolean).join('@');
   return [s.connection.name, endpoint].filter(Boolean).join(' · ');
 };
 const targetName = (s: TerminalSession) =>
-  s.kind === 'local' ? s.shell.name : s.connection.name || s.connection.host;
+  s.kind === 'local' ? localShellName(s.shell, t) : s.connection.name || s.connection.host;
 const choices = computed(() =>
   sessions.terminalSessions.map((session, index, all) => {
     const label = targetName(session);
@@ -257,9 +264,24 @@ const saved = computed(() =>
         c =>
           c.protocol === 'ssh' &&
           !c.repairIssue &&
-          !sessions.sshSessions.some(s => s.connection.id === c.id && s.status === 'connected'),
+          !openSessionsForConnection(host, c, {
+            allHosts: hosts.hostRecords,
+            secrets: secrets.secrets,
+          }).some(s => s.status === 'connected'),
       )
-      .map(connection => ({ host, connection })),
+      .map(connection => {
+        const summary = buildTargetSummary(host, connection, hosts.hostRecords, secrets.secrets);
+        const name = [
+          host.name,
+          summary.label,
+          summary.effectiveEndpoint,
+          summary.environment,
+          summary.routeSummary !== 'Direct' ? summary.routeSummary : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return { host, connection, name };
+      }),
   ),
 );
 const selectTarget = async (event: Event) => {
@@ -268,9 +290,27 @@ const selectTarget = async (event: Event) => {
   const entry = saved.value.find(row => 'connect:' + row.connection.id === el.value);
   if (entry) {
     el.value = targetId.value;
-    emit('connect', entry.host, entry.connection);
+    const matches = () =>
+      openSessionsForConnection(entry.host, entry.connection, {
+        allHosts: hosts.hostRecords,
+        secrets: secrets.secrets,
+      });
+    const existing = matches();
+    emit(
+      'connect',
+      entry.host,
+      entry.connection,
+      existing.length > 0 &&
+        existing.every(s => s.status !== 'connecting' && s.status !== 'connected'),
+    );
     const session = sessions.activeTerminalSession;
-    if (session?.kind !== 'ssh' || session.connection.id !== entry.connection.id) return;
+    if (
+      session?.kind !== 'ssh' ||
+      !matches().some(
+        s => s.id === session.id && (s.status === 'connecting' || s.status === 'connected'),
+      )
+    )
+      return;
     showAssistant(session.id);
     await nextTick();
     if (targetId.value !== session.id) return;
@@ -393,7 +433,7 @@ const hide = async () => {
             </PopoverContent>
           </Popover>
         </Teleport>
-        <div v-if="locked" class="setup">
+        <div v-if="visible && locked" class="setup">
           <p>{{ $t('vault.locked') }}</p>
           <Button as-child
             ><RouterLink
@@ -403,13 +443,20 @@ const hide = async () => {
             ></Button
           >
         </div>
-        <div v-else-if="loaded && !assistantProvider && targetId !== preview?.id" class="setup">
+        <div v-else-if="visible && !loaded" class="setup">
+          <template v-if="loadFailed">
+            <p role="alert">{{ $t('assistant.loadSettingsFailed') }}</p>
+            <Button variant="outline" @click="loadProviders">{{ $t('common.retry') }}</Button>
+          </template>
+          <p v-else role="status">{{ $t('common.loading') }}</p>
+        </div>
+        <div v-else-if="visible && !assistantProvider && targetId !== preview?.id" class="setup">
           <Sparkles :size="24" aria-hidden="true" />
           <h2 class="text-lg font-semibold">{{ $t('assistant.welcome') }}</h2>
           <p class="text-sm text-muted-foreground">{{ $t('assistant.setupHint') }}</p>
           <Button as-child
             ><RouterLink
-              :to="{ name: 'Settings', query: { section: 'assistant' } }"
+              :to="{ name: 'Settings', query: { section: 'assistant', from: 'chat' } }"
               @click="closeDock"
               >{{ $t('assistant.configure') }}</RouterLink
             ></Button
@@ -454,13 +501,11 @@ const hide = async () => {
                 </optgroup>
                 <optgroup v-if="saved.length" :label="$t('assistant.connectHost')">
                   <option
-                    v-for="{ host, connection } in saved"
+                    v-for="{ name, connection } in saved"
                     :key="connection.id"
                     :value="'connect:' + connection.id"
                   >
-                    {{ host.name }} · {{ connection.label }} · {{ connection.username }}@{{
-                      connection.effectiveHost
-                    }}:{{ connection.port }}
+                    {{ name }}
                   </option>
                 </optgroup>
               </select>

@@ -6,11 +6,16 @@
       @close="closePicker"
     />
 
-    <p v-if="loadError" class="page-notice" role="alert">{{ $t('monitoring.loadFailed') }}</p>
+    <div v-if="loadError" class="page-notice flex items-center gap-3" role="alert">
+      {{ $t('monitoring.loadFailed') }}
+      <Button variant="outline" size="sm" :disabled="loading" @click="loadHosts">{{
+        $t('common.retry')
+      }}</Button>
+    </div>
     <div v-if="loading && !hosts.length" class="empty-page" role="status">
       {{ $t('monitoring.loadingHosts') }}
     </div>
-    <div v-else-if="!hosts.length" class="empty-page">
+    <div v-else-if="!loadError && !hosts.length" class="empty-page">
       <Activity :size="23" aria-hidden="true" />
       <h2>{{ $t('monitoring.empty') }}</h2>
       <p>
@@ -20,11 +25,14 @@
         <Plus :size="16" />{{ $t('monitoring.add') }}
       </Button>
       <Button v-else as-child>
-        <RouterLink :to="{ name: 'Home' }">{{ $t('sessions.browseHosts') }}</RouterLink>
+        <RouterLink
+          :to="{ name: 'Home', query: { addHost: '1', addProtocol: 'ssh', from: 'monitoring' } }"
+          >{{ $t('monitoring.addSshHost') }}</RouterLink
+        >
       </Button>
     </div>
 
-    <div v-else class="monitor-content">
+    <div v-else-if="hosts.length" class="monitor-content">
       <div class="monitor-controls">
         <Button
           id="monitoring-add"
@@ -120,6 +128,15 @@
         </div>
         <p v-if="selected.repairIssue" class="detail-error" role="status">
           {{ $t('home.repairHelp', { issue: selected.repairIssue }) }}
+          <RouterLink
+            v-if="repairHostId"
+            class="ms-2 underline"
+            :to="{
+              name: 'Home',
+              query: { editHost: repairHostId, conn: selected.id, from: 'monitoring' },
+            }"
+            >{{ $t('common.edit') }}</RouterLink
+          >
         </p>
         <p v-else-if="selectedReading?.error" class="detail-error" role="status">
           {{ errorLabel(selectedReading.error) }}
@@ -424,7 +441,14 @@ const removeHost = async (id: string) => {
   document.getElementById(next ? 'watched-host-' + next.id : 'monitoring-add')?.focus();
 };
 
-onActivated(async () => {
+const repairHostId = computed(() =>
+  selected.value?.repairIssue
+    ? connections.findConnectionById(selected.value.id)?.host.id
+    : undefined,
+);
+
+const loadHosts = async () => {
+  if (loading.value) return;
   loadError.value = false;
   loading.value = true;
   try {
@@ -434,7 +458,8 @@ onActivated(async () => {
   } finally {
     loading.value = false;
   }
-});
+};
+onActivated(loadHosts);
 
 const retryHost = (id: string) => {
   const host = document.getElementById(`watched-host-${id}`) ?? undefined;

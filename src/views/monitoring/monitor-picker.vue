@@ -32,6 +32,7 @@ const choices = computed(() => {
     return [
       {
         id: connection.id,
+        hostId: host.id,
         title: [host.name, summary.label].filter(Boolean).join(' · '),
         detail: [
           summary.effectiveEndpoint,
@@ -78,16 +79,32 @@ const submit = () => {
         <p v-if="!results.length" class="p-3 text-sm text-muted-foreground" role="status">
           {{ $t('home.noMatches') }}
         </p>
-        <label v-for="item in results" :key="item.id" class="choice ui-pressable">
-          <input v-model="selected" type="checkbox" :value="item.id" :disabled="item.repair" />
-          <span class="min-w-0">
-            <strong class="block font-medium">{{ item.title }}</strong>
-            <span class="text-xs text-muted-foreground">{{ item.detail }}</span>
-            <span v-if="item.repair" class="block text-xs text-destructive-text">{{
-              $t('home.needsRepair')
-            }}</span>
-          </span>
-        </label>
+        <div v-for="item in results" :key="item.id" class="flex items-center">
+          <label class="choice ui-pressable min-w-0 flex-1">
+            <input v-model="selected" type="checkbox" :value="item.id" :disabled="item.repair" />
+            <span class="min-w-0">
+              <strong class="block font-medium">{{ item.title }}</strong>
+              <span class="text-xs text-muted-foreground">{{ item.detail }}</span>
+              <span v-if="item.repair" class="block text-xs text-destructive-text">{{
+                $t('home.needsRepair')
+              }}</span>
+            </span>
+          </label>
+          <Button v-if="item.repair" as-child variant="outline" size="sm">
+            <RouterLink
+              :to="{
+                name: 'Home',
+                query: {
+                  editHost: item.hostId,
+                  conn: item.id,
+                  from: hostId ? undefined : 'monitoring',
+                },
+              }"
+              @click="emit('close')"
+              >{{ $t('common.edit') }}</RouterLink
+            >
+          </Button>
+        </div>
       </div>
       <DialogFooter>
         <Button variant="outline" @click="emit('close')">{{ $t('dialogOps.cancel') }}</Button>
@@ -110,7 +127,10 @@ const submit = () => {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.choice:hover {
+.choice:has(:disabled) {
+  cursor: default;
+}
+.choice:not(:has(:disabled)):hover {
   background: var(--list-hover-bg);
 }
 .choice:has(:checked) {

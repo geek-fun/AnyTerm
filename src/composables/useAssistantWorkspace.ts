@@ -5,6 +5,8 @@ import type { LocationQuery } from 'vue-router';
 import { supportsMcp } from './usePlatform';
 import { useSessionStore } from '@/store/sessionStore';
 import { useMonitoringStore } from '@/store/monitoringStore';
+import { openSessionsForConnection } from '@/common/sessionLauncher';
+import { useSecretStore } from '@/store/secretStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useVaultStore } from '@/store/vaultStore';
 import type { ShellRightPaneConfig } from './useShellRightPane';
@@ -22,6 +24,7 @@ const createAssistantWorkspace = () => {
   const sessions = useSessionStore();
   const monitoring = useMonitoringStore();
   const hosts = useConnectionStore();
+  const secrets = useSecretStore();
   const contextId = computed(() => {
     if (route.name === 'Terminal') {
       const current = sessions.activeSession;
@@ -37,9 +40,12 @@ const createAssistantWorkspace = () => {
       const watched = hosts.connections.filter(c => c.id && monitoring.watched.includes(c.id));
       const selected = watched.find(c => c.id === monitoring.selectedId) ?? watched[0];
       if (!selected?.id || selected.repairIssue) return;
-      const matches = sessions.sshSessions.filter(
-        s => s.connection.id === selected.id && s.status === 'connected',
-      );
+      const saved = hosts.findConnectionById(selected.id);
+      if (!saved || saved.connection.protocol !== 'ssh') return;
+      const matches = openSessionsForConnection(saved.host, saved.connection, {
+        allHosts: hosts.hostRecords,
+        secrets: secrets.secrets,
+      }).filter(s => s.status === 'connected');
       if (matches.length === 1) return matches[0].id;
     }
     return undefined;

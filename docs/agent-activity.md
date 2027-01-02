@@ -24,6 +24,12 @@ The global stop survives app restart. **Resume agent access** allows future requ
 
 After cancellation or a lost channel, check the remote process, file revision or expected service state before trying again. Closing an SSH execution channel cannot prove that a process and its descendants exited. An unconfirmed result stays **Outcome unknown**. A failed action may still have changed remote state.
 
+## Review and export the audit log
+
+Open **Agents → Audit log** to review completed operations. Filter by risk and, where available, by actor. The first 100 matching records are shown initially. Load more to inspect earlier records. Export includes all loaded matches, up to the most recent 2,000 records, even when only the first page is visible. This limit applies to export and display, independently of storage retention.
+
+Choose **Export JSON** for structured data or **Export CSV** for a spreadsheet. The file picker saves a snapshot of the filtered records. Cancel leaves the destination unchanged. On a failed refresh, retry before exporting. CSV escapes fields that a spreadsheet might interpret as formulas. JSON preserves their original text.
+
 ## Local event contract v1
 
 The native execution endpoint owns the ledger. `agent_activity` returns a full snapshot. Time fields are Unix milliseconds for display. Deadlines are enforced on the endpoint's monotonic clock.

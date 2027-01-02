@@ -643,6 +643,7 @@
                       @focus="
                         pane.visible && isPageActive && sessionStore.activate(pane.session.id)
                       "
+                      @copy-selection="copyTextForPane(pane.session.id, $event)"
                       @paste="text => pasteTerminal(pane.session.id, text)"
                       @broadcast="data => broadcast(pane.session.id, data)"
                       @ask-ai="text => askAiFromSelection(pane.session.id, text)"
@@ -2063,10 +2064,10 @@ const confirmPaste = () => {
   )
     terminalFor(request.id)?.pasteClipboard(request.text);
 };
-const copyTerminal = async () => {
+const copyTerminal = () =>
+  copyTextForPane(activeId.value, terminalFor(activeId.value)?.selection());
+const copyTextForPane = async (id: string, text?: string) => {
   if (!workspaceActive.value) return;
-  const id = activeId.value;
-  const text = terminalFor(id)?.selection();
   clipboardError.value = undefined;
   if (!text) return;
   try {

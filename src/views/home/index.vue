@@ -479,9 +479,29 @@
                       </PopoverContent>
                     </Popover>
                   </template>
-                  <span v-if="!groups.length && !host.connections.length" class="subtle">
-                    {{ $t('home.noConnections') }}
-                  </span>
+                  <DropdownMenu v-if="!host.connections.length">
+                    <DropdownMenuTrigger as-child>
+                      <Button
+                        :id="'host-connect-' + host.id"
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                      >
+                        <Plus :size="14" aria-hidden="true" />{{ $t('home.addConnection') }}
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent>
+                      <DropdownMenuItem
+                        v-for="protocol in protocolOrder"
+                        :key="protocol"
+                        @select="
+                          openHostDialog('host-connect-' + host.id, host, { addProtocol: protocol })
+                        "
+                      >
+                        {{ protocol.toUpperCase() }}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                   <span v-else-if="!groups.length" class="truncate text-muted-foreground">{{
                     $t('hostLibrary.desktopOnly')
                   }}</span>
@@ -679,38 +699,6 @@
     />
     <ForwardingDialog ref="forwarding" />
 
-    <!-- SSH tunnel prerequisite prompt (never falls back to direct!) -->
-    <Dialog :open="Boolean(tunnelPrompt)" @update:open="val => !val && (tunnelPrompt = null)">
-      <DialogContent class="sm:max-w-md" :aria-describedby="undefined">
-        <DialogHeader>
-          <DialogTitle>{{ $t('home.tunnelNeedsSshTitle') }}</DialogTitle>
-        </DialogHeader>
-        <p v-if="tunnelPrompt" class="text-sm text-muted-foreground">
-          {{
-            $t('home.tunnelNeedsSshBody', {
-              desktop: tunnelPrompt.host.name,
-              port: tunnelPrompt.connection.port,
-              ssh: tunnelPrompt.sshHost
-                ? `${tunnelPrompt.sshHost.name} (${tunnelPrompt.sshConnection?.username || tunnelPrompt.sshConnection?.label || 'SSH'})`
-                : tunnelPrompt.connection.desktopSshConnectionId,
-            })
-          }}
-        </p>
-        <DialogFooter class="gap-2">
-          <Button type="button" variant="outline" @click="tunnelPrompt = null">
-            {{ $t('dialogOps.cancel') }}
-          </Button>
-          <Button
-            v-if="tunnelPrompt?.sshHost && tunnelPrompt?.sshConnection"
-            type="button"
-            @click="connectRequiredSshTunnel"
-          >
-            {{ $t('home.connectSshAndDesktop') }}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-
     <DestructiveConfirmDialog
       :open="!!pending"
       :loading="removing"
@@ -760,7 +748,7 @@
 <script setup lang="ts">
 import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
 import SessionIcon from '@/components/terminal/session-icon.vue';
-import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
+import { useWorkspaceTabs } from '@/components/terminal/workspaceTabs';
 import {
   Check,
   ChevronDown,
@@ -801,18 +789,11 @@ import {
   localShellsFailed,
   refreshLocalShells,
 } from '@/common/localShells';
-import { openSessionsForConnection, launchSavedConnection } from '@/common/sessionLauncher';
+import { openSessionsForConnection } from '@/common/sessionLauncher';
 import { WindowControls } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -928,13 +909,6 @@ type Removal = { host: HostRecord } | { key: Secret };
 type HomeDialog = 'move' | 'host' | 'keychain' | 'remove' | 'transfer';
 const pending = ref<Removal>();
 const dialogOpeners: Partial<Record<HomeDialog, string>> = {};
-const tunnelPrompt = ref<{
-  host: HostRecord;
-  connection: ConnectionRecord;
-  sshHost?: HostRecord;
-  sshConnection?: ConnectionRecord;
-} | null>(null);
-
 const importDialog = useTemplateRef<InstanceType<typeof HostImportDialog>>('importDialog');
 const exporting = ref(false);
 const transferStatus = ref('');
@@ -1104,56 +1078,13 @@ const focusRunningSession = async (sessionId: string) => {
   await router.push({ name: 'Terminal' });
 };
 
-const handleProtocolClick = async (host: HostRecord, conn: ConnectionRecord, opener: string) => {
-  const result = launchSavedConnection(host, conn, {
-    allHosts: hostRecords.value,
-    secrets: secrets.value,
-  });
-  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
-    await router.push({ name: 'Terminal' });
-  } else if (result.kind === 'repair_required') {
+const { openSavedConnection } = useWorkspaceTabs();
+const handleProtocolClick = (host: HostRecord, conn: ConnectionRecord, opener: string) => {
+  if (conn.repairIssue) {
     openHostDialog(opener, host, { expandConnectionId: conn.id });
-  } else if (result.kind === 'ssh_tunnel_required') {
-    tunnelPrompt.value = {
-      host: result.host,
-      connection: result.connection,
-      sshHost: result.sshHost,
-      sshConnection: result.sshConnection,
-    };
-  } else if (result.kind === 'limit_reached') {
-    toast.error(t('sessions.limit'));
+    return;
   }
-};
-
-const connectRequiredSshTunnel = async () => {
-  const req = tunnelPrompt.value;
-  if (!req?.sshHost || !req.sshConnection) return;
-  tunnelPrompt.value = null;
-  const via = savedSshTarget(req.sshHost, req.sshConnection, hostRecords.value, secrets.value);
-  const active = sessionStore.sshSessions.find(
-    s => matchesSshTarget(s, via) && (s.status === 'connected' || s.status === 'connecting'),
-  );
-  const sshLaunch = active
-    ? { kind: 'focused' as const, sessionId: active.id }
-    : launchSavedConnection(req.sshHost, req.sshConnection, {
-        allHosts: hostRecords.value,
-        secrets: secrets.value,
-        newSession: true,
-      });
-  if (sshLaunch.kind === 'repair_required')
-    return toast.error(t('home.repairHelp', { issue: sshLaunch.issue }));
-  if (sshLaunch.kind !== 'opened' && sshLaunch.kind !== 'focused')
-    return toast.error(t('sessions.limit'));
-  const desktop = launchSavedConnection(req.host, req.connection, {
-    allHosts: hostRecords.value,
-    secrets: secrets.value,
-    sshSessionId: sshLaunch.sessionId,
-    splitFrom: { paneId: sshLaunch.sessionId, direction: 'side' },
-    allowPendingTunnel: true,
-  });
-  if (desktop.kind === 'limit_reached') toast.error(t('sessions.limit'));
-  else if (desktop.kind === 'ssh_tunnel_required') toast.error(t('desktop.errors.VNC_SSH'));
-  await router.push({ name: 'Terminal' });
+  openSavedConnection(host, conn);
 };
 
 // Keep one search result per host, including matches in any saved connection.
@@ -1360,14 +1291,19 @@ const openHostDialog = (
   hostDialog.value?.open(host, options);
 };
 
+let returnToMonitoring = false;
 const openRequestedHost = () => {
   if (route.name !== 'Home') return;
   if (route.query.addHost === '1') {
-    openHostDialog('home-add-item');
+    returnToMonitoring = route.query.from === 'monitoring';
+    openHostDialog('home-add-item', undefined, {
+      addProtocol: route.query.addProtocol === 'ssh' ? 'ssh' : undefined,
+    });
     void router.replace({ name: 'Home' });
   } else if (typeof route.query.editHost === 'string') {
     const target = hostStore.findHostById(route.query.editHost);
     if (target) {
+      returnToMonitoring = route.query.from === 'monitoring';
       openHostDialog('home-add-item', target, {
         expandConnectionId: typeof route.query.conn === 'string' ? route.query.conn : undefined,
         addProtocol:
@@ -1391,6 +1327,13 @@ const openKeyDialog = (opener: string, key?: Secret) => {
 
 const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
   event.preventDefault();
+  if (dialog === 'host' && returnToMonitoring) {
+    returnToMonitoring = false;
+    if (route.name === 'Home') {
+      void router.replace({ name: 'Monitoring' });
+      return;
+    }
+  }
   const opener = dialogOpeners[dialog];
   const fallback = 'home-add-item';
   const target = document.getElementById(opener ?? fallback) ?? document.getElementById(fallback);

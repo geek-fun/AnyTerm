@@ -25,8 +25,17 @@ const app = useAppStore();
 const { t } = useLang();
 const route = useRoute();
 const phone = usePhoneLayout();
-const { tabViews, selectPane, requestCloseTab, closing, disconnectConfirm, confirmDisconnect } =
-  useWorkspaceTabs();
+const {
+  tabViews,
+  selectPane,
+  requestCloseTab,
+  closing,
+  disconnectConfirm,
+  confirmDisconnect,
+  tunnelPrompt,
+  connectRequiredSshTunnel,
+  editTunnel,
+} = useWorkspaceTabs();
 const selectedId = computed(() =>
   route.name === 'Terminal' ? sessionStore.activeTab?.id : undefined,
 );
@@ -266,6 +275,37 @@ const { visible: tabIndicatorVisible, indicatorStyle: tabIndicatorStyle } = useL
       ><X :size="15" aria-hidden="true"
     /></Button>
   </div>
+  <!-- SSH tunnel prerequisite prompt (never falls back to direct!) -->
+  <Dialog :open="Boolean(tunnelPrompt)" @update:open="val => !val && (tunnelPrompt = null)">
+    <DialogContent class="sm:max-w-md" :aria-describedby="undefined">
+      <DialogHeader>
+        <DialogTitle>{{ $t('home.tunnelNeedsSshTitle') }}</DialogTitle>
+      </DialogHeader>
+      <p v-if="tunnelPrompt" class="text-sm text-muted-foreground">
+        {{
+          $t('home.tunnelNeedsSshBody', {
+            desktop: tunnelPrompt.host.name,
+            port: tunnelPrompt.connection.port,
+            ssh: tunnelPrompt.sshLabel,
+          })
+        }}
+      </p>
+      <DialogFooter class="gap-2">
+        <Button type="button" variant="outline" @click="tunnelPrompt = null">
+          {{ $t('dialogOps.cancel') }}
+        </Button>
+        <Button
+          v-if="tunnelPrompt?.sshHost && tunnelPrompt?.sshConnection"
+          type="button"
+          @click="connectRequiredSshTunnel"
+        >
+          {{ $t('home.connectSshAndDesktop') }}
+        </Button>
+        <Button v-else type="button" @click="editTunnel">{{ $t('common.edit') }}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
   <Dialog :open="!!disconnectConfirm" @update:open="open => !open && (disconnectConfirm = null)">
     <DialogContent @close-auto-focus="afterConfirmation">
       <DialogHeader>
