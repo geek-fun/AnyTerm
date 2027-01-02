@@ -1228,8 +1228,6 @@ export const enUS = {
     sessionUnavailable: 'This terminal session is no longer connected.',
     busyError: 'The assistant already has a request in progress.',
     requestFailed: 'The assistant request failed. Check the provider settings and try again.',
-    tabProviders: 'Providers & Models',
-    tabBehavior: 'Behavior & Permissions',
     modelProviders: 'Model providers',
     addProvider: 'Add provider',
     addProviderTitle: 'Add model provider',
@@ -1311,6 +1309,7 @@ export const enUS = {
     filterEnabled: 'Enabled',
     noModelsYet: 'No models yet. Sync from the provider or add a model ID manually.',
     noMatchingModels: 'No matching models.',
+    showFewerModels: 'Show fewer',
     showAllModels: 'Show all ({count})',
     setActiveModel: 'Set {name} as active model',
     toggleModel: 'Enable or disable {name}',
@@ -1339,7 +1338,6 @@ export const enUS = {
     globalSystemPromptPlaceholder:
       'Example: Prefer POSIX-compatible commands and summarize risks before destructive changes.',
     addPrompt: 'Add prompt',
-    noGlobalPrompt: 'No global system prompt configured.',
     defaultPermissions: 'Default AI permissions',
     defaultPermissionsHelp:
       'Hosts inherit these settings unless they have their own policy. Only Custom defaults can grant MCP access to all inheriting hosts.',

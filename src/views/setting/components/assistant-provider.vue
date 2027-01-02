@@ -29,13 +29,8 @@
     <Button v-else-if="settingsUnavailable" variant="outline" @click="loadSettings">{{
       $t('common.retry')
     }}</Button>
-    <Tabs v-else v-model="activeTab" class="grid min-w-0 gap-4">
-      <TabsList class="provider-tabs w-fit">
-        <TabsTrigger value="providers">{{ $t('assistant.tabProviders') }}</TabsTrigger>
-        <TabsTrigger value="behavior">{{ $t('assistant.tabBehavior') }}</TabsTrigger>
-      </TabsList>
-
-      <TabsContent value="providers" class="grid gap-5">
+    <template v-else>
+      <div class="grid min-w-0 gap-5">
         <section class="grid gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-sm font-semibold">{{ $t('assistant.modelProviders') }}</h3>
@@ -277,21 +272,43 @@
           </form>
 
           <div
-            v-if="selectedProvider.models.length > 5"
+            v-if="
+              selectedProvider.models.length > modelPreviewLimit ||
+              modelSearch ||
+              modelFilter !== 'all'
+            "
             class="flex flex-wrap items-center justify-between gap-2"
           >
             <Input
               v-model="modelSearch"
               type="search"
-              class="max-w-xs"
+              class="min-w-44 max-w-xs flex-1"
               :placeholder="$t('assistant.searchModels')"
               :aria-label="$t('assistant.searchModels')"
             />
-            <SegmentedControl
-              v-model="modelFilter"
-              :options="modelFilterOptions"
-              :aria-label="$t('assistant.filterModels')"
-            />
+            <div class="flex flex-wrap items-center gap-2">
+              <SegmentedControl
+                v-model="modelFilter"
+                :options="modelFilterOptions"
+                :aria-label="$t('assistant.filterModels')"
+              />
+              <Button
+                v-if="filteredModels.length > modelPreviewLimit"
+                aria-controls="assistant-model-list"
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="h-7 min-w-28 text-xs"
+                :aria-expanded="showAllModels"
+                @click="showAllModels = !showAllModels"
+              >
+                {{
+                  showAllModels
+                    ? $t('assistant.showFewerModels')
+                    : $t('assistant.showAllModels', { count: filteredModels.length })
+                }}
+              </Button>
+            </div>
           </div>
 
           <div
@@ -305,7 +322,11 @@
             }}
           </div>
 
-          <div v-else class="overflow-hidden rounded-lg border border-border bg-card">
+          <div
+            v-else
+            id="assistant-model-list"
+            class="overflow-hidden rounded-lg border border-border bg-card"
+          >
             <div v-for="model in visibleModels" :key="model.name" class="model-row">
               <div class="flex min-w-0 items-center gap-2">
                 <button
@@ -479,27 +500,12 @@
                 </div>
               </div>
             </div>
-
-            <div
-              v-if="filteredModels.length > 8 && !showAllModels"
-              class="border-t border-border bg-surface/50 px-3 py-2 text-center"
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                class="h-7 text-xs"
-                @click="showAllModels = true"
-              >
-                {{ $t('assistant.showAllModels', { count: filteredModels.length }) }}
-              </Button>
-            </div>
           </div>
         </section>
-      </TabsContent>
+      </div>
 
-      <TabsContent value="behavior" class="grid gap-5">
-        <section class="grid gap-2.5 rounded-lg border border-border bg-card p-4">
+      <div class="assistant-defaults grid min-w-0 gap-5">
+        <section class="grid gap-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="grid gap-0.5">
               <h3 class="text-sm font-semibold">{{ $t('assistant.globalSystemPrompt') }}</h3>
@@ -528,12 +534,9 @@
           >
             {{ configDraft.systemPrompt }}
           </p>
-          <p v-else class="text-xs text-muted-foreground">
-            {{ $t('assistant.noGlobalPrompt') }}
-          </p>
         </section>
 
-        <section class="grid gap-3 rounded-lg border border-border bg-card p-4">
+        <section class="grid gap-3">
           <div class="grid gap-0.5">
             <h3 class="text-sm font-semibold">{{ $t('assistant.defaultPermissions') }}</h3>
             <p class="text-xs text-muted-foreground">
@@ -602,7 +605,7 @@
           </details>
         </section>
 
-        <section class="grid gap-4 rounded-lg border border-border bg-card p-4">
+        <section class="grid gap-4">
           <h3 class="text-sm font-semibold">{{ $t('assistant.contextAndPrivacy') }}</h3>
 
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -734,8 +737,8 @@
             {{ $t(configStatus) }}
           </p>
         </section>
-      </TabsContent>
-    </Tabs>
+      </div>
+    </template>
 
     <ProviderFormDialog ref="providerDialog" @saved="onProviderSaved" />
 
@@ -827,7 +830,6 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ProviderFormDialog from './provider-form-dialog.vue';
 import {
   addAssistantModel,
@@ -862,7 +864,6 @@ import { useVaultStore } from '@/store/vaultStore';
 const { t } = useLang();
 const vault = useVaultStore();
 
-const activeTab = ref('providers');
 const providerDialog = ref<InstanceType<typeof ProviderFormDialog> | null>(null);
 const selectedProviderId = ref('');
 const globalError = ref('');
@@ -877,6 +878,8 @@ const addingModel = ref(false);
 const manualModelName = ref('');
 const modelSearch = ref('');
 const modelFilter = ref<'all' | 'enabled'>('all');
+const modelPreviewLimit = 3;
+const recentlyAddedModel = ref('');
 const showAllModels = ref(false);
 const probingModels = reactive(new Set<string>());
 const probingAll = ref(false);
@@ -922,9 +925,21 @@ const filteredModels = computed(() => {
   });
 });
 
-const visibleModels = computed(() =>
-  showAllModels.value ? filteredModels.value : filteredModels.value.slice(0, 8),
-);
+const visibleModels = computed(() => {
+  const matches = filteredModels.value;
+  if (showAllModels.value || matches.length <= modelPreviewLimit) return matches;
+  const pinned = matches.filter(
+    model =>
+      model.name === selectedProvider.value?.selectedModel ||
+      model.name === recentlyAddedModel.value,
+  );
+  const preview = new Set(pinned);
+  for (const model of matches) {
+    if (preview.size >= modelPreviewLimit) break;
+    preview.add(model);
+  }
+  return matches.filter(model => preview.has(model));
+});
 
 const modelFilterOptions = computed(() => [
   { id: 'all', label: t('assistant.filterAll') },
@@ -1024,6 +1039,7 @@ watch(
 
 watch(selectedProviderId, () => {
   modelSearch.value = '';
+  recentlyAddedModel.value = '';
   modelFilter.value = 'all';
   showAllModels.value = false;
   manualModelName.value = '';
@@ -1131,7 +1147,14 @@ const submitManualModel = async () => {
   globalError.value = '';
   try {
     await addAssistantModel(provider.id, name);
-    if (selectedProvider.value?.id === provider.id) await endAddModel();
+    if (selectedProvider.value?.id === provider.id) {
+      recentlyAddedModel.value = name;
+      if (!filteredModels.value.some(model => model.name === name)) {
+        modelFilter.value = 'all';
+        modelSearch.value = '';
+      }
+      await endAddModel();
+    }
   } catch (failure) {
     globalError.value = assistantErrorKey(failure);
   } finally {
@@ -1339,17 +1362,12 @@ const saveRules = async () => {
 .assistant-settings {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
 }
-.provider-tabs {
-  max-width: 100%;
-  height: auto;
+.assistant-defaults > section {
+  border-block-start: 1px solid hsl(var(--border));
+  padding-block-start: 16px;
 }
-.provider-tabs :deep([role='tab']) {
-  white-space: normal;
-  line-height: 1.2;
-  min-height: 32px;
-}
-.assistant-settings :deep([role='tabpanel']),
 .assistant-settings section {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
@@ -1359,9 +1377,6 @@ const saveRules = async () => {
 }
 .provider-actions {
   min-width: 0;
-}
-.assistant-settings {
-  gap: 16px;
 }
 
 .provider-card {
@@ -1441,6 +1456,9 @@ const saveRules = async () => {
 }
 
 .provider-notice {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;

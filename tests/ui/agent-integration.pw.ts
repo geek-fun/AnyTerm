@@ -355,7 +355,7 @@ test('reasoning slider supports pointer click and reset, settings behavior saves
   await expect(slider).toHaveAttribute('aria-valuetext', 'Auto (provider default)');
   await page.keyboard.press('Escape');
 
-  await page.getByRole('tab', { name: 'Behavior & Permissions', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Default AI permissions' })).toBeVisible();
   await page.getByRole('button', { name: 'Add prompt', exact: true }).click();
   const promptDialog = page.getByRole('dialog');
   await promptDialog.getByRole('textbox').fill('Always explain before suggesting changes.');

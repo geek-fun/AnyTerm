@@ -89,6 +89,81 @@ test('turning off a model keeps the draft and blocks sending until it is availab
   await expect(page.locator('.assistant-composer .composer-submit')).toBeEnabled();
 });
 
+test('Assistant settings keeps the active model and permissions on one page', async ({ page }) => {
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.goto('/');
+  await setup(page);
+  const settings = page.locator('.assistant-settings');
+  for (const name of [
+    'Model providers',
+    'Global system prompt',
+    'Default AI permissions',
+    'Context & privacy',
+  ]) {
+    await expect(settings.getByRole('heading', { name })).toBeVisible();
+  }
+  await expect(settings.getByRole('tablist')).toHaveCount(0);
+  await settings.getByRole('button', { name: 'Sync', exact: true }).click();
+  const rows = settings.locator('.model-row');
+  const show = settings.getByRole('button', { name: 'Show all (4)' });
+  await expect(show).toHaveAttribute('aria-expanded', 'false');
+  await expect(rows).toHaveCount(3);
+  await show.press('Enter');
+  await expect(rows).toHaveCount(4);
+  const fewer = settings.getByRole('button', { name: 'Show fewer' });
+  await expect(fewer).toHaveAttribute('aria-expanded', 'true');
+  await expect(fewer).toBeFocused();
+  await expect(fewer).toBeInViewport();
+  const activate = settings.getByRole('button', { name: 'Set gpt-4.1-mini as active model' });
+  await activate.click();
+  await expect(activate).toBeDisabled();
+  await fewer.click();
+  await expect(rows).toHaveCount(3);
+  await expect(activate).toBeVisible();
+  const search = settings.getByRole('searchbox');
+  await search.fill('glm-5.3');
+  await expect(rows).toHaveCount(1);
+  await settings.getByRole('button', { name: 'Add prompt', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(search).toHaveValue('glm-5.3');
+  await settings.getByRole('button', { name: 'Add model', exact: true }).click();
+  const newModel = settings.locator('#assistant-new-model');
+  await newModel.fill('local-model');
+  await newModel.press('Enter');
+  await expect(rows).toHaveCount(3);
+  await expect(settings.getByText('local-model', { exact: true })).toBeVisible();
+  await expect(activate).toBeVisible();
+  await expect(search).toHaveValue('');
+});
+
+test('the narrow Chinese Assistant page scrolls from providers to privacy without overflow', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.addInitScript(installDesktopFixture, { assistant: true });
+  await page.addInitScript(() => {
+    localStorage.setItem('lang', 'zhCN');
+    window.__ANYTERM_OHOS__ = 'phone';
+  });
+  await page.goto('/');
+  await navigate(page, '设置');
+  await navigate(page, '助手');
+  const settings = page.locator('.assistant-settings');
+  await expect(settings.getByRole('heading', { name: '模型服务商' })).toBeInViewport();
+  await settings.getByRole('button', { name: '同步', exact: true }).click();
+  const expand = settings.getByRole('button', { name: '显示全部（4）' });
+  await expand.click();
+  await settings.getByRole('button', { name: '收起模型列表' }).press('Space');
+  await expect(expand).toBeFocused();
+  const privacy = settings.getByRole('heading', { name: '上下文与隐私' });
+  await privacy.scrollIntoViewIfNeeded();
+  await expect(privacy).toBeInViewport();
+  expect(
+    await page.locator('.settings-panel').evaluate(el => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+});
+
 test('failed assistant and safety reads cannot overwrite settings and failed changes roll back', async ({
   page,
 }) => {
@@ -108,7 +183,7 @@ test('failed assistant and safety reads cannot overwrite settings and failed cha
   await fail(page, 'get_assistant_command_rules');
   await expect(page.getByRole('button', { name: 'Add provider' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await page.getByRole('tab', { name: 'Behavior & Permissions' }).click();
+  await expect(page.getByRole('heading', { name: 'Model providers' })).toBeVisible();
   await page.getByText('Custom blocked patterns (Regex)', { exact: true }).click();
   await expect(page.locator('#assistant-command-rules')).toBeDisabled();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
@@ -123,6 +198,7 @@ test('failed assistant and safety reads cannot overwrite settings and failed cha
   await fail(page, 'save_assistant_config');
   await expect(iterations).toHaveValue('8');
   await expect(iterations).toBeEnabled();
+  await expect(page.locator('.assistant-settings [role=alert]')).toBeInViewport();
 });
 
 test('a failed client access change restores the confirmed checkbox', async ({ page }) => {
