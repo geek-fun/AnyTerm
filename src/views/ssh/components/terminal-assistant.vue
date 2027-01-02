@@ -1,51 +1,5 @@
 <template>
   <section class="assistant-shell" :aria-label="$t('agents.assistant')">
-    <!-- Zone 1: Compact Header (36px) -->
-    <header class="assistant-header">
-      <div class="assistant-header-left">
-        <SessionHistoryPopover
-          :sessions="hostSessions"
-          :active-thread-id="activeThreadId"
-          :include-archived="includeArchived"
-          @select="selectThread"
-          @new-chat="startNewThread"
-          @rename="renameThread"
-          @pin="pinThread"
-          @archive="archiveThread"
-          @delete="deleteThread"
-          @export="exportThread"
-          @toggle-archived="toggleArchived"
-        />
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              class="h-6 w-6 shrink-0"
-              :disabled="busy"
-              :aria-label="$t('assistant.newChat')"
-              @click="startNewThread"
-            >
-              <Plus :size="14" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{{ $t('assistant.newChat') }}</TooltipContent>
-        </Tooltip>
-      </div>
-      <div class="assistant-header-right">
-        <ContextIndicator
-          :usage="usage"
-          :can-compact="turns.length > 0"
-          :connected="connected"
-          :busy="busy"
-          :compacting="compacting"
-          @compact="compact"
-        />
-      </div>
-    </header>
-
-    <!-- Zone 2: Dedicated Scrollable Transcript -->
     <div class="assistant-transcript-wrap">
       <div
         ref="scrollViewport"
@@ -56,17 +10,32 @@
       >
         <div ref="transcriptContent" class="assistant-transcript-inner">
           <!-- Empty state with host permission badge + 3 starter chips -->
-          <div v-if="!turns.length && !compactionMarkers.length" class="assistant-empty-state">
-            <div class="assistant-scope-badge">
+          <div
+            v-if="session.kind !== 'history' && !turns.length && !compactionMarkers.length"
+            class="assistant-empty-state"
+          >
+            <h2 v-if="isWorkspace" class="text-lg font-semibold tracking-tight">
+              {{ $t('assistant.welcome') }}
+            </h2>
+            <div v-else class="assistant-scope-badge">
               <Terminal :size="13" aria-hidden="true" />
               <span class="truncate">{{ scopeLabel }}</span>
               <span class="assistant-scope-sep" aria-hidden="true">·</span>
               <span class="assistant-scope-policy">{{ $t(policyLabelKey) }}</span>
             </div>
             <p class="assistant-empty-hint">
-              {{ $t(isLocal ? 'assistant.emptyHintLocal' : 'assistant.emptyHintSsh') }}
+              {{
+                $t(
+                  isWorkspace
+                    ? 'assistant.workspaceHint'
+                    : isLocal
+                      ? 'assistant.emptyHintLocal'
+                      : 'assistant.emptyHintSsh',
+                )
+              }}
             </p>
             <div
+              v-if="!message && excerpt === undefined && !loadingExcerpt && connected && modelReady"
               class="assistant-starters"
               role="group"
               :aria-label="$t('assistant.starterPrompts')"
@@ -77,7 +46,7 @@
                 type="button"
                 class="starter-chip ui-pressable"
                 :disabled="!connected || busy"
-                @click="sendStarter(starter.prompt)"
+                @click="stageStarter(starter.prompt)"
               >
                 <Sparkles :size="12" class="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span>{{ starter.label }}</span>
@@ -267,7 +236,7 @@
                 <MarkdownMessage
                   v-if="turn.response"
                   :content="turn.response"
-                  :connected="connected"
+                  :connected="connected && !isWorkspace"
                   :busy="busy || inserting"
                   @insert="insert"
                   @copy="copy"
@@ -292,6 +261,7 @@
                   <p class="suggestion-explanation">{{ suggestion.explanation }}</p>
                   <div class="assistant-actions">
                     <Button
+                      v-if="!isWorkspace && session.kind !== 'history'"
                       type="button"
                       size="sm"
                       variant="outline"
@@ -301,6 +271,7 @@
                       {{ $t('assistant.insert') }}
                     </Button>
                     <Button
+                      v-if="!isWorkspace && session.kind !== 'history'"
                       type="button"
                       size="sm"
                       variant="outline"
@@ -328,7 +299,7 @@
                     size="sm"
                     variant="outline"
                     class="h-6 px-2 text-xs"
-                    :disabled="!connected || busy"
+                    :disabled="!connected || busy || !modelReady"
                     @click="continueGeneration"
                   >
                     {{ $t('assistant.continue') }}
@@ -353,7 +324,7 @@
                   </button>
                   <button
                     v-if="index === turns.length - 1 && connected"
-                    :disabled="busy"
+                    :disabled="busy || !modelReady"
                     type="button"
                     class="turn-action-btn ui-pressable"
                     :aria-label="$t('assistant.regenerate')"
@@ -417,7 +388,7 @@
             size="sm"
             variant="outline"
             class="h-6 px-2 text-xs"
-            :disabled="!connected || busy"
+            :disabled="!connected || busy || !modelReady"
             @click="continueGeneration"
           >
             {{ $t('assistant.continue') }}
@@ -451,7 +422,8 @@
               errorCategory === 'proxy' ||
               errorCategory === 'tls'
             "
-            :to="{ name: 'Settings', query: { section: 'assistant' } }"
+            :to="{ name: 'Settings', query: { section: 'assistant', from: 'chat' } }"
+            @click="closeDock"
           >
             {{ $t('assistant.configure') }}
           </RouterLink>
@@ -468,8 +440,20 @@
 
       <p v-if="status" role="status" class="assistant-status">{{ $t(status) }}</p>
 
-      <!-- Clean 4-Control Composer -->
-      <form class="assistant-composer" @submit.prevent="send()">
+      <div v-if="session.kind === 'history'" class="flex flex-wrap items-center gap-2">
+        <slot />
+        <span class="text-xs text-muted-foreground">{{ $t('assistant.historyReadOnly') }}</span>
+      </div>
+      <form v-else class="assistant-composer" @submit.prevent="send()">
+        <p v-if="!modelReady" class="flex flex-wrap gap-1 text-xs" role="status">
+          {{ $t('assistant.modelRequired') }}
+          <RouterLink
+            class="underline"
+            :to="{ name: 'Settings', query: { section: 'assistant', from: 'chat' } }"
+            @click="closeDock"
+            >{{ $t('assistant.configure') }}</RouterLink
+          >
+        </p>
         <!-- Staged context chip + expandable preview -->
         <details v-if="excerpt !== undefined" open class="assistant-excerpt">
           <summary class="assistant-excerpt-summary">
@@ -486,11 +470,12 @@
             <Button
               type="button"
               variant="ghost"
-              size="sm"
-              class="h-5 px-1.5 text-[11px]"
+              size="icon-xs"
+              :aria-label="$t('assistant.removeExcerpt')"
+              :title="$t('assistant.removeExcerpt')"
               @click.stop="clearExcerpt"
             >
-              {{ $t('assistant.removeExcerpt') }}
+              <X :size="14" aria-hidden="true" />
             </Button>
           </summary>
           <pre class="assistant-excerpt-pre">{{ excerpt || $t('assistant.noExcerpt') }}</pre>
@@ -504,27 +489,56 @@
           ref="composerInput"
           v-model="message"
           class="assistant-textarea ui-field"
-          :placeholder="$t('assistant.messagePlaceholder')"
+          :placeholder="
+            $t(isWorkspace ? 'assistant.workspacePlaceholder' : 'assistant.messagePlaceholder')
+          "
           :disabled="!connected || busy"
           maxlength="4000"
-          rows="2"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          rows="1"
           @keydown="handleComposerKeydown"
         ></textarea>
 
         <div class="assistant-composer-bar">
-          <!-- Control 1: Approval Mode Pill (Ask / Auto) -->
+          <Tooltip v-if="connected && !isWorkspace">
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                class="composer-action"
+                :disabled="loadingExcerpt || busy"
+                :aria-label="
+                  $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt')
+                "
+                @click="preview"
+              >
+                <Spinner v-if="loadingExcerpt" size="sm" />
+                <Paperclip v-else :size="16" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {{ $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt') }}
+            </TooltipContent>
+          </Tooltip>
+
+          <slot />
           <Tooltip>
             <TooltipTrigger as-child>
               <button
                 type="button"
-                class="approval-mode-pill ui-pressable"
+                class="approval-mode ui-pressable"
                 :data-mode="approvalMode"
                 :aria-label="$t('assistant.approvalModeToggle', { mode: approvalModeLabel })"
                 :aria-pressed="approvalMode === 'Auto'"
                 :disabled="busy"
                 @click="toggleApprovalMode"
               >
-                <ShieldCheck :size="12" aria-hidden="true" />
+                <Zap v-if="approvalMode === 'Auto'" :size="16" aria-hidden="true" />
+                <ShieldCheck v-else :size="16" aria-hidden="true" />
                 <span>{{ approvalModeLabel }}</span>
               </button>
             </TooltipTrigger>
@@ -539,30 +553,14 @@
             </TooltipContent>
           </Tooltip>
 
-          <!-- Control 2: Attach Terminal Output Icon -->
-          <Tooltip v-if="connected">
-            <TooltipTrigger as-child>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                class="h-7 w-7 shrink-0"
-                :disabled="loadingExcerpt || busy"
-                :aria-label="
-                  $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt')
-                "
-                @click="preview"
-              >
-                <Spinner v-if="loadingExcerpt" size="sm" />
-                <Paperclip v-else :size="14" aria-hidden="true" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {{ $t(loadingExcerpt ? 'assistant.loadingExcerpt' : 'assistant.attachExcerpt') }}
-            </TooltipContent>
-          </Tooltip>
-
-          <!-- Control 3: Unified Model + Reasoning Picker -->
+          <ContextIndicator
+            :usage="usage"
+            :can-compact="turns.length > 0"
+            :connected="connected"
+            :busy="busy"
+            :compacting="compacting"
+            @compact="compact"
+          />
           <ModelPickerPopover
             v-if="assistantProvider"
             :provider-id="activeProviderId"
@@ -573,28 +571,30 @@
             @update:reasoning-effort="onSelectReasoning"
           />
 
-          <!-- Control 4: Send / Stop -->
-          <div class="composer-send-group">
-            <Button
-              v-if="pending"
-              type="button"
-              size="sm"
-              variant="outline"
-              class="h-7 px-2 text-xs"
-              :disabled="stopping"
-              @click="stop"
-            >
-              {{ $t(stopping ? 'assistant.stopping' : 'assistant.stop') }}
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              class="h-7 px-2.5 text-xs"
-              :disabled="!connected || busy || !message.trim()"
-            >
-              {{ $t(pending ? 'assistant.sending' : 'assistant.send') }}
-            </Button>
-          </div>
+          <Button
+            v-if="pending"
+            type="button"
+            size="icon"
+            class="composer-submit"
+            :aria-label="$t(stopping ? 'assistant.stopping' : 'assistant.stop')"
+            :title="$t(stopping ? 'assistant.stopping' : 'assistant.stop')"
+            :disabled="stopping"
+            @click="stop"
+          >
+            <Spinner v-if="stopping" size="sm" />
+            <Square v-else :size="13" fill="currentColor" aria-hidden="true" />
+          </Button>
+          <Button
+            v-else
+            type="submit"
+            size="icon"
+            class="composer-submit"
+            :aria-label="$t('assistant.send')"
+            :title="$t('assistant.send')"
+            :disabled="!connected || busy || loadingExcerpt || !modelReady || !message.trim()"
+          >
+            <ArrowUp :size="18" :stroke-width="2.4" aria-hidden="true" />
+          </Button>
         </div>
       </form>
     </div>
@@ -602,16 +602,21 @@
 </template>
 
 <script setup lang="ts">
+import { ulid } from 'ulidx';
+import { useTextareaAutosize } from '@vueuse/core';
+import { localShellName } from '@/common/localShells';
 import { copyText } from '@/common/clipboard';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowUp,
+  Square,
+  Zap,
   CheckCircle2,
   Copy,
   Paperclip,
   Pencil,
-  Plus,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
@@ -623,7 +628,6 @@ import {
   ContextIndicator,
   MarkdownMessage,
   ModelPickerPopover,
-  SessionHistoryPopover,
   ToolConfirmationCard,
   ToolPermissionReview,
   type PendingToolConfirmation,
@@ -634,21 +638,15 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
-  archiveAssistantSession,
   assistantConfig,
   assistantErrorKey,
   assistantProvider,
   assistantProviders,
+  isUsableModel,
   confirmAssistantToolCall,
-  createAssistantSession,
   deleteAssistantConfirmationRule,
-  deleteAssistantSession,
   errorCategoryKey,
-  exportAssistantSessionMarkdown,
   getAssistantSessionMessages,
-  listAssistantSessions,
-  pinAssistantSession,
-  renameAssistantSession,
   rewindAssistantSession,
   runAssistantCommandDirect,
   setAssistantSessionMode,
@@ -718,22 +716,38 @@ type CompactionMarker = {
 };
 
 const props = defineProps<{
-  session: TerminalSession;
+  session:
+    | TerminalSession
+    | { kind: 'workspace'; id: string; status: 'connected' }
+    | { kind: 'history'; id: string; scopeId: string; status: 'disconnected' };
+  summaries: AssistantSessionSummary[];
+  refreshHistory: () => Promise<void>;
   visible: boolean;
   insertCommand: (sessionId: string, command: string) => Promise<void>;
 }>();
 
+import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
+const { closeDock } = useAssistantWorkspace();
 const { t, te } = useLang();
 const vault = useVaultStore();
 
+const isWorkspace = computed(() => props.session.kind === 'workspace');
 const isLocal = computed(() => props.session.kind === 'local');
 const connectionId = computed(() =>
-  props.session.kind === 'local' ? 'local' : (props.session.connection.id ?? ''),
+  props.session.kind === 'history'
+    ? props.session.scopeId
+    : props.session.kind === 'workspace'
+      ? 'anyterm:workspace'
+      : props.session.kind === 'local'
+        ? 'local'
+        : (props.session.connection.id ?? ''),
 );
 const scopeLabel = computed(() =>
-  props.session.kind === 'local'
-    ? props.session.shell.name
-    : props.session.connection.name || props.session.connection.host,
+  props.session.kind === 'workspace' || props.session.kind === 'history'
+    ? ''
+    : props.session.kind === 'local'
+      ? localShellName(props.session.shell, t)
+      : props.session.connection.name || props.session.connection.host,
 );
 
 const hostAccessLevel = computed<AiAccessLevel>(() => {
@@ -762,52 +776,59 @@ const policyLabelKey = computed(() => {
 });
 
 const starterChips = computed(() =>
-  isLocal.value
-    ? [
-        {
-          id: 'explain',
-          label: t('assistant.starterExplainOutput'),
-          prompt: t('assistant.starterExplainOutputPrompt'),
-        },
-        {
-          id: 'disk',
-          label: t('assistant.starterLocalEnv'),
-          prompt: t('assistant.starterLocalEnvPrompt'),
-        },
-        {
-          id: 'ports',
-          label: t('assistant.starterCheckPorts'),
-          prompt: t('assistant.starterCheckPortsPrompt'),
-        },
-      ]
-    : [
-        {
-          id: 'explain',
-          label: t('assistant.starterExplainOutput'),
-          prompt: t('assistant.starterExplainOutputPrompt'),
-        },
-        {
-          id: 'health',
-          label: t('assistant.starterSystemHealth'),
-          prompt: t('assistant.starterSystemHealthPrompt'),
-        },
-        {
-          id: 'services',
-          label: t('assistant.starterFailedServices'),
-          prompt: t('assistant.starterFailedServicesPrompt'),
-        },
-      ],
+  isWorkspace.value
+    ? ['Hosts', 'Troubleshoot', 'Command'].map(id => ({
+        id,
+        label: t('assistant.starter' + id),
+        prompt: t('assistant.starter' + id + 'Prompt'),
+      }))
+    : isLocal.value
+      ? [
+          {
+            id: 'explain',
+            label: t('assistant.starterExplainOutput'),
+            prompt: t('assistant.starterExplainOutputPrompt'),
+          },
+          {
+            id: 'disk',
+            label: t('assistant.starterLocalEnv'),
+            prompt: t('assistant.starterLocalEnvPrompt'),
+          },
+          {
+            id: 'ports',
+            label: t('assistant.starterCheckPorts'),
+            prompt: t('assistant.starterCheckPortsPrompt'),
+          },
+        ]
+      : [
+          {
+            id: 'explain',
+            label: t('assistant.starterExplainOutput'),
+            prompt: t('assistant.starterExplainOutputPrompt'),
+          },
+          {
+            id: 'health',
+            label: t('assistant.starterSystemHealth'),
+            prompt: t('assistant.starterSystemHealthPrompt'),
+          },
+          {
+            id: 'services',
+            label: t('assistant.starterFailedServices'),
+            prompt: t('assistant.starterFailedServicesPrompt'),
+          },
+        ],
 );
 
 const activeThreadId = ref(props.session.id);
-const hostSessions = ref<AssistantSessionSummary[]>([]);
-const includeArchived = ref(false);
+const hostSessions = computed(() =>
+  props.summaries.filter(item => item.scopeId === connectionId.value),
+);
 const approvalMode = ref<ApprovalMode>('Ask');
 const approvalModeLabel = computed(() =>
   t(approvalMode.value === 'Auto' ? 'assistant.modeAuto' : 'assistant.modeAsk'),
 );
 
-const message = ref('');
+const { textarea: composerInput, input: message } = useTextareaAutosize({ input: '' });
 const excerpt = ref<string>();
 const excerptKind = ref<'output' | 'selection'>('output');
 const loadingExcerpt = ref(false);
@@ -899,7 +920,6 @@ const livePhaseLabel = computed(() => {
 // ---------------------------------------------------------------------------
 const scrollViewport = ref<HTMLElement>();
 const transcriptContent = ref<HTMLElement>();
-const composerInput = ref<HTMLTextAreaElement>();
 const stickToBottom = ref(true);
 let lastScrollPosition: ScrollPosition = { top: 0, height: 0, viewportHeight: 0 };
 let scrollRafId: number | undefined;
@@ -1004,6 +1024,7 @@ watch(
     excerptKind.value = 'selection';
     nextTick(() => composerInput.value?.focus());
   },
+  { immediate: true },
 );
 
 // ---------------------------------------------------------------------------
@@ -1016,13 +1037,13 @@ const overrideReasoning = ref<ReasoningEffort>();
 const activeProviderId = computed(
   () => overrideProviderId.value ?? assistantProvider.value?.id ?? '',
 );
-const activeProviderObj = computed(
-  () =>
-    assistantProviders.value.find(p => p.id === activeProviderId.value) ?? assistantProvider.value,
+const activeProviderObj = computed(() =>
+  assistantProviders.value.find(p => p.id === activeProviderId.value && p.enabled),
 );
 const activeModelName = computed(
   () => overrideModel.value ?? activeProviderObj.value?.selectedModel ?? '',
 );
+const modelReady = computed(() => isUsableModel(activeProviderObj.value, activeModelName.value));
 const activeModelDefaultReasoning = computed<ReasoningEffort>(() => {
   const entry = activeProviderObj.value?.models.find(m => m.name === activeModelName.value);
   return entry?.reasoningEffort ?? 'auto';
@@ -1062,7 +1083,7 @@ const target = () => {
   if (activeThreadId.value !== props.session.id) {
     base.threadId = activeThreadId.value;
   }
-  if (hasModelOverride()) {
+  if (hasModelOverride() || activeProviderObj.value?.isDefault === false) {
     if (activeProviderId.value) base.providerId = activeProviderId.value;
     if (activeModelName.value) base.model = activeModelName.value;
   }
@@ -1085,6 +1106,7 @@ const riskLabelKey = (risk: ToolStepItem['riskLevel']) => {
 
 const toolLabel = (name: string) => {
   const keys: Record<string, string> = {
+    anyterm__list_connections: 'mcp.listHosts',
     anyterm__command_job: 'continuity.job',
     anyterm__run_command: 'assistant.toolRunCommand',
     anyterm__read_terminal_output: 'assistant.toolReadOutput',
@@ -1258,18 +1280,14 @@ const hydrateFromMessages = (rows: HydratedMessage[]) => {
   turns.value = built;
 };
 
-const refreshHostSessions = async () => {
-  if (!isTauri() || !connectionId.value) return;
-  try {
-    const list = await listAssistantSessions(connectionId.value, includeArchived.value);
-    if (Array.isArray(list)) hostSessions.value = list;
-  } catch {
-    // Graceful fallback when running against minimal test fixtures.
-  }
-};
-
 const selectThread = async (threadId: string) => {
-  if (busy.value) return;
+  if (busy.value || !hostSessions.value.some(s => s.id === threadId)) return;
+  initializedHostHistory = true;
+  if (activeThreadId.value !== threadId) {
+    message.value = '';
+    clearExcerpt();
+    usage.value = undefined;
+  }
   activeThreadId.value = threadId;
   pendingConfirmation.value = null;
   permissionReview.value = null;
@@ -1286,6 +1304,7 @@ const selectThread = async (threadId: string) => {
     hydrateFromMessages(rows);
     forceScrollToBottom();
   } catch {
+    error.value = 'assistant.historyError';
     turns.value = [];
     compactionMarkers.value = [];
   } finally {
@@ -1293,76 +1312,36 @@ const selectThread = async (threadId: string) => {
   }
 };
 
-const startNewThread = async () => {
-  if (busy.value) return;
+const forgetThread = (id?: string) => {
+  if (id && activeThreadId.value !== id) return;
+  activeThreadId.value = ulid();
+  turns.value = [];
+  compactionMarkers.value = [];
+  usage.value = undefined;
+  message.value = '';
+  clearExcerpt();
   pendingConfirmation.value = null;
-  permissionReview.value = null;
   stoppedBanner.value = null;
-  error.value = '';
-  updatingThread.value = true;
-  try {
-    const created = await createAssistantSession({
-      scopeId: connectionId.value,
-      permissionsMode: approvalMode.value,
-      modelId: activeModelName.value || null,
-    });
-    activeThreadId.value = created.id;
-    turns.value = [];
-    compactionMarkers.value = [];
-    usage.value = undefined;
-    await refreshHostSessions();
-  } catch {
-    activeThreadId.value = `${props.session.id}-${Date.now()}`;
-    turns.value = [];
-    compactionMarkers.value = [];
-    usage.value = undefined;
-  } finally {
-    updatingThread.value = false;
-  }
+  permissionReview.value = null;
+  status.value = '';
+  dismissError();
+};
+const startNewThread = () => {
+  if (busy.value) return;
+  initializedHostHistory = true;
+  // The first turn creates the stored thread, just like the initial chat.
+  forgetThread();
   nextTick(() => composerInput.value?.focus());
 };
-
-const renameThread = async (threadId: string, title: string) => {
-  await renameAssistantSession(threadId, title, connectionId.value).catch(() => {});
-  await refreshHostSessions();
-};
-
-const pinThread = async (threadId: string, pinned: boolean) => {
-  await pinAssistantSession(threadId, pinned, connectionId.value).catch(() => {});
-  await refreshHostSessions();
-};
-
-const archiveThread = async (threadId: string, archived: boolean) => {
-  await archiveAssistantSession(threadId, archived, connectionId.value).catch(() => {});
-  await refreshHostSessions();
-};
-
-const deleteThread = async (threadId: string) => {
-  if (busy.value) return;
-  await deleteAssistantSession(threadId, connectionId.value).catch(() => {});
-  if (activeThreadId.value === threadId) {
-    activeThreadId.value = props.session.id;
-    turns.value = [];
-    compactionMarkers.value = [];
-    usage.value = undefined;
-  }
-  await refreshHostSessions();
-};
-
-const exportThread = async (threadId: string) => {
-  try {
-    const markdown = await exportAssistantSessionMarkdown(connectionId.value, threadId);
-    await copyText(markdown);
-    status.value = 'assistant.exportedMarkdown';
-  } catch {
-    error.value = 'assistant.copyFailed';
-  }
-};
-
-const toggleArchived = async (include: boolean) => {
-  includeArchived.value = include;
-  await refreshHostSessions();
-};
+defineExpose({
+  sessionId: props.session.id,
+  connectionId,
+  activeThreadId,
+  busy,
+  selectThread,
+  startNewThread,
+  forgetThread,
+});
 
 const toggleApprovalMode = async () => {
   if (busy.value) return;
@@ -1378,11 +1357,18 @@ watch(
   connected,
   async isConn => {
     if (!isConn || initializedHostHistory) return;
+    await props.refreshHistory();
+    if (initializedHostHistory || !connected.value) return;
     initializedHostHistory = true;
-    await refreshHostSessions();
     // Auto-resume latest non-archived host thread if it has messages and we haven't started typing.
     const latest = hostSessions.value.find(s => !s.archivedAt && s.messageCount > 0);
-    if (latest && !turns.value.length) {
+    if (
+      latest &&
+      !turns.value.length &&
+      !message.value &&
+      !excerpt.value &&
+      activeThreadId.value === props.session.id
+    ) {
       await selectThread(latest.id);
     }
   },
@@ -1445,7 +1431,7 @@ const compact = async () => {
 };
 
 const preview = async () => {
-  if (!connected.value || loadingExcerpt.value || busy.value) return;
+  if (isWorkspace.value || !connected.value || loadingExcerpt.value || busy.value) return;
   loadingExcerpt.value = true;
   dismissError();
   try {
@@ -1462,18 +1448,21 @@ const preview = async () => {
 };
 
 const handleComposerKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     void send();
   }
 };
 
-const sendStarter = (promptText: string) => {
+const stageStarter = async (promptText: string) => {
+  if (message.value || excerpt.value !== undefined || busy.value) return;
   message.value = promptText;
-  void send();
+  await nextTick();
+  composerInput.value?.focus();
 };
 
 const send = async (overrideText?: string, previous?: ConversationTurn) => {
+  if (!modelReady.value) return;
   const text = (overrideText ?? message.value).trim();
   if (!connected.value || busy.value || loadingExcerpt.value || !text) return;
 
@@ -1649,7 +1638,7 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
   dismissError();
   stoppedBanner.value = null;
   permissionReview.value = null;
-  status.value = 'assistant.thinking';
+  status.value = '';
   pending.value = true;
 
   try {
@@ -1662,7 +1651,7 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
         Math.round((Date.now() - turn.thinkingStartedAt) / 1000),
       );
     }
-    await refreshHostSessions();
+    await props.refreshHistory();
   } catch (failure) {
     turn.status = 'error';
     if (!error.value) {
@@ -1696,6 +1685,7 @@ const send = async (overrideText?: string, previous?: ConversationTurn) => {
 };
 
 const continueGeneration = () => {
+  if (!modelReady.value) return;
   stoppedBanner.value = null;
   void send(t('assistant.continuePrompt'));
 };
@@ -1715,7 +1705,7 @@ const rewindTurn = async (index: number) => {
       return;
     }
     turns.value.splice(index);
-    await refreshHostSessions();
+    await props.refreshHistory();
     return turn;
   } catch {
     error.value = 'assistant.rewindFailed';
@@ -1734,6 +1724,7 @@ const editAndResend = async (index: number) => {
 };
 
 const regenerateLast = async () => {
+  if (!modelReady.value) return;
   const turn = await rewindTurn(turns.value.length - 1);
   if (turn) await send(turn.message, turn);
 };
@@ -1819,7 +1810,7 @@ const executeDirectCommand = async (
   declined?: 'deny' | 'insert_instead' | 'cancel',
   confirmationToken?: string | null,
 ) => {
-  if (busy.value || !connected.value || !command.trim()) return;
+  if (isWorkspace.value || busy.value || !connected.value || !command.trim()) return;
   const threadId = activeThreadId.value;
   const origin = turns.value.find(turn => turn.id === turnId);
   if (!origin) return;
@@ -1910,7 +1901,7 @@ const runDirectCommand = (command: string, turn: ConversationTurn) => {
 };
 
 const insert = async (command: string) => {
-  if (!connected.value || inserting.value) return;
+  if (isWorkspace.value || !connected.value || inserting.value) return;
   inserting.value = true;
   dismissError();
   try {
@@ -1936,32 +1927,13 @@ const copy = async (text: string) => {
 
 <style scoped>
 .assistant-shell {
+  container: assistant / inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   background: hsl(var(--background));
-}
-
-/* Zone 1: Compact Header */
-.assistant-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 36px;
-  flex: 0 0 auto;
-  border-block-end: 1px solid var(--workspace-divider);
-  padding: 0 8px;
-}
-
-.assistant-header-left,
-.assistant-header-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
 }
 
 /* Zone 2: Scrollable Transcript */
@@ -2362,8 +2334,9 @@ const copy = async (text: string) => {
   display: grid;
   gap: 8px;
   flex: 0 0 auto;
-  border-block-start: 1px solid var(--workspace-divider);
-  padding: 8px 10px 10px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 8px 12px 12px;
   background: hsl(var(--background));
 }
 
@@ -2419,16 +2392,25 @@ const copy = async (text: string) => {
 }
 
 .assistant-composer {
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid hsl(var(--input));
+  border-radius: 14px;
+  background: hsl(var(--background));
+}
+
+.assistant-composer:has(.assistant-textarea:focus) {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -1px;
 }
 
 .assistant-excerpt {
-  border: 1px solid hsl(var(--border));
-  border-radius: 6px;
+  margin: 8px 8px 0;
+  border-radius: 8px;
   background: hsl(var(--surface));
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .assistant-excerpt-summary {
@@ -2451,65 +2433,104 @@ const copy = async (text: string) => {
   overflow-wrap: anywhere;
 }
 
-.assistant-textarea {
+.assistant-composer .assistant-textarea.ui-field {
+  display: block;
   width: 100%;
-  min-height: 52px;
-  max-height: 140px;
-  resize: vertical;
-  border: 1px solid hsl(var(--border));
-  border-radius: 7px;
-  background: hsl(var(--card));
-  padding: 7px 9px;
-  font-size: 13px;
-  line-height: 1.4;
+  min-height: 56px;
+  max-height: min(28dvh, 200px);
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: inherit;
+  background: transparent;
+  padding: 12px 14px 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: hsl(var(--foreground));
 }
 
+.assistant-textarea::placeholder {
+  color: hsl(var(--muted-foreground));
+}
 .assistant-composer-bar {
+  --action-size: 32px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.approval-mode-pill {
-  display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 999px;
-  background: hsl(var(--surface));
-  padding: 0 8px;
-  font-size: 11px;
-  font-weight: 500;
-  color: hsl(var(--foreground));
-  cursor: pointer;
+  padding: 0 8px 8px;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
 }
 
-.approval-mode-pill[data-mode='Auto'] {
-  border-color: hsl(var(--ring) / 0.6);
-  background: hsl(var(--ring) / 0.12);
+.composer-action,
+.approval-mode,
+.composer-submit {
+  flex: none;
+  height: var(--action-size);
+  min-width: var(--action-size);
+  border-radius: 8px;
+}
+
+.composer-action,
+.approval-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 6px;
+  color: inherit;
+}
+
+.approval-mode[data-mode='Auto'] {
+  background: hsl(var(--selection));
   color: hsl(var(--primary-text));
 }
 
-.approval-mode-pill:hover:not(:disabled) {
+.approval-mode:hover:not(:disabled) {
   background: var(--list-hover-bg);
+  color: hsl(var(--foreground));
 }
-
-.approval-mode-pill:disabled {
+.approval-mode:disabled {
   opacity: 0.55;
-  cursor: not-allowed;
 }
 
-.approval-mode-pill:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 1px;
+.composer-submit {
+  width: var(--action-size);
+  border-radius: 50%;
+  margin-inline-start: 4px;
 }
 
-.composer-send-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-inline-start: auto;
+.composer-submit:disabled {
+  opacity: 0.35;
+}
+
+@container assistant (max-width: 519px) {
+  .assistant-composer-bar {
+    --action-size: 28px;
+    gap: 2px;
+  }
+  .approval-mode span {
+    display: none;
+  }
+  .assistant-composer .assistant-textarea.ui-field {
+    min-height: 48px;
+  }
+}
+@media (pointer: coarse) {
+  .assistant-composer-bar {
+    --action-size: 40px;
+  }
+}
+@container assistant (max-width: 339px) {
+  .assistant-composer-bar {
+    gap: 0;
+    padding-inline: 6px;
+  }
+}
+@media (max-height: 520px) {
+  .assistant-composer .assistant-textarea.ui-field {
+    min-height: 36px;
+    padding-block: 8px;
+  }
 }
 </style>

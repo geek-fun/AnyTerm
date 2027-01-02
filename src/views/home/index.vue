@@ -2,76 +2,78 @@
   <section class="home-page">
     <Teleport v-if="isPageActive" to="#app-main-bar-actions" defer>
       <div class="home-actions">
-        <div class="search">
-          <Search :size="14" aria-hidden="true" />
-          <Input
-            v-model="query"
-            type="search"
-            class="h-7 text-xs"
-            :placeholder="$t('home.search')"
-            :aria-label="$t('home.search')"
-            aria-controls="home-hosts"
-          />
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button
-              id="home-add-item"
-              type="button"
-              size="icon-sm"
-              class="add-menu-trigger h-7 w-7"
-              :aria-label="$t('home.addItem')"
-              :title="$t('hostLibrary.hostActions')"
-            >
-              <Plus :size="16" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="min-w-36">
-            <DropdownMenuItem class="gap-2" @select="openHostDialog('home-add-item')">
-              <Server :size="15" aria-hidden="true" />{{ $t('home.addHost') }}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem class="gap-2" @select="openImportDialog('home-add-item')">
-              <FileUp :size="15" aria-hidden="true" />{{ $t('hostLibrary.importHosts') }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              class="gap-2"
-              :disabled="exporting || loading || !hostRecords.length"
-              @select="exportConnections"
-            >
-              <FileDown :size="15" aria-hidden="true" />{{ $t('hostLibrary.exportHosts') }}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="h-7 w-7"
-              :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
-              :title="$t('home.' + filter)"
-            >
-              <component
-                :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
-                :size="16"
-              />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              v-for="choice in ['all', 'favorites', 'recent'] as const"
-              :key="choice"
-              :aria-current="filter === choice ? 'true' : undefined"
-              @select="filter = choice"
-            >
-              {{ $t('home.' + choice) }}
-              <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <template v-if="hostRecords.length || loading || loadError">
+          <div class="search">
+            <Search :size="14" aria-hidden="true" />
+            <Input
+              v-model="query"
+              type="search"
+              class="h-7 text-xs"
+              :placeholder="$t('home.search')"
+              :aria-label="$t('home.search')"
+              aria-controls="home-hosts"
+            />
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                id="home-add-item"
+                type="button"
+                size="icon-sm"
+                class="add-menu-trigger h-7 w-7"
+                :aria-label="$t('home.addItem')"
+                :title="$t('hostLibrary.hostActions')"
+              >
+                <Plus :size="16" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="min-w-36">
+              <DropdownMenuItem class="gap-2" @select="openHostDialog('home-add-item')">
+                <Server :size="15" aria-hidden="true" />{{ $t('home.addHost') }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem class="gap-2" @select="openImportDialog('home-add-item')">
+                <FileUp :size="15" aria-hidden="true" />{{ $t('hostLibrary.importHosts') }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                class="gap-2"
+                :disabled="exporting || loading || !hostRecords.length"
+                @select="exportConnections"
+              >
+                <FileDown :size="15" aria-hidden="true" />{{ $t('hostLibrary.exportHosts') }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="h-7 w-7"
+                :aria-label="[$t('home.filter'), $t('home.' + filter)].join(', ')"
+                :title="$t('home.' + filter)"
+              >
+                <component
+                  :is="filter === 'favorites' ? Star : filter === 'recent' ? History : ListFilter"
+                  :size="16"
+                />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                v-for="choice in ['all', 'favorites', 'recent'] as const"
+                :key="choice"
+                :aria-current="filter === choice ? 'true' : undefined"
+                @select="filter = choice"
+              >
+                {{ $t('home.' + choice) }}
+                <Check v-if="filter === choice" class="ml-auto" aria-hidden="true" />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </template>
         <KeychainControls
-          v-if="app.keychainsCollapsed"
+          v-if="app.keychainsCollapsed || dockOpen"
           ref="collapsedKeychainControls"
           :expanded="false"
           :show-count-badge="!loading && !loadError"
@@ -150,10 +152,10 @@
           </p>
           <div class="home-empty-actions">
             <Button
-              id="home-empty-add-host"
+              id="home-add-item"
               type="button"
               class="gap-1.5"
-              @click="openHostDialog('home-empty-add-host')"
+              @click="openHostDialog('home-add-item')"
             >
               <Plus :size="15" aria-hidden="true" />
               {{ $t('home.addHost') }}
@@ -247,9 +249,6 @@
                         <DropdownMenuItem @select="toggleFavorite(host)">
                           {{ $t(isFavorite(host) ? 'home.unfavorite' : 'home.favorite') }}
                         </DropdownMenuItem>
-                        <DropdownMenuItem @select="openHostDialog(`host-actions-${host.id}`, host)">
-                          {{ $t('ssh.operations.edit') }}
-                        </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="hostRecords.length > 1 && host.connections.length"
                           @select="
@@ -272,7 +271,20 @@
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="firstSshConnection(host)"
-                          @select="toggleHostWatch(firstSshConnection(host)!.id)"
+                          :disabled="
+                            !sshConnections(host).some(connection => !connection.repairIssue)
+                          "
+                          @select="monitorHost(host)"
+                        >
+                          {{ $t('monitoring.monitorHost') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="sshConnections(host).length === 1"
+                          :disabled="
+                            !!firstSshConnection(host)?.repairIssue &&
+                            !monitoring.watched.includes(firstSshConnection(host)!.id)
+                          "
+                          @select="monitoring.toggleWatch(firstSshConnection(host)!.id)"
                         >
                           {{
                             $t(
@@ -325,7 +337,7 @@
                       <span class="protocol-symbol">
                         <SessionIcon :kind="group.protocol" />
                         <span
-                          v-if="group.status"
+                          v-if="group.status && group.status !== 'connected'"
                           class="proto-dot"
                           :data-tone="sessionStatusTone(group.status)"
                           aria-hidden="true"
@@ -361,7 +373,7 @@
                           <span class="protocol-symbol">
                             <SessionIcon :kind="group.protocol" />
                             <span
-                              v-if="group.status"
+                              v-if="group.status && group.status !== 'connected'"
                               class="proto-dot"
                               :data-tone="sessionStatusTone(group.status)"
                               aria-hidden="true"
@@ -416,24 +428,27 @@
                                   {{ describeRoute(conn, hostRecords, secrets) }}
                                 </p>
                               </div>
-                              <div class="flex shrink-0 items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  class="h-6 px-2 text-xs"
-                                  @click="
-                                    handleProtocolClick(
-                                      host,
-                                      conn,
-                                      `host-picker-${host.id}-${group.protocol}`,
-                                      true,
-                                    )
-                                  "
-                                >
-                                  {{ $t('home.newSession') }}
-                                </Button>
-                              </div>
+                              <Button
+                                v-if="
+                                  openSessionsForConnection(host, conn, {
+                                    allHosts: hostRecords,
+                                    secrets,
+                                  }).length === 0
+                                "
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                class="h-6 shrink-0 px-2 text-xs"
+                                @click="
+                                  handleProtocolClick(
+                                    host,
+                                    conn,
+                                    `host-picker-${host.id}-${group.protocol}`,
+                                  )
+                                "
+                              >
+                                {{ $t(conn.repairIssue ? 'common.edit' : 'desktop.connect') }}
+                              </Button>
                             </div>
                             <!-- Keep failed and disconnected tabs reachable for diagnostics and retry. -->
                             <div
@@ -464,16 +479,29 @@
                       </PopoverContent>
                     </Popover>
                   </template>
-                  <Button
-                    v-if="!groups.length && !host.connections.length"
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    class="text-xs text-muted-foreground"
-                    @click="openHostDialog(`host-detail-${host.id}`, host)"
-                  >
-                    {{ $t('home.noConnections') }}
-                  </Button>
+                  <DropdownMenu v-if="!host.connections.length">
+                    <DropdownMenuTrigger as-child>
+                      <Button
+                        :id="'host-connect-' + host.id"
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                      >
+                        <Plus :size="14" aria-hidden="true" />{{ $t('home.addConnection') }}
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent>
+                      <DropdownMenuItem
+                        v-for="protocol in protocolOrder"
+                        :key="protocol"
+                        @select="
+                          openHostDialog('host-connect-' + host.id, host, { addProtocol: protocol })
+                        "
+                      >
+                        {{ protocol.toUpperCase() }}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                   <span v-else-if="!groups.length" class="truncate text-muted-foreground">{{
                     $t('hostLibrary.desktopOnly')
                   }}</span>
@@ -556,32 +584,17 @@
                     </small>
                   </span>
                 </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button
-                      :id="`keychain-actions-${secret.id}`"
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      :aria-label="$t('home.keyActions', { name: secret.name })"
-                    >
-                      <Ellipsis :size="17" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      @select="openKeyDialog(`keychain-actions-${secret.id}`, secret)"
-                    >
-                      {{ $t('ssh.operations.edit') }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      class="text-destructive-text"
-                      @select="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
-                    >
-                      {{ $t('common.remove') }}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <Button
+                  :id="`keychain-actions-${secret.id}`"
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  :aria-label="$t('home.removeNamedKeychain', { name: secret.name })"
+                  :title="$t('home.removeKeychain')"
+                  @click="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
+                >
+                  <Trash2 :size="15" aria-hidden="true" />
+                </Button>
               </li>
             </ul>
             <p v-if="loading && !secrets.length" class="empty-row subtle" role="status">
@@ -646,32 +659,17 @@
                     </small>
                   </span>
                 </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button
-                      :id="`keychain-actions-${secret.id}`"
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      :aria-label="$t('home.keyActions', { name: secret.name })"
-                    >
-                      <Ellipsis :size="17" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      @select="openKeyDialog(`keychain-actions-${secret.id}`, secret)"
-                    >
-                      {{ $t('ssh.operations.edit') }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      class="text-destructive-text"
-                      @select="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
-                    >
-                      {{ $t('common.remove') }}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <Button
+                  :id="`keychain-actions-${secret.id}`"
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  :aria-label="$t('home.removeNamedKeychain', { name: secret.name })"
+                  :title="$t('home.removeKeychain')"
+                  @click="requestRemoval(`keychain-actions-${secret.id}`, { key: secret })"
+                >
+                  <Trash2 :size="15" aria-hidden="true" />
+                </Button>
               </li>
             </ul>
             <p v-if="loading && !secrets.length" class="empty-row subtle" role="status">
@@ -685,6 +683,12 @@
       </Transition>
     </div>
 
+    <MonitorPicker
+      v-if="monitorHostId"
+      :host-id="monitorHostId"
+      @close="closeMonitorPicker"
+      @select="showMonitoring"
+    />
     <HostEditorDialog ref="hostDialog" @close-auto-focus="restoreDialogFocus($event, 'host')" />
     <MoveConnectionDialog ref="moveDialog" @close-auto-focus="restoreDialogFocus($event, 'move')" />
     <KeychainDialog ref="keyDialog" @close-auto-focus="restoreDialogFocus($event, 'keychain')" />
@@ -694,38 +698,6 @@
       @imported="count => reportTransfer('hostLibrary.imported', count)"
     />
     <ForwardingDialog ref="forwarding" />
-
-    <!-- SSH tunnel prerequisite prompt (never falls back to direct!) -->
-    <Dialog :open="Boolean(tunnelPrompt)" @update:open="val => !val && (tunnelPrompt = null)">
-      <DialogContent class="sm:max-w-md" :aria-describedby="undefined">
-        <DialogHeader>
-          <DialogTitle>{{ $t('home.tunnelNeedsSshTitle') }}</DialogTitle>
-        </DialogHeader>
-        <p v-if="tunnelPrompt" class="text-sm text-muted-foreground">
-          {{
-            $t('home.tunnelNeedsSshBody', {
-              desktop: tunnelPrompt.host.name,
-              port: tunnelPrompt.connection.port,
-              ssh: tunnelPrompt.sshHost
-                ? `${tunnelPrompt.sshHost.name} (${tunnelPrompt.sshConnection?.username || tunnelPrompt.sshConnection?.label || 'SSH'})`
-                : tunnelPrompt.connection.desktopSshConnectionId,
-            })
-          }}
-        </p>
-        <DialogFooter class="gap-2">
-          <Button type="button" variant="outline" @click="tunnelPrompt = null">
-            {{ $t('dialogOps.cancel') }}
-          </Button>
-          <Button
-            v-if="tunnelPrompt?.sshHost && tunnelPrompt?.sshConnection"
-            type="button"
-            @click="connectRequiredSshTunnel"
-          >
-            {{ $t('home.connectSshAndDesktop') }}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
 
     <DestructiveConfirmDialog
       :open="!!pending"
@@ -774,8 +746,9 @@
 </template>
 
 <script setup lang="ts">
+import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
 import SessionIcon from '@/components/terminal/session-icon.vue';
-import { savedSshTarget, matchesSshTarget } from '@/common/hosts';
+import { useWorkspaceTabs } from '@/components/terminal/workspaceTabs';
 import {
   Check,
   ChevronDown,
@@ -791,10 +764,12 @@ import {
   Search,
   Server,
   Star,
+  Trash2,
 } from 'lucide-vue-next';
 import { storeToRefs } from 'pinia';
 import { toast } from 'vue-sonner';
 import { useElementSize, useMediaQuery } from '@vueuse/core';
+import MonitorPicker from '@/views/monitoring/monitor-picker.vue';
 import HostCard from './host-card.vue';
 import {
   connectionAccount,
@@ -814,18 +789,11 @@ import {
   localShellsFailed,
   refreshLocalShells,
 } from '@/common/localShells';
-import { launchSavedConnection } from '@/common/sessionLauncher';
+import { openSessionsForConnection } from '@/common/sessionLauncher';
 import { WindowControls } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -862,6 +830,7 @@ import MoveConnectionDialog from './move-connection-dialog.vue';
 const app = useAppStore();
 const isPageActive = useRouteActive();
 const compactHome = useMediaQuery('(max-width: 620px)');
+const { dockOpen, closeDock } = useAssistantWorkspace();
 const rightPane = useShellRightPane();
 const syncHomeRightPane = () => {
   if (!rightPane || !isPageActive.value) return;
@@ -887,7 +856,22 @@ onBeforeUnmount(() => rightPane?.resetConfig('home'));
 
 const hostStore = useConnectionStore();
 const monitoring = useMonitoringStore();
-const toggleHostWatch = (connectionId: string) => monitoring.toggleWatch(connectionId);
+const monitorHostId = ref('');
+const closeMonitorPicker = async () => {
+  const id = monitorHostId.value;
+  monitorHostId.value = '';
+  await nextTick();
+  document.getElementById('host-actions-' + id)?.focus();
+};
+const showMonitoring = (ids: string[]) => {
+  monitoring.startWatching(ids);
+  void router.push({ name: 'Monitoring' });
+};
+const monitorHost = (host: HostRecord) => {
+  const ssh = sshConnections(host);
+  if (ssh.length === 1) showMonitoring([ssh[0].id]);
+  else monitorHostId.value = host.id;
+};
 const keyStore = useSecretStore();
 const sessionStore = useSessionStore();
 const { hostRecords } = storeToRefs(hostStore);
@@ -925,13 +909,6 @@ type Removal = { host: HostRecord } | { key: Secret };
 type HomeDialog = 'move' | 'host' | 'keychain' | 'remove' | 'transfer';
 const pending = ref<Removal>();
 const dialogOpeners: Partial<Record<HomeDialog, string>> = {};
-const tunnelPrompt = ref<{
-  host: HostRecord;
-  connection: ConnectionRecord;
-  sshHost?: HostRecord;
-  sshConnection?: ConnectionRecord;
-} | null>(null);
-
 const importDialog = useTemplateRef<InstanceType<typeof HostImportDialog>>('importDialog');
 const exporting = ref(false);
 const transferStatus = ref('');
@@ -1014,7 +991,8 @@ const environmentLabel = (env: string) => {
   return env;
 };
 
-const firstSshConnection = (host: HostRecord) => host.connections.find(c => c.protocol === 'ssh');
+const sshConnections = (host: HostRecord) => host.connections.filter(c => c.protocol === 'ssh');
+const firstSshConnection = (host: HostRecord) => sshConnections(host)[0];
 
 const sessionsByConnection = computed(() => {
   const byId = new Map<string, WorkspaceSession[]>();
@@ -1100,62 +1078,13 @@ const focusRunningSession = async (sessionId: string) => {
   await router.push({ name: 'Terminal' });
 };
 
-const handleProtocolClick = async (
-  host: HostRecord,
-  conn: ConnectionRecord,
-  opener: string,
-  newSession = false,
-) => {
-  const result = launchSavedConnection(host, conn, {
-    newSession,
-    allHosts: hostRecords.value,
-    secrets: secrets.value,
-  });
-  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
-    await router.push({ name: 'Terminal' });
-  } else if (result.kind === 'repair_required') {
+const { openSavedConnection } = useWorkspaceTabs();
+const handleProtocolClick = (host: HostRecord, conn: ConnectionRecord, opener: string) => {
+  if (conn.repairIssue) {
     openHostDialog(opener, host, { expandConnectionId: conn.id });
-  } else if (result.kind === 'ssh_tunnel_required') {
-    tunnelPrompt.value = {
-      host: result.host,
-      connection: result.connection,
-      sshHost: result.sshHost,
-      sshConnection: result.sshConnection,
-    };
-  } else if (result.kind === 'limit_reached') {
-    toast.error(t('sessions.limit'));
+    return;
   }
-};
-
-const connectRequiredSshTunnel = async () => {
-  const req = tunnelPrompt.value;
-  if (!req?.sshHost || !req.sshConnection) return;
-  tunnelPrompt.value = null;
-  const via = savedSshTarget(req.sshHost, req.sshConnection, hostRecords.value, secrets.value);
-  const active = sessionStore.sshSessions.find(
-    s => matchesSshTarget(s, via) && (s.status === 'connected' || s.status === 'connecting'),
-  );
-  const sshLaunch = active
-    ? { kind: 'focused' as const, sessionId: active.id }
-    : launchSavedConnection(req.sshHost, req.sshConnection, {
-        allHosts: hostRecords.value,
-        secrets: secrets.value,
-        newSession: true,
-      });
-  if (sshLaunch.kind === 'repair_required')
-    return toast.error(t('home.repairHelp', { issue: sshLaunch.issue }));
-  if (sshLaunch.kind !== 'opened' && sshLaunch.kind !== 'focused')
-    return toast.error(t('sessions.limit'));
-  const desktop = launchSavedConnection(req.host, req.connection, {
-    allHosts: hostRecords.value,
-    secrets: secrets.value,
-    sshSessionId: sshLaunch.sessionId,
-    splitFrom: { paneId: sshLaunch.sessionId, direction: 'side' },
-    allowPendingTunnel: true,
-  });
-  if (desktop.kind === 'limit_reached') toast.error(t('sessions.limit'));
-  else if (desktop.kind === 'ssh_tunnel_required') toast.error(t('desktop.errors.VNC_SSH'));
-  await router.push({ name: 'Terminal' });
+  openSavedConnection(host, conn);
 };
 
 // Keep one search result per host, including matches in any saved connection.
@@ -1323,7 +1252,12 @@ const resetHostScroll = () => {
 watch([query, filter, virtualized], resetHostScroll);
 
 const toggleKeychains = async (event?: MouseEvent) => {
-  app.keychainsCollapsed = !app.keychainsCollapsed;
+  if (dockOpen.value) {
+    closeDock();
+    app.keychainsCollapsed = false;
+  } else {
+    app.keychainsCollapsed = !app.keychainsCollapsed;
+  }
   await nextTick();
   const keyboardActivation = !event || event.detail === 0;
   if (app.keychainsCollapsed) {
@@ -1357,14 +1291,19 @@ const openHostDialog = (
   hostDialog.value?.open(host, options);
 };
 
+let returnToMonitoring = false;
 const openRequestedHost = () => {
   if (route.name !== 'Home') return;
   if (route.query.addHost === '1') {
-    openHostDialog('home-add-item');
+    returnToMonitoring = route.query.from === 'monitoring';
+    openHostDialog('home-add-item', undefined, {
+      addProtocol: route.query.addProtocol === 'ssh' ? 'ssh' : undefined,
+    });
     void router.replace({ name: 'Home' });
   } else if (typeof route.query.editHost === 'string') {
     const target = hostStore.findHostById(route.query.editHost);
     if (target) {
+      returnToMonitoring = route.query.from === 'monitoring';
       openHostDialog('home-add-item', target, {
         expandConnectionId: typeof route.query.conn === 'string' ? route.query.conn : undefined,
         addProtocol:
@@ -1388,6 +1327,13 @@ const openKeyDialog = (opener: string, key?: Secret) => {
 
 const restoreDialogFocus = (event: Event, dialog: HomeDialog) => {
   event.preventDefault();
+  if (dialog === 'host' && returnToMonitoring) {
+    returnToMonitoring = false;
+    if (route.name === 'Home') {
+      void router.replace({ name: 'Monitoring' });
+      return;
+    }
+  }
   const opener = dialogOpeners[dialog];
   const fallback = 'home-add-item';
   const target = document.getElementById(opener ?? fallback) ?? document.getElementById(fallback);
@@ -1727,13 +1673,8 @@ onMounted(load);
   bottom: -2px;
   box-shadow: 0 0 0 1.5px hsl(var(--surface));
 }
-.protocol-btn[data-session-status='connected'] {
+.protocol-btn[data-session-status='connected'] .protocol-symbol {
   color: hsl(var(--status-success));
-  border-color: hsl(var(--status-success) / 0.4);
-  background: hsl(var(--status-success) / 0.06);
-}
-.protocol-btn[data-session-status='connected']:hover {
-  background: hsl(var(--status-success) / 0.14);
 }
 .protocol-btn[data-session-status='connecting'] .proto-dot {
   background: hsl(var(--primary-text));
@@ -1750,13 +1691,11 @@ onMounted(load);
     padding-inline: 5px;
   }
 }
-@container (max-width: 214px) {
-  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn svg,
-  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-symbol:not(:has(.proto-dot)) {
-    display: none;
-  }
-  .protocol-symbol .proto-dot {
-    position: static;
+@container (max-width: 224px) {
+  .protocol-actions:has(> .protocol-btn:nth-child(3)) .protocol-btn {
+    padding-inline: 3px;
+    gap: 2px;
+    font-size: 11px;
   }
 }
 .host-grid.touch .card-actions button {
@@ -1864,11 +1803,6 @@ onMounted(load);
   }
 }
 
-:global(.app-shell:not([data-touch]) .app-main-bar:has(.session-tabs) .home-actions .search) {
-  flex: none;
-  width: clamp(90px, calc(100cqw - 552px), 220px);
-  min-width: 0;
-}
 @container main-bar (max-width: 500px) {
   :global(.app-shell:not([data-touch]) .home-actions .search) {
     flex: none;

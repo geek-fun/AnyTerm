@@ -9,7 +9,7 @@ import {
   type TerminalShortcuts,
 } from '@/common/terminalShortcuts';
 export type ShellSettings = {
-  mode: 'auto' | 'off' | 'bash' | 'zsh' | 'fish' | 'pwsh';
+  mode: 'auto' | 'passive' | 'off' | 'bash' | 'zsh' | 'fish' | 'pwsh';
   highlight?: boolean;
   follow: boolean;
   discover: boolean;
@@ -28,8 +28,6 @@ export const useAppStore = defineStore('app', {
       terminalSchemes: { light: 'default', dark: 'default' } as Record<SchemeMode, string>,
       terminalShortcuts: {} as Partial<TerminalShortcuts>,
       keychainsCollapsed: false,
-      updateChecksEnabled: false,
-      updateDiagnosticsEnabled: false,
       themeType: 0, // 0 auto, 1: dark, 2: light
       languageType: 'auto', // 0: auto, 1: zhCN, 2: enUS
       languageName: 'zhCN', // zhCN || enUS
@@ -49,12 +47,6 @@ export const useAppStore = defineStore('app', {
       if (Number.isInteger(lines) && lines >= 0 && lines <= MAX_SCROLLBACK) {
         this.terminalScrollback = lines;
       }
-    },
-    setUpdateChecksEnabled(enabled: boolean) {
-      this.updateChecksEnabled = enabled;
-    },
-    setUpdateDiagnosticsEnabled(enabled: boolean) {
-      this.updateDiagnosticsEnabled = enabled;
     },
     setThemeType(args: number) {
       this.themeType = args;
@@ -86,8 +78,6 @@ export const useAppStore = defineStore('app', {
       'themeType',
       'languageType',
       'languageName',
-      'updateChecksEnabled',
-      'updateDiagnosticsEnabled',
     ],
     storage: localStorage,
     afterHydrate: ({ store }) => {

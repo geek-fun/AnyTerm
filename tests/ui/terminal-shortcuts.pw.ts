@@ -1,3 +1,4 @@
+import { chooseCommand, paletteTrigger } from './palette';
 import { focusStep } from './keyboard';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
@@ -116,12 +117,12 @@ test('keeps shell input, composition, modes, and repeat separate from app shortc
     isComposing: true,
   });
   expect(await argsFor(page, 'local_open')).toHaveLength(0);
-  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  await chooseCommand(page, 'Keyboard shortcuts');
   await page.keyboard.press(platformTab('T'));
   await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
   expect(await argsFor(page, 'local_open')).toHaveLength(0);
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Keyboard shortcuts' })).toBeFocused();
+  await expect(paletteTrigger(page)).toBeFocused();
 
   await page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control');
   if (process.platform !== 'darwin') await page.keyboard.down('Shift');
@@ -151,9 +152,14 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
-  const help = page.getByRole('button', { name: 'Keyboard shortcuts' });
+  // The global palette trigger exists before the workspace takes initial focus.
+  await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
+  const help = paletteTrigger(page);
   await help.focus();
+  await expect(help).toBeFocused();
   await page.keyboard.press('Space');
+  await page.locator('#command-palette-query').fill('keyboard shortcuts');
+  await page.keyboard.press('Enter');
   const reference = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   await expect(reference).toBeVisible();
   await expect(reference.locator('dl > div').filter({ hasText: 'Find in terminal' })).toContainText(
@@ -200,7 +206,7 @@ test('preserves upgraded overrides and edits, removes, and resets bindings from 
   await page.getByRole('option', { name: '简体中文' }).click();
   await page.getByRole('link', { name: '主机', exact: true }).click();
   await page.getByRole('button', { name: '连接 Example host' }).click();
-  await page.getByRole('button', { name: '键盘快捷键' }).click();
+  await chooseCommand(page, '键盘快捷键');
   await expect(page.getByRole('dialog', { name: '键盘快捷键' })).toContainText('粘贴到终端');
 });
 
@@ -323,7 +329,7 @@ test('uses Windows and Linux combinations with a non-US key layout', async ({ pa
     .poll(() => argsFor(page, 'local_write'))
     .toEqual([{ data: '\x03', sessionId: expect.any(String) }]);
 
-  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  await chooseCommand(page, 'Keyboard shortcuts');
   await page.getByRole('button', { name: 'Edit shortcuts' }).click();
   const change = page.getByRole('button', { name: 'Change shortcut for Find in terminal' });
   await change.click();
@@ -336,7 +342,7 @@ test('uses Windows and Linux combinations with a non-US key layout', async ({ pa
       shiftKey: true,
     });
   await expect(change.locator('../..')).toContainText('Ctrl+Shift+Z');
-  await page.locator('.session-tab-select').click();
+  await chooseCommand(page, /^Switch to /);
   await terminal(page).focus();
   await terminal(page).dispatchEvent('keydown', {
     key: 'Z',

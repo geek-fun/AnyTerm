@@ -379,6 +379,23 @@ pub(crate) struct ResolvedProviderRuntime {
 }
 
 impl ResolvedProviderRuntime {
+    pub(crate) fn validate_chat_model(&self) -> Result<()> {
+        if !self.profile.enabled {
+            return Err("ASSISTANT_PROVIDER_REQUIRED");
+        }
+        let enabled = self
+            .profile
+            .models
+            .iter()
+            .any(|entry| entry.name == self.model && entry.enabled);
+        // Older profiles can have a selected model before their first model sync.
+        let legacy = self.profile.models.is_empty() && self.profile.selected_model == self.model;
+        if self.model.trim().is_empty() || (!enabled && !legacy) {
+            return Err("ASSISTANT_MODEL_REQUIRED");
+        }
+        Ok(())
+    }
+
     pub(crate) fn to_agent_settings_json(&self) -> Value {
         let mut settings = json!({
             "provider": self.profile.kind,
@@ -710,6 +727,18 @@ impl Storage {
             )
             .optional()
             .map_err(|_| DB_ERROR)
+    }
+
+    // Match the chat picker without retargeting legacy configuration and deletion operations.
+    fn runtime_default_provider(&self) -> Result<Option<StoredProviderRow>> {
+        let rows = self.read_provider_rows()?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        rows.into_iter()
+            .find(|row| row.enabled)
+            .map(Some)
+            .ok_or("ASSISTANT_PROVIDER_REQUIRED")
     }
 
     fn read_models_for_provider(
@@ -1375,6 +1404,13 @@ impl Storage {
             Some(ref m) if !m.trim().is_empty() => validate_model_name(m)?,
             _ => existing.selected_model.clone(),
         };
+        if self
+            .read_models_for_provider(provider_id, &existing.kind)?
+            .iter()
+            .any(|entry| entry.name == next_model && !entry.enabled)
+        {
+            return Err("ASSISTANT_MODEL_REQUIRED");
+        }
         self.db
             .execute("UPDATE assistant_providers SET is_default = 0", [])
             .map_err(|_| DB_ERROR)?;
@@ -1539,7 +1575,7 @@ impl Storage {
             let fallback: String = self
                 .db
                 .query_row(
-                    "SELECT name FROM assistant_models WHERE provider_id = ?1 ORDER BY enabled DESC, name ASC LIMIT 1",
+                    "SELECT name FROM assistant_models WHERE provider_id = ?1 AND enabled = 1 ORDER BY name ASC LIMIT 1",
                     [provider_id],
                     |r| r.get(0),
                 )
@@ -1660,7 +1696,7 @@ impl Storage {
     ) -> Result<Option<ResolvedProviderRuntime>> {
         let row = match provider_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => self.read_provider_by_id(id)?,
-            None => match self.read_default_provider_row()? {
+            None => match self.runtime_default_provider()? {
                 Some(r) => Some(r),
                 None => match self.try_migrate_legacy_provider(legacy, true)? {
                     Some(LegacyMigration::Migrated(r, _)) => Some(r),
@@ -1740,7 +1776,7 @@ impl Storage {
     ) -> Result<Option<ResolvedProviderRuntime>> {
         let row = match provider_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => self.read_provider_by_id(id)?,
-            None => match self.read_default_provider_row()? {
+            None => match self.runtime_default_provider()? {
                 Some(r) => Some(r),
                 None => match self.try_migrate_legacy_provider(legacy, false)? {
                     Some(LegacyMigration::Migrated(r, _)) => Some(r),

@@ -8,8 +8,7 @@ test('keyboard-interactive keeps the full round together and submits a saved cod
   await page.setViewportSize({ width: 520, height: 530 });
   await page.addInitScript(installDesktopFixture, { sshAuthentication: 'keyboardInteractive' });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const hostDialog = page.getByRole('dialog', { name: 'Edit host' });
   await hostDialog.getByLabel('Authentication').click();
   await page.getByRole('option', { name: 'Keyboard-interactive' }).click();
@@ -90,8 +89,7 @@ test('the host editor can choose an agent identity or pick a private key path', 
 }) => {
   await page.addInitScript(installDesktopFixture, {});
   await page.goto('/');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit host' });
   await expect(dialog.getByLabel('Authentication')).toHaveText('Password');
   await dialog.getByLabel('Authentication').click();
@@ -163,8 +161,7 @@ test('macOS explains a failed SSH test and keeps authentication errors distinct'
 }) => {
   await page.addInitScript(installDesktopFixture, { platform: 'macos' });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   const run = editor.getByRole('button', { name: 'Test SSH', exact: true });
   const alert = editor.getByRole('alert');

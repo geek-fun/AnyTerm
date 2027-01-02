@@ -16,29 +16,27 @@
       <form id="provider-editor-form" class="grid min-w-0 gap-4" @submit.prevent="submit">
         <div v-if="!editing" class="grid gap-1.5">
           <Label for="provider-preset">{{ $t('assistant.provider') }}</Label>
-          <select
-            id="provider-preset"
-            v-model="kind"
-            class="ui-field provider-select"
-            :disabled="busy"
-            @change="applyPreset(kind)"
-          >
-            <optgroup :label="$t('assistant.presetCloud')">
-              <option v-for="preset in cloudPresets" :key="preset.kind" :value="preset.kind">
-                {{ preset.label }}
-              </option>
-            </optgroup>
-            <optgroup :label="$t('assistant.presetLocal')">
-              <option v-for="preset in localPresets" :key="preset.kind" :value="preset.kind">
-                {{ preset.label }}
-              </option>
-            </optgroup>
-            <optgroup :label="$t('assistant.presetCustom')">
-              <option v-for="preset in customPresets" :key="preset.kind" :value="preset.kind">
-                {{ preset.label }}
-              </option>
-            </optgroup>
-          </select>
+          <Select :model-value="kind" :disabled="busy" @update:model-value="changePreset">
+            <SelectTrigger id="provider-preset">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup v-for="group in presetGroups" :key="group.label">
+                <SelectLabel>{{ $t(group.label) }}</SelectLabel>
+                <SelectItem
+                  v-for="preset in group.items"
+                  :key="preset.kind"
+                  :value="preset.kind"
+                  :text-value="preset.label"
+                >
+                  <span class="flex min-w-0 items-center gap-2">
+                    <ProviderIcon :kind="preset.kind" />
+                    <span class="truncate">{{ preset.label }}</span>
+                  </span>
+                </SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </div>
 
         <div class="grid gap-1.5">
@@ -439,6 +437,7 @@
 <script setup lang="ts">
 import { ChevronDown, Eye, EyeOff, Plus, X } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
+import { ProviderIcon } from '@/components/assistant';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -451,6 +450,15 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
   assistantErrorKey,
   errorCategoryKey,
@@ -509,13 +517,19 @@ const busy = computed(() => saving.value || testing.value);
 const error = ref('');
 const testResult = ref<ConnectionTestResult | null>(null);
 
-const cloudPresets = computed(() => providerPresets.filter(p => p.group === 'cloud'));
-const localPresets = computed(() => providerPresets.filter(p => p.group === 'local'));
-const customPresets = computed(() => providerPresets.filter(p => p.group === 'custom'));
+const presetGroups = [
+  { label: 'assistant.presetCloud', items: providerPresets.filter(p => p.group === 'cloud') },
+  { label: 'assistant.presetLocal', items: providerPresets.filter(p => p.group === 'local') },
+  { label: 'assistant.presetCustom', items: providerPresets.filter(p => p.group === 'custom') },
+] as const;
 const activePreset = computed(() => getPreset(kind.value));
-const showApiKeyField = computed(
-  () => activePreset.value.requiresApiKey || authStyle.value !== 'none',
-);
+const showApiKeyField = computed(() => authStyle.value !== 'none');
+watch(showApiKeyField, show => {
+  if (!show) {
+    apiKey.value = '';
+    showApiKey.value = false;
+  }
+});
 
 const proxyOptions = computed(() => [
   { id: 'none', label: t('assistant.proxyNone') },
@@ -524,22 +538,7 @@ const proxyOptions = computed(() => [
 ]);
 
 const applyPreset = (nextKind: string) => {
-  const preset = getPreset(nextKind);
-  kind.value = preset.kind;
-  name.value = preset.label;
-  apiCompatibility.value = preset.apiCompatibility;
-  apiStyle.value = preset.apiStyle;
-  authStyle.value = preset.authStyle;
-  baseUrl.value = preset.defaultBaseUrl;
-  selectedModel.value = preset.defaultModel;
-  modelsUrl.value = '';
-  error.value = '';
-  testResult.value = null;
-  advancedOpen.value = preset.group === 'custom' || preset.kind === 'azure-openai';
-};
-
-const openCreate = () => {
-  editingId.value = null;
+  // A preset starts a new draft. Never transfer credentials or network overrides.
   hasSavedKey.value = false;
   hasSavedProxyPassword.value = false;
   clearProxyPassword.value = false;
@@ -555,6 +554,26 @@ const openCreate = () => {
   savedHeaderNames.value = [];
   editingHeaders.value = false;
   headerRows.value = [];
+  const preset = getPreset(nextKind);
+  kind.value = preset.kind;
+  name.value = preset.label;
+  apiCompatibility.value = preset.apiCompatibility;
+  apiStyle.value = preset.apiStyle;
+  authStyle.value = preset.authStyle;
+  baseUrl.value = preset.defaultBaseUrl;
+  selectedModel.value = preset.defaultModel;
+  modelsUrl.value = '';
+  error.value = '';
+  testResult.value = null;
+  advancedOpen.value = preset.group === 'custom' || preset.kind === 'azure-openai';
+};
+
+const changePreset = (value: unknown) => {
+  if (typeof value === 'string' && value !== kind.value) applyPreset(value);
+};
+
+const openCreate = () => {
+  editingId.value = null;
   applyPreset('openai');
   open.value = true;
 };
@@ -664,22 +683,36 @@ const buildPayload = (): SaveAssistantProviderInput => {
     contextWindowOverride: parseOptionalInt(contextWindowOverride.value),
     maxOutputTokens: parseOptionalInt(maxOutputTokens.value),
     selectedModel: selectedModel.value.trim() || null,
-    apiKey: apiKey.value.trim() || null,
+    apiKey: showApiKeyField.value ? apiKey.value.trim() || null : null,
+    clearApiKey: !showApiKeyField.value && hasSavedKey.value,
     customHeaders,
   };
 };
+
+let testRevision = 0;
+watch(
+  [open, buildPayload],
+  () => {
+    ++testRevision;
+    testResult.value = null;
+    testing.value = false;
+  },
+  { flush: 'sync' },
+);
 
 const runTest = async () => {
   if (busy.value) return;
   error.value = '';
   testResult.value = null;
+  const revision = ++testRevision;
   testing.value = true;
   try {
-    testResult.value = await testAssistantProvider(buildPayload());
+    const result = await testAssistantProvider(buildPayload());
+    if (revision === testRevision) testResult.value = result;
   } catch (failure) {
-    error.value = assistantErrorKey(failure);
+    if (revision === testRevision) error.value = assistantErrorKey(failure);
   } finally {
-    testing.value = false;
+    if (revision === testRevision) testing.value = false;
   }
 };
 

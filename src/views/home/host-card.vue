@@ -96,7 +96,8 @@ const metadata = computed(() =>
           class="host-status"
           :data-status="status || 'idle'"
           :data-tone="sessionStatusTone(status)"
-          >{{ statusText }}</span
+          :title="statusText"
+          ><span :class="{ 'sr-only': status === 'connected' }">{{ statusText }}</span></span
         >
       </div>
       <button

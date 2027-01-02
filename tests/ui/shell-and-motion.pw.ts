@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { focusStep } from './keyboard';
 import { expect, test } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
@@ -20,7 +21,7 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   expect(shellActionsBox.x + shellActionsBox.width).toBeGreaterThan(barBox.x + barBox.width - 24);
   await expect(
     shellActions.getByRole('button', { name: 'Local terminal', exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(
     shellActions.getByRole('button', { name: 'Command palette', exact: true }),
   ).toBeVisible();
@@ -65,6 +66,7 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   await expect(page.locator('.session-tabs')).toBeVisible();
   expect((await bar.boundingBox())?.height).toBe(40);
   expect((await bar.boundingBox())?.y).toBe(0);
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   const dockHeader = page.locator('.terminal-dock-header');
   await expect(dockHeader).toBeVisible();
   expect((await dockHeader.boundingBox())?.y).toBe(0);
@@ -76,7 +78,7 @@ test('navigation pages and open tabs share a unified 40px top bar and desktop ri
   await expect(status).toHaveText('Connected');
   await expect(status).toHaveCSS('width', '6px');
   await page.getByRole('button', { name: 'Hide Assistant panel' }).click();
-  await expect(status).not.toHaveCSS('width', '6px');
+  await expect(status).toHaveCSS('width', '6px');
   await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   await expect(status).toHaveCSS('width', '6px');
   await page.setViewportSize({ width: 900, height: 600 });
@@ -175,6 +177,7 @@ test('empty Home renders minimal landing state without redundant table headers o
   await expect(page.getByRole('heading', { name: 'No hosts yet', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add host', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import hosts', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add or transfer hosts' })).toHaveCount(0);
   await expect(page.locator('#home-hosts table')).toHaveCount(0);
   await expect(page.locator('#home-keychains ul.keychain-list')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Sessions', exact: true })).toHaveCount(0);
@@ -243,13 +246,15 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
   const settingsPill = page.locator('.settings-liquid-pill');
   await expect(settingsPill).toBeVisible();
   const initialTop = await settingsPill.evaluate(el => el.getBoundingClientRect().top);
-  await page
+  const terminal = page
     .locator('.settings-sidebar')
-    .getByRole('link', { name: 'Terminal settings', exact: true })
-    .click();
+    .getByRole('link', { name: 'Terminal settings', exact: true });
+  await terminal.click();
+  const destination = await terminal.evaluate(el => el.getBoundingClientRect().top);
+  expect(destination).toBeGreaterThan(initialTop);
   await expect
     .poll(() => settingsPill.evaluate(el => el.getBoundingClientRect().top))
-    .toBeGreaterThan(initialTop + 40);
+    .toBeCloseTo(destination, 0);
 
   // Agents segmented control liquid pill glides horizontally
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
@@ -288,8 +293,7 @@ test('liquid indicators glide smoothly across nav, settings, tabs, and segmented
   const initialTabLeft = await page
     .locator('.session-tab-liquid-pill')
     .evaluate(el => el.getBoundingClientRect().left);
-  await page.getByRole('button', { name: 'Local terminal', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Default shell', exact: true }).click();
+  await chooseCommand(page, 'Open local terminal');
   await expect
     .poll(() =>
       page.locator('.session-tab-liquid-pill').evaluate(el => el.getBoundingClientRect().left),

@@ -15,7 +15,7 @@ pub(crate) struct Multiplexer {
     attached: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Shell {
     Bash,
@@ -136,12 +136,68 @@ pub(crate) async fn attach(
 }
 
 fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+    // Fish also interprets double backslashes inside single quotes. Quote
+    // each backslash outside the string so all three login shells agree.
+    let mut quoted = String::from("'");
+    for ch in value.chars() {
+        match ch {
+            '\'' => quoted.push_str("'\\''"),
+            '\\' => quoted.push_str("'\\\\'"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
-// Only used when an operator explicitly selects a shell. No commands are typed into
-// an existing PTY or appended to startup files. Escape literal backslashes before OSC 633 decoding.
-pub(crate) fn launch(shell: Shell, nonce: uuid::Uuid) -> String {
+// Ask the account's actual command interpreter for its version. A configured
+// path alone can name a wrapper or an incompatible shell. Never interpolate
+// server output into a launch command.
+const DETECT: &str = r#"echo "AnyTerm|$SHELL|$BASH_VERSION|$ZSH_VERSION|$version|$PSHOME""#;
+
+fn detected_shell(report: &str) -> Option<Shell> {
+    let fields: Vec<_> = report.split('|').collect();
+    let ["AnyTerm", path, bash, zsh, fish, ps_home] = fields.as_slice() else {
+        return None;
+    };
+    if report.chars().any(char::is_control) {
+        return None;
+    }
+    let version = |text: &str| {
+        let mut parts = text.split('.');
+        Some((
+            parts.next()?.parse::<u16>().ok()?,
+            parts.next()?.parse::<u16>().ok()?,
+        ))
+    };
+    match path.rsplit('/').next()? {
+        "bash" if version(bash)? >= (4, 4) => Some(Shell::Bash),
+        "zsh" if version(zsh)? >= (5, 0) => Some(Shell::Zsh),
+        "fish" if version(fish)? >= (3, 0) => Some(Shell::Fish),
+        "" | "pwsh"
+            if ps_home
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+                .ends_with("/powershell/7") =>
+        {
+            Some(Shell::Pwsh)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) async fn detect(handle: &Handle<ForwardingHandler>) -> Option<Shell> {
+    let report = tokio::time::timeout(
+        Duration::from_millis(1500),
+        crate::host_system::query(handle, DETECT),
+    )
+    .await
+    .ok()??;
+    detected_shell(&report)
+}
+
+// No commands are typed into an existing PTY or appended to startup files.
+pub(crate) fn launch(shell: Shell, nonce: uuid::Uuid, automatic: bool) -> String {
     let bind = |script: &str| {
         script.replace(
             "AnyTermIdentity=",
@@ -168,7 +224,26 @@ fi
 PS1+='\[\e]133;B\a\]'
 PS0=$'\e]133;C\a'"${PS0-}"
 "#;
-            let script = format!("exec bash --rcfile <(printf %s {}) -i", quote(&bind(init)));
+            // --rcfile and --login are mutually exclusive in Bash. Respect
+            // login profile precedence and let the profile decide about .bashrc.
+            let init = if automatic {
+                init.replace(
+                    "[[ ! -r ~/.bashrc ]] || source ~/.bashrc",
+                    r#"
+[[ ! -r /etc/profile ]] || source /etc/profile
+for __anyterm_profile in ~/.bash_profile ~/.bash_login ~/.profile; do
+  if [[ -r "$__anyterm_profile" ]]; then
+    source "$__anyterm_profile"
+    break
+  fi
+done
+unset __anyterm_profile
+"#,
+                )
+            } else {
+                init.to_owned()
+            };
+            let script = format!("exec bash --rcfile <(printf %s {}) -i", quote(&bind(&init)));
             format!("exec bash -c {}", quote(&script))
         }
         Shell::Zsh => {
@@ -200,7 +275,15 @@ export AT_ORIGINAL_ZDOTDIR="${ZDOTDIR:-$HOME}"
 export ZDOTDIR="$dir"
 zsh -i
 "#;
-            format!("exec sh -c {}", quote(&bind(script)))
+            let script = if automatic {
+                script.replace("zsh -i", r#"
+printf '%s\n' '[[ ! -r "$AT_ORIGINAL_ZDOTDIR/.zprofile" ]] || source "$AT_ORIGINAL_ZDOTDIR/.zprofile"' >"$dir/.zprofile"
+trap 'rm -f "$dir/.zprofile" "$dir/.zshrc"; rmdir "$dir"' EXIT
+zsh -il"#)
+            } else {
+                script.to_owned()
+            };
+            format!("exec sh -c {}", quote(&bind(&script)))
         }
         Shell::Pwsh => {
             // Preserve the profile's prompt and PSReadLine bindings in this process.
@@ -254,7 +337,8 @@ function fish_prompt
   printf '\033]133;B\007'
 end
 "#;
-            format!("exec fish -i -C {}", quote(&bind(script)))
+            let flags = if automatic { "-il" } else { "-i" };
+            format!("exec fish {flags} -C {}", quote(&bind(script)))
         }
     }
 }
@@ -294,15 +378,36 @@ pub(crate) fn notify_terminal_completion(
 mod tests {
     use super::*;
     #[test]
-    fn shell_reports_are_opt_in_and_process_local() {
+    fn automatic_detection_requires_an_unambiguous_supported_interpreter() {
+        for (report, expected) in [
+            ("AnyTerm|/bin/bash|5.2.15(1)-release|||", Some(Shell::Bash)),
+            ("AnyTerm|/bin/bash|4.4.0|||", Some(Shell::Bash)),
+            ("AnyTerm|/bin/zsh||5.9||", Some(Shell::Zsh)),
+            ("AnyTerm|/usr/bin/fish|||3.7.1|", Some(Shell::Fish)),
+            (
+                r"AnyTerm|||||C:\Program Files\PowerShell\7",
+                Some(Shell::Pwsh),
+            ),
+            ("AnyTerm|/bin/bash|3.2.57|||", None),
+            ("AnyTerm|/bin/sh|5.2|||", None),
+            ("AnyTerm|/bin/bash||||", None),
+            ("banner\nAnyTerm|/bin/bash|5.2|||", None),
+            ("AnyTerm|/bin/bash;echo bad|5.2|||", None),
+        ] {
+            assert_eq!(detected_shell(report), expected);
+        }
+    }
+
+    #[test]
+    fn shell_reports_are_process_local() {
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-            let script = launch(shell, uuid::Uuid::nil());
+            let script = launch(shell, uuid::Uuid::nil(), false);
             assert!(script.contains("P;AnyTermIdentity=00000000000000000000000000000000;"));
             assert!(script.contains("P;Cwd="));
             assert!(script.contains("id -un"));
             assert!(script.contains("[[:cntrl:]]"));
         }
-        let cmd = launch(Shell::Pwsh, uuid::Uuid::nil());
+        let cmd = launch(Shell::Pwsh, uuid::Uuid::nil(), false);
         let encoded = cmd
             .strip_prefix("pwsh -NoLogo -NoExit -EncodedCommand ")
             .unwrap();
@@ -374,8 +479,18 @@ mod tests {
             channel.exec(true, cmd).await.unwrap();
             channel
         }
+        let auto = detect(&handle).await.expect("supported login shell");
+        let mut channel = open(&handle, launch(auto, uuid::Uuid::nil(), true)).await;
+        let output = wait_for(&mut channel, "\x1b]133;B").await;
+        assert!(output.contains("P;AnyTermIdentity=00000000000000000000000000000000;"));
+        assert!(output.contains(";anytermtest\x07"));
+        assert!(output.contains("P;Cwd=/"));
+        channel.data(&b"cd /tmp\r"[..]).await.unwrap();
+        wait_for(&mut channel, "P;Cwd=/tmp\x07").await;
+        channel.close().await.unwrap();
+
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
-            let mut channel = open(&handle, launch(shell, uuid::Uuid::nil())).await;
+            let mut channel = open(&handle, launch(shell, uuid::Uuid::nil(), false)).await;
             let prompt = wait_for(&mut channel, "\x1b]133;B").await;
             assert!(prompt.contains("\x1b]133;A"), "{prompt:?}");
             assert!(prompt.contains("\x1b]633;P;AnyTermIdentity="));

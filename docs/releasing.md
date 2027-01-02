@@ -66,10 +66,12 @@ key and retire the affected key.
 ## Installed update check
 
 Use two consecutive updater-enabled releases with the same signing key. On macOS first,
-install v(N) from the DMG and open Settings → About. Confirm update checks are off by default.
-Enable diagnostics and update checks, verify the changelog for v(N+1), and install it.
-Quit and reopen if the app asks to restart, then confirm the version and check that the
-local `updates.log` contains the GitHub Releases request. Repeat after publishing v(N+1)
+install v(N) from the DMG and launch it. Confirm the main window checks for updates
+automatically. Opening a detached desktop window must not trigger another check.
+Use **View update** to review the changelog for v(N+1) in **Settings → About**. Confirm
+the app waits for **Install update** before downloading the installer. Restart if prompted,
+then verify the installed version and use **Check for updates** to confirm it is current.
+Repeat after publishing v(N+1)
 for both Windows installer types and Linux AppImage, deb, and RPM. System packages may
 ask for administrator approval.
 

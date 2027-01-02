@@ -2,8 +2,7 @@ import { sandboxed } from '@/composables/usePlatform';
 import { Channel, invoke, isTauri, Resource } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { defineStore } from 'pinia';
-import { computed, ref, watch } from 'vue';
-import { useAppStore } from './appStore';
+import { computed, ref } from 'vue';
 
 type Update = { rid: number; version: string; notes: string | null };
 type UpdateProgress = { phase: 'downloading'; percent: number | null } | { phase: 'installing' };
@@ -17,7 +16,6 @@ type Status =
   | 'restartFailed';
 
 export const useUpdateStore = defineStore('updates', () => {
-  const app = useAppStore();
   const supported = isTauri() && !sandboxed;
   const update = ref<Update | null>(null);
   const status = ref<Status>('idle');
@@ -25,49 +23,28 @@ export const useUpdateStore = defineStore('updates', () => {
   const installed = ref(false);
   const restarting = ref(false);
   const installing = computed(() => progress.value !== null);
-  let checking = false;
+  const checking = computed(() => status.value === 'checking');
 
   const releaseUpdate = (previous: Update | null) => {
     if (previous) void new Resource(previous.rid).close().catch(() => {});
   };
 
   const check = async () => {
-    if (!supported || !app.updateChecksEnabled || checking || installing.value || installed.value)
-      return;
-
-    checking = true;
+    if (!supported || checking.value || installing.value || installed.value) return;
     status.value = 'checking';
     try {
-      const available = await invoke<Update | null>('check_app_update', {
-        diagnostics: app.updateDiagnosticsEnabled,
-      });
-      if (!app.updateChecksEnabled) {
-        releaseUpdate(available);
-        return;
-      }
-
+      const available = await invoke<Update | null>('check_app_update');
       releaseUpdate(update.value);
       update.value = available;
       status.value = available ? 'idle' : 'upToDate';
     } catch (error) {
       const message = error instanceof Error ? error.message : error;
-      if (app.updateChecksEnabled) {
-        status.value = message === 'UPDATER_KEY_REQUIRED' ? 'unavailable' : 'checkFailed';
-      }
-    } finally {
-      checking = false;
+      status.value = message === 'UPDATER_KEY_REQUIRED' ? 'unavailable' : 'checkFailed';
     }
   };
 
   const install = async () => {
-    if (
-      !app.updateChecksEnabled ||
-      !update.value ||
-      checking ||
-      installing.value ||
-      installed.value
-    )
-      return;
+    if (!update.value || checking.value || installing.value || installed.value) return;
 
     status.value = 'idle';
     progress.value = { phase: 'downloading', percent: null };
@@ -101,23 +78,9 @@ export const useUpdateStore = defineStore('updates', () => {
     }
   };
 
-  watch(
-    () => app.updateChecksEnabled,
-    enabled => {
-      if (enabled) {
-        if (checking) status.value = 'checking';
-        else void check();
-      } else {
-        releaseUpdate(update.value);
-        update.value = null;
-        status.value = 'idle';
-      }
-    },
-    { immediate: true, flush: 'sync' },
-  );
-
   return {
     supported,
+    checking,
     update,
     status,
     progress,

@@ -20,10 +20,9 @@
               :stroke-dashoffset="dashOffset"
             />
           </svg>
-          <span class="context-ring-text">{{ usageLabel }}</span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" class="w-64 p-3">
+      <PopoverContent align="end" side="top" class="w-64 p-3">
         <div class="context-popover">
           <div class="context-popover-title">{{ $t('assistant.contextWindowTitle') }}</div>
           <dl class="context-popover-grid">
@@ -38,24 +37,25 @@
             <dt>{{ $t('assistant.autoCompactStatus') }}</dt>
             <dd>{{ $t(usage.autoCompact ? 'common.enabled' : 'common.disabled') }}</dd>
           </dl>
+          <Button
+            v-if="canCompact"
+            type="button"
+            size="sm"
+            variant="outline"
+            :disabled="!connected || busy"
+            @click="emit('compact')"
+          >
+            <Minimize2 :size="14" class="me-1.5" aria-hidden="true" />
+            {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
+          </Button>
         </div>
       </PopoverContent>
     </Popover>
-    <Button
-      v-if="usage && canCompact"
-      type="button"
-      size="sm"
-      variant="ghost"
-      class="h-6 px-2 text-xs"
-      :disabled="!connected || busy"
-      @click="emit('compact')"
-    >
-      {{ $t(compacting ? 'assistant.compacting' : 'assistant.compact') }}
-    </Button>
   </div>
 </template>
 
 <script setup lang="ts">
+import { Minimize2 } from 'lucide-vue-next';
 import { computed } from 'vue';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -103,26 +103,19 @@ const usageLabel = computed(() =>
 
 <style scoped>
 .context-indicator-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+  margin-inline-start: auto;
+  flex: none;
+  width: var(--action-size);
+  height: var(--action-size);
 }
 
 .context-ring-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  max-width: 100%;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  padding: 0 5px;
-  font-size: 11px;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
   color: hsl(var(--muted-foreground));
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
 }
 
 .context-ring-trigger:hover {
@@ -144,7 +137,7 @@ const usageLabel = computed(() =>
 
 .context-ring-track {
   fill: none;
-  stroke: hsl(var(--border));
+  stroke: hsl(var(--muted-foreground) / 0.38);
   stroke-width: 2.2;
 }
 
@@ -161,12 +154,6 @@ const usageLabel = computed(() =>
 
 .context-ring-fill[data-tone='danger'] {
   stroke: hsl(var(--destructive-text));
-}
-
-.context-ring-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .context-popover {

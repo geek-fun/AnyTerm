@@ -3,7 +3,6 @@ type Fixture = {
   setReview: (_items: unknown[]) => void;
   androidBack: () => void;
   calls: string[];
-  updateChecks: boolean[];
   setUpdate: (_update: { rid: number; version: string; notes: string } | null) => void;
   arguments: [string, unknown][];
   defer: (_command: string) => void;
@@ -40,6 +39,7 @@ declare global {
 
 export const installDesktopFixture = ({
   failInitialHostLoad = false,
+  deferStartupUpdate = false,
   assistant = false,
   directReviewTtl = 300000,
   assistantConfig = undefined as
@@ -280,7 +280,7 @@ export const installDesktopFixture = ({
     }
   };
   const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value));
-  if (initialHostRecords && initialHostRecords.length) {
+  if (initialHostRecords) {
     for (const item of initialHostRecords as FixtureHostRecord[]) {
       hostRecords.set(item.id, cloneJson(item));
     }
@@ -374,7 +374,6 @@ export const installDesktopFixture = ({
     ],
   ]);
   const calls: string[] = [];
-  const updateChecks: boolean[] = [];
   let update: { rid: number; version: string; notes: string } | null = null;
   const argumentsList: [string, unknown][] = [];
   const deferred = new Map<string, Promise<void>>();
@@ -679,7 +678,6 @@ export const installDesktopFixture = ({
       });
     },
     calls,
-    updateChecks,
     setUpdate: value => {
       update = value;
     },
@@ -843,7 +841,6 @@ export const installDesktopFixture = ({
           input?: Record<string, unknown>;
           config?: typeof assistantBehaviorConfig;
           patterns?: string[];
-          diagnostics?: boolean;
           handler?: number;
           channelId?: number;
           event?: string;
@@ -1933,6 +1930,8 @@ export const installDesktopFixture = ({
             if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             usedTokens = 45;
             return { usedTokens, capacity: 4000 };
+          case 'cancel_agent_loop':
+            return;
           case 'run_agent_loop': {
             if (activeProfile()?.hasKey && vault.locked) throw new Error('VAULT_LOCKED');
             const req = (args.request ?? {}) as Record<string, unknown>;
@@ -1955,6 +1954,8 @@ export const installDesktopFixture = ({
               updatedAt: now,
               messageCount: 0,
             };
+            if (!summary.messageCount && !summary.titleCustomized)
+              summary.title = userText.trim().split('\n')[0].slice(0, 60) || 'New chat';
             summary.updatedAt = now;
             summary.messageCount += 2;
             assistantSessions.set(threadId, summary);
@@ -1990,6 +1991,7 @@ export const installDesktopFixture = ({
               confirmNextToolCall = null;
               const toolCallId = `tc-${now}`;
               const needsConfirm =
+                cfg.toolName === 'anyterm__list_connections' ||
                 cfg.riskLevel === 'destructive' ||
                 (cfg.riskLevel === 'elevated' && req.approvalMode !== 'Auto');
               emitEv({
@@ -2256,9 +2258,7 @@ export const installDesktopFixture = ({
           case 'list_ai_audit_log':
             return aiAuditLog.map(row => ({ ...row }));
           case 'export_ai_audit_log':
-            return args.format === 'csv'
-              ? 'id,actorKind,toolName\n1,assistant,anyterm__run_command\n'
-              : JSON.stringify(aiAuditLog, null, 2);
+            return true;
           case 'copy_mcp_token':
             return;
           case 'get_mcp_state':
@@ -2282,7 +2282,6 @@ export const installDesktopFixture = ({
             announceMcp();
             return;
           case 'check_app_update':
-            updateChecks.push(args.diagnostics === true);
             return update;
           case 'install_app_update':
           case 'plugin:resources|close':
@@ -2330,4 +2329,5 @@ export const installDesktopFixture = ({
       },
     },
   });
+  if (deferStartupUpdate) window.anytermFixture.defer('check_app_update');
 };

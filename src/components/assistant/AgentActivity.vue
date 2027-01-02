@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAssistantWorkspace } from '@/composables/useAssistantWorkspace';
 import { Button } from '@/components/ui/button';
 import { ChevronRight, BellOff } from 'lucide-vue-next';
 import { useSessionStore } from '@/store';
@@ -87,7 +88,13 @@ const jump = async (item: AgentTask, review = false) => {
 const takeOver = async (item: AgentTask) => {
   if (await control('takeOver', item)) await jump(item);
 };
+const assistant = useAssistantWorkspace();
 const inspect = async (item: AgentTask) => {
+  if (item.source === 'assistant' && !item.target.sessionId && !item.target.connectionId) {
+    assistant.targetId.value = assistant.workspace.id;
+    await router.push({ name: 'Agents' });
+    return;
+  }
   if (item.source === 'assistant') return jump(item, true);
   if (props.sessionId) {
     emit('leave');

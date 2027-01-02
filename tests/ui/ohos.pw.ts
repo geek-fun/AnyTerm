@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture } from './sftp-fixture';
@@ -98,7 +99,7 @@ test('HarmonyOS About uses system links and keeps a failed launch retryable', as
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Account' })).toHaveCount(0);
   await page.getByRole('link', { name: 'About', exact: true }).press('Enter');
-  await expect(page.getByRole('button', { name: 'Check now' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check for updates' })).toHaveCount(0);
   const privacy = page.getByRole('button', { name: 'Privacy Policy' });
   await page.evaluate(() => window.anytermFixture.defer('open_ohos_link'));
   await privacy.hover();
@@ -137,8 +138,7 @@ test('HarmonyOS About uses system links and keeps a failed launch retryable', as
 
 test('SSH fingerprint follows the edited endpoint and ignores a late read', async ({ page }) => {
   await launch(page, '2in1');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   const clear = editor.getByRole('button', { name: 'Clear fingerprint' });
   await expect(clear).toBeVisible();
@@ -166,8 +166,7 @@ test('HarmonyOS quick SSH opens SFTP without persisting the host or bookmarks', 
 }) => {
   await page.setViewportSize({ width: 1440, height: 893 });
   await launch(page, 'tablet');
-  await page.locator('#new-session').click();
-  await page.getByRole('menuitem', { name: /Quick connect/ }).click();
+  await chooseCommand(page, /Quick connect/);
   const dialog = page.getByRole('dialog', { name: /Quick connect/ });
   await dialog.getByLabel('Host', { exact: true }).fill('test.example');
   await dialog.getByLabel('Username').fill('ops');
@@ -263,8 +262,7 @@ for (const [family, protocol, width] of [
   }) => {
     await page.setViewportSize({ width, height: 720 });
     await launch(page, family);
-    await page.getByRole('button', { name: 'New session', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
+    await chooseCommand(page, 'Remote desktop');
     await page.getByRole('button', { name: protocol, exact: true }).click();
     await page.getByLabel('Host', { exact: true }).fill('desktop.test');
     if (protocol === 'RDP') {
@@ -467,8 +465,7 @@ test('HarmonyOS requests a private key at login without accepting an arbitrary p
   page,
 }) => {
   await launch(page, '2in1');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit host' });
   await dialog.getByLabel('Authentication').click();
   await expect(page.getByRole('option', { name: 'SSH agent' })).toBeVisible();
@@ -484,10 +481,9 @@ test('HarmonyOS requests a private key at login without accepting an arbitrary p
   expect(request).toMatchObject({ args: { authMethod: 'keyFile', secretId: null } });
 });
 
-test('HarmonyOS launches the default PTY from the session menu', async ({ page }) => {
+test('HarmonyOS launches the default PTY from the command palette', async ({ page }) => {
   await launch(page, '2in1');
-  await page.getByRole('button', { name: 'New session', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Default shell' }).press('Enter');
+  await chooseCommand(page, 'Open local terminal');
   const input = page.locator('.xterm-helper-textarea');
   await expect(input).toBeFocused();
   await input.press('a');
@@ -505,8 +501,7 @@ test('HarmonyOS loads an in-memory agent identity without exposing a socket or k
   page,
 }) => {
   await launch(page, '2in1');
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit host' });
   await dialog.getByLabel('Authentication').click();
   await page.getByRole('option', { name: 'SSH agent' }).click();
@@ -554,7 +549,10 @@ for (const family of ['2in1', 'tablet', 'phone'] as const) {
       });
       await launch(page, family);
       await page.getByRole('link', { name: 'Agents', exact: true }).click();
-      await page.getByRole('button', { name: 'Client access' }).click();
+      if (family !== '2in1') await page.getByRole('button', { name: 'Agents views' }).click();
+      await page
+        .getByRole(family === '2in1' ? 'button' : 'menuitem', { name: 'Client access' })
+        .click();
       const enable = page.getByRole('checkbox', { name: 'Enable local MCP clients' });
       const copy = page.getByRole('button', { name: 'Copy bearer token' });
       await expect(copy).toHaveCount(0);
@@ -615,6 +613,7 @@ test('HarmonyOS PC keeps native title buttons clear on the active top row', asyn
   await expect(bar).toHaveCSS('height', '40px');
   await setButtons(132, 40);
   await page.getByRole('button', { name: 'Connect to Example host' }).click();
+  await page.getByRole('button', { name: 'Toggle Assistant panel' }).click();
   await checkRow('.terminal-dock-header', 132);
   await page.setViewportSize({ width: 900, height: 650 });
   await checkRow('.terminal-dock-header', 132);

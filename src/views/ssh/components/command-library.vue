@@ -55,7 +55,32 @@
             <Plus :size="14" aria-hidden="true" />{{ $t('terminalExperience.addSnippet') }}
           </Button>
         </header>
-        <form v-if="draft" class="library-form" @submit.prevent="save">
+        <div v-if="draft && removing" class="library-form">
+          <p class="break-words" role="alert">
+            {{ $t('terminalExperience.deleteSnippetConfirm', { name: removing.name }) }}
+          </p>
+          <div class="library-form-actions">
+            <Button
+              id="snippet-cancel-delete"
+              type="button"
+              size="sm"
+              variant="outline"
+              :disabled="pending"
+              @click="cancelRemoval"
+              >{{ $t('dialogOps.cancel') }}</Button
+            >
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              :disabled="pending"
+              :pending="pending"
+              @click="remove"
+              >{{ $t('terminalExperience.deleteSnippet') }}</Button
+            >
+          </div>
+        </div>
+        <form v-else-if="draft" class="library-form" @submit.prevent="save">
           <label for="snippet-name">{{ $t('terminalExperience.snippetName') }}</label>
           <Input
             id="snippet-name"
@@ -79,11 +104,12 @@
           <div class="library-form-actions">
             <Button
               v-if="snippets.some(snippet => snippet.id === draft?.id)"
+              id="snippet-delete"
               type="button"
               size="sm"
               variant="ghost"
               :disabled="pending"
-              @click="remove"
+              @click="confirmRemoval"
             >
               {{ $t('terminalExperience.deleteSnippet') }}
             </Button>
@@ -194,6 +220,17 @@ const query = ref('');
 const snippets = ref<Snippet[]>([]);
 const history = ref<HistoryEntry[]>([]);
 const draft = ref<Snippet>();
+const removing = ref<Snippet>();
+const confirmRemoval = () => {
+  error.value = '';
+  removing.value = snippets.value.find(item => item.id === draft.value?.id);
+  void focusField('snippet-cancel-delete');
+};
+const cancelRemoval = () => {
+  removing.value = undefined;
+  error.value = '';
+  void focusField('snippet-delete');
+};
 const loading = ref(false);
 const pending = ref(false);
 const error = ref('');
@@ -259,6 +296,7 @@ const close = (force = false, restore = true) => {
   mode.value = undefined;
   revision++;
   draft.value = undefined;
+  removing.value = undefined;
 };
 
 const focusField = (id: string) => nextTick(() => document.getElementById(id)?.focus());
@@ -292,6 +330,7 @@ const toggle = (next: LibraryMode) => {
   mode.value = next;
   query.value = '';
   draft.value = undefined;
+  removing.value = undefined;
   void load();
   void focusField('terminal-library-search');
 };
@@ -309,6 +348,7 @@ const edit = (snippet?: Snippet) => {
 };
 const endEdit = () => {
   draft.value = undefined;
+  removing.value = undefined;
   error.value = '';
   void focusField('terminal-library-search');
 };
@@ -344,7 +384,7 @@ const save = () => {
   void mutate('save_terminal_snippet', { snippet: { ...draft.value } });
 };
 const remove = () => {
-  if (draft.value) void mutate('remove_terminal_snippet', { id: draft.value.id });
+  if (removing.value) void mutate('remove_terminal_snippet', { id: removing.value.id });
 };
 
 const closeForFocusChange = () => {

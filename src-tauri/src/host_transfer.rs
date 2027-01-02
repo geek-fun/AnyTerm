@@ -772,38 +772,53 @@ pub(crate) fn check_roundtrip(storage: &storage::Storage) -> Result<(), &'static
     archive.validate()
 }
 
-#[tauri::command]
-pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String> {
-    let archive = storage::blocking(app.clone(), |storage| host_archive(storage)).await?;
+pub(crate) async fn save_export(
+    app: AppHandle,
+    name: &'static str,
+    extension: &'static str,
+    data: Vec<u8>,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = file_dialog(&app)
-            .add_filter("AnyTerm", &["json"])
-            .set_file_name("anyterm-hosts.json")
+            .add_filter("AnyTerm", &[extension])
+            .set_file_name(name)
             .blocking_save_file()
         else {
-            return Ok(None);
+            return Ok(false);
         };
-        let data = serde_json::to_vec_pretty(&archive).map_err(|_| WRITE_FAILED)?;
-        if data.len() as u64 > MAX_FILE_BYTES {
-            return Err(TOO_LARGE);
-        }
         #[cfg(mobile)]
         crate::mobile_files::export(&app, &path, data.as_slice()).map_err(|_| WRITE_FAILED)?;
         #[cfg(desktop)]
         {
             let path = path.into_path().map_err(|_| WRITE_FAILED)?;
             let dir = path.parent().ok_or(WRITE_FAILED)?;
-            // Write in the destination directory so a failed export leaves an existing file intact.
+            // Keep the previous file intact if writing the replacement fails.
             let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| WRITE_FAILED)?;
             temp.write_all(&data).map_err(|_| WRITE_FAILED)?;
             temp.as_file().sync_all().map_err(|_| WRITE_FAILED)?;
             temp.persist(path).map_err(|_| WRITE_FAILED)?;
         }
-        Ok(Some(archive.hosts.len()))
+        Ok::<_, &'static str>(true)
     })
     .await
     .map_err(|_| WRITE_FAILED)?
     .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub(crate) async fn export_hosts(app: AppHandle) -> Result<Option<usize>, String> {
+    let (count, data) = storage::blocking(app.clone(), |storage| {
+        let archive = host_archive(storage)?;
+        let data = serde_json::to_vec_pretty(&archive).map_err(|_| WRITE_FAILED)?;
+        if data.len() as u64 > MAX_FILE_BYTES {
+            return Err(TOO_LARGE);
+        }
+        Ok((archive.hosts.len(), data))
+    })
+    .await?;
+    Ok(save_export(app, "anyterm-hosts.json", "json", data)
+        .await?
+        .then_some(count))
 }
 
 fn local_username() -> String {

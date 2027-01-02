@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 
@@ -124,7 +125,16 @@ test('snippets recover from a failed save and insert without Enter, and history 
   await page.keyboard.press(appShortcut('J'));
   await expect(snippets.getByText('Current location')).toBeVisible();
   await snippets.getByRole('button', { name: 'Edit snippet Current location' }).click();
-  await snippets.getByRole('button', { name: 'Delete snippet' }).click();
+  const remove = snippets.getByRole('button', { name: 'Delete snippet' });
+  await remove.click();
+  await expect(snippets.getByRole('alert')).toContainText('Current location');
+  await snippets.getByRole('button', { name: 'Cancel' }).click();
+  await expect(remove).toBeFocused();
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain(
+    'remove_terminal_snippet',
+  );
+  await remove.click();
+  await remove.click();
   await expect(snippets.getByText('Save a command for quick insertion.')).toBeVisible();
 });
 
@@ -341,7 +351,7 @@ test('split panes retain their PTYs, fit, and record and broadcast only in scope
   );
   await expect.poll(() => argsFor(page, 'ssh_connect')).toHaveLength(3);
   const count = (await argsFor(page, 'ssh_resize')).length;
-  await page.setViewportSize({ width: 520, height: 650 });
+  await page.setViewportSize({ width: 520, height: 460 });
   await expect.poll(async () => (await argsFor(page, 'ssh_resize')).length).toBeGreaterThan(count);
   await expect(split).toBeDisabled();
   await page.getByRole('button', { name: 'Close pane 2', exact: true }).click();
@@ -389,7 +399,7 @@ test('schemes, scrollback, and a re-bound shortcut persist per install', async (
   await query.fill('terminal');
   await query.press('ArrowDown');
   await page.keyboard.press('Escape');
-  await page.locator('.session-tab-select').click();
+  await chooseCommand(page, /^Switch to /);
   const viewport = page.locator('.terminal-container');
   await expect(viewport).toHaveCSS('background-color', 'rgb(253, 246, 227)');
   await page.keyboard.press(appShortcut('K'));

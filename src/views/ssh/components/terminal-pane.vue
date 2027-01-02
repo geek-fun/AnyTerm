@@ -208,6 +208,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   focus: [];
   paste: [text: string];
+  copySelection: [text: string];
   broadcast: [data: string];
   askAi: [text: string];
   openFile: [path: string];
@@ -852,16 +853,10 @@ const showSelection = (event: Pick<MouseEvent, 'clientX' | 'clientY'>) => {
   contextMenu.value = { x, y, text: selected };
 };
 
-const copyFromContextMenu = async () => {
-  const text = contextMenu.value?.text ?? '';
+const copyFromContextMenu = () => {
+  const text = contextMenu.value?.text;
   closeContextMenu();
-  if (!text) return;
-  try {
-    if (isTauri()) await invoke('write_terminal_clipboard', { text });
-    else await navigator.clipboard.writeText(text);
-  } catch {
-    // Ignore clipboard rejection.
-  }
+  if (text) emit('copySelection', text);
 };
 
 const askAiAboutSelection = () => {
@@ -1199,9 +1194,11 @@ const openSession = async () => {
           ...(quickTarget ? { quickTarget } : { expectedRevisions: props.session.revisions }),
           ...(props.session.tmux
             ? { tmux: props.session.tmux }
-            : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)
-              ? { integration: settings.value.mode, identityNonce }
-              : {}),
+            : settings.value.mode === 'auto'
+              ? { autoIntegration: true, identityNonce }
+              : ['bash', 'zsh', 'fish', 'pwsh'].includes(settings.value.mode)
+                ? { integration: settings.value.mode, identityNonce }
+                : {}),
         },
         onEvent: channel,
         onAuth: authentication.onAuth,

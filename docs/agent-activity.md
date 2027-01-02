@@ -1,8 +1,10 @@
 # Agent activity and operator control
 
-Open **Agents** to review requests and find work across connections. Use **Needs attention** for decisions, requests for input, expired reviews, failures and uncertain outcomes. Search by host, environment, route, capability, caller or request ID. Expand a row for its timeline, expiry, original target and controls. **Related actions** groups a background job with status and cancellation requests from its owner. **Mute jobs 30 min** silences job completion notices locally. Reviews remain visible.
+Open **Agents → Chat** for conversations and chat history. Use **Agents → Audit log** for recorded decisions.
 
-In an SSH pane, open **Session activity → Agent jobs** to see just that terminal. **Go to session** activates the original pane. When it has ended, inspect the saved target and reconnect manually if needed. A new tab with the same address has a different runtime identity.
+Open **Agents → Activity** to review requests and find work across connections. Use **Needs attention** for decisions, requests for input, expired reviews, failures and uncertain outcomes. Search by host, environment, route, capability, caller or request ID. Expand a row for its timeline, expiry, original target and controls. **Related actions** groups a background job with status and cancellation requests from its owner. **Mute jobs 30 min** silences job completion notices locally. Reviews remain visible.
+
+In an SSH pane, open **Command palette → Session activity → Agent jobs** to see just that terminal. **Go to session** activates the original pane. When it has ended, inspect the saved target and reconnect manually if needed. A new tab with the same address has a different runtime identity.
 
 ## What the operator controls
 
@@ -21,6 +23,12 @@ In an SSH pane, open **Session activity → Agent jobs** to see just that termin
 The global stop survives app restart. **Resume agent access** allows future requests under configured policies. It cannot replay a command, reopen shared terminals or revive an old decision. An agent request cannot unlock a locked vault. External programs launched outside these tools remain under the operator's control.
 
 After cancellation or a lost channel, check the remote process, file revision or expected service state before trying again. Closing an SSH execution channel cannot prove that a process and its descendants exited. An unconfirmed result stays **Outcome unknown**. A failed action may still have changed remote state.
+
+## Review and export the audit log
+
+Open **Agents → Audit log** to review completed operations. Filter by risk and, where available, by actor. The first 100 matching records are shown initially. Load more to inspect earlier records. Export includes all loaded matches, up to the most recent 2,000 records, even when only the first page is visible. This limit applies to export and display, independently of storage retention.
+
+Choose **Export JSON** for structured data or **Export CSV** for a spreadsheet. The file picker saves a snapshot of the filtered records. Cancel leaves the destination unchanged. On a failed refresh, retry before exporting. CSV escapes fields that a spreadsheet might interpret as formulas. JSON preserves their original text.
 
 ## Local event contract v1
 

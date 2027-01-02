@@ -61,6 +61,28 @@ const sampleWidths = (toggle: Locator, selector: string, reverse = false) =>
     { selector, reverse },
   );
 
+test('host and keychain names edit directly and keychain removal still requires confirmation', async ({
+  page,
+}) => {
+  await page.addInitScript(installDesktopFixture, { importedAuth: 'keyFile' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /^Edit/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  const key = page.getByRole('button', { name: /^Example keychain/ });
+  await key.click();
+  await expect(page.getByRole('dialog', { name: 'Edit keychain' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(key).toBeFocused();
+  const remove = page.getByRole('button', { name: 'Remove keychain Example keychain' });
+  await remove.press('Enter');
+  await expect(page.getByRole('alertdialog', { name: 'Remove keychain' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  expect(await callCount(page, 'remove_keychain')).toBe(0);
+});
+
 test('pointer-down feedback precedes activation, and input and keyboard focus stay visible', async ({
   page,
   browserName,
@@ -107,7 +129,7 @@ test('pointer-down feedback precedes activation, and input and keyboard focus st
   expect(await pressLayer(languageTrigger)).toBe('""');
   await page.keyboard.press('Escape');
   await expectSingleFocus(language);
-  await page.getByRole('link', { name: 'Appearance' }).click();
+  await expect(page.getByRole('link', { name: 'Appearance' })).toHaveCount(0);
   const dark = page.getByRole('radio', { name: 'Dark', exact: true });
   await dark.press('Space');
   await expect(dark).toBeChecked();
@@ -245,8 +267,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   page,
 }) => {
   await openHome(page);
-  await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit host' });
   const save = dialog.getByRole('button', { name: 'Save', exact: true });
   const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
@@ -275,7 +296,7 @@ test('saving keeps action and cancel bounds stable and handles one request at a 
   await expect(save).toBeEnabled();
   await save.click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Actions for host Example host' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Open details for Example host' })).toBeFocused();
 });
 
 test('keychain validation focuses and identifies the first invalid field', async ({ page }) => {
@@ -449,8 +470,8 @@ test('navigation leaves settings sections immediate and respects reduced motion'
   await page.getByRole('link', { name: 'Settings', exact: true }).press('Enter');
   await expect(main.getByRole('heading', { name: 'General' })).toBeVisible();
   await expect.poll(animationCount).toBe(0);
-  await page.getByRole('link', { name: 'Appearance', exact: true }).press('Enter');
-  await expect(main.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+  await page.getByRole('link', { name: 'About', exact: true }).press('Enter');
+  await expect(main.getByRole('heading', { name: 'About' })).toBeVisible();
   expect(await animationCount()).toBe(0);
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -519,16 +540,14 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   await expectPointer(page.getByRole('option', { name: 'English' }));
   await page.keyboard.press('Escape');
 
-  const appearanceLink = page.getByRole('link', { name: 'Appearance', exact: true });
-  await expectPointer(appearanceLink);
-  await appearanceLink.click();
   await expectPointer(page.getByRole('radio', { name: 'Dark', exact: true }));
 
   const assistantLink = page.getByRole('link', { name: 'Assistant', exact: true });
   await expectPointer(assistantLink);
   await assistantLink.click();
-  await expectPointer(page.getByRole('tab', { name: 'Behavior & Permissions', exact: true }));
-  const addProvider = page.getByRole('button', { name: 'Add provider' }).first();
+  await expect(page.locator('.assistant-settings').getByRole('tablist')).toHaveCount(0);
+  await expectPointer(page.getByRole('button', { name: 'Add prompt', exact: true }));
+  const addProvider = page.getByRole('button', { name: 'Add provider' });
   await expectPointer(addProvider);
   await addProvider.click();
   const providerDialog = page.getByRole('dialog');
@@ -538,8 +557,7 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   const aboutLink = page.getByRole('link', { name: 'About', exact: true });
   await expectPointer(aboutLink);
   await aboutLink.click();
-  await expectPointer(page.getByRole('switch', { name: 'Check for updates at startup' }));
-  await expect(page.getByRole('button', { name: 'Check now' })).not.toHaveCSS('cursor', 'pointer');
+  await expectPointer(page.getByRole('button', { name: 'Check for updates', exact: true }));
 });
 
 test('keychain type is a single choice and only the visible credential is submitted', async ({

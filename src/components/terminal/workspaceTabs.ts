@@ -17,9 +17,18 @@ import { useLang } from '@/lang';
 import { mcpState } from '@/common/mcp';
 import { sftpError } from '@/common/sftp';
 import { localShellName } from '@/common/localShells';
-import { formatEndpoint, buildTargetSummary } from '@/common/hosts';
+import { launchSavedConnection, type LaunchResult } from '@/common/sessionLauncher';
+import {
+  formatEndpoint,
+  buildTargetSummary,
+  savedSshTarget,
+  matchesSshTarget,
+  type HostRecord,
+  type ConnectionRecord,
+} from '@/common/hosts';
 import { blank as blankDesktopProfile } from '@/views/ssh/components/desktop/profiles';
 import {
+  MAX_WORKSPACE_SESSIONS,
   useSessionStore,
   useConnectionStore,
   useSecretStore,
@@ -33,7 +42,7 @@ const createWorkspaceTabs = () => {
   const sessionStore = useSessionStore();
   const hostStore = useConnectionStore();
   const secretStore = useSecretStore();
-  const { tabs, sessions, activeTab, activeId } = storeToRefs(sessionStore);
+  const { tabs, sessions, activeId } = storeToRefs(sessionStore);
   const byId = computed(() => new Map(sessions.value.map(session => [session.id, session])));
   const route = useRoute();
   const router = useRouter();
@@ -158,8 +167,6 @@ const createWorkspaceTabs = () => {
     });
   });
 
-  // Saved connections list for New Session (+) menu and Split With menu
-
   const allSavedEntries = computed(() =>
     hostStore.hostRecords.flatMap(host =>
       host.connections.map(conn => {
@@ -169,22 +176,78 @@ const createWorkspaceTabs = () => {
           host,
           conn,
           title: suffix ? `${host.name} · ${suffix}` : host.name,
-          searchText: [
-            host.name,
-            host.address,
-            host.environment ?? '',
-            conn.label,
-            conn.protocol,
-            summary.account,
-            summary.effectiveEndpoint,
-            summary.routeSummary,
-          ]
-            .join(' ')
-            .toLowerCase(),
         };
       }),
     ),
   );
+  const tunnelPrompt = shallowRef<
+    (Extract<LaunchResult, { kind: 'ssh_tunnel_required' }> & { sshLabel: string }) | null
+  >(null);
+  const editConnection = (host: HostRecord, conn: ConnectionRecord) =>
+    router.push({ name: 'Home', query: { editHost: host.id, conn: conn.id } });
+  const editTunnel = () => {
+    const req = tunnelPrompt.value;
+    tunnelPrompt.value = null;
+    if (req) void editConnection(req.host, req.connection);
+  };
+  const openSavedConnection = (host: HostRecord, conn: ConnectionRecord, newSession = false) => {
+    const allHosts = hostStore.hostRecords;
+    const secrets = secretStore.secrets;
+    const result = launchSavedConnection(host, conn, { newSession, allHosts, secrets });
+    if (result.kind === 'repair_required') void editConnection(host, conn);
+    else if (result.kind === 'limit_reached') toast.error(t('sessions.limit'));
+    else if (result.kind === 'ssh_tunnel_required') {
+      const { sshHost, sshConnection } = result;
+      const sshLabel =
+        sshHost && sshConnection
+          ? [
+              sshHost.name,
+              buildTargetSummary(sshHost, sshConnection, allHosts, secrets).effectiveEndpoint,
+            ].join(' · ')
+          : t('home.needsRepair');
+      tunnelPrompt.value = { ...result, sshLabel };
+    } else void showWorkspace();
+  };
+  const connectRequiredSshTunnel = async () => {
+    const req = tunnelPrompt.value;
+    if (!req?.sshHost || !req.sshConnection) return;
+    tunnelPrompt.value = null;
+    const via = savedSshTarget(
+      req.sshHost,
+      req.sshConnection,
+      hostStore.hostRecords,
+      secretStore.secrets,
+    );
+    const active = sessionStore.sshSessions.find(
+      s => matchesSshTarget(s, via) && (s.status === 'connected' || s.status === 'connecting'),
+    );
+    if (sessionStore.sessions.length + (active ? 1 : 2) > MAX_WORKSPACE_SESSIONS) {
+      toast.error(t('sessions.limit'));
+      return;
+    }
+    const sshLaunch = active
+      ? { kind: 'focused' as const, sessionId: active.id }
+      : launchSavedConnection(req.sshHost, req.sshConnection, {
+          allHosts: hostStore.hostRecords,
+          secrets: secretStore.secrets,
+          newSession: true,
+        });
+    if (sshLaunch.kind === 'repair_required')
+      return toast.error(t('home.repairHelp', { issue: sshLaunch.issue }));
+    if (sshLaunch.kind !== 'opened' && sshLaunch.kind !== 'focused')
+      return toast.error(t('sessions.limit'));
+    const desktop = launchSavedConnection(req.host, req.connection, {
+      allHosts: hostStore.hostRecords,
+      secrets: secretStore.secrets,
+      sshSessionId: sshLaunch.sessionId,
+      splitFrom: { paneId: sshLaunch.sessionId, direction: 'side' },
+      allowPendingTunnel: true,
+    });
+    if (desktop.kind === 'limit_reached') toast.error(t('sessions.limit'));
+    else if (desktop.kind === 'ssh_tunnel_required') toast.error(t('desktop.errors.VNC_SSH'));
+    await showWorkspace();
+  };
+
   const openQuickDesktop = (splitAnchorId?: string) => {
     const active = sessionStore.activeSession;
     const ssh = route.name === 'Terminal' && active?.kind === 'ssh' ? active : undefined;
@@ -302,11 +365,7 @@ const createWorkspaceTabs = () => {
       focusWorkspace.value?.(nextId);
       return;
     }
-    const view = tabViews.value.find(v => v.id === activeTab.value?.id);
-    if (view) {
-      const button = document.getElementById(view.buttonId);
-      (button?.offsetWidth ? button : document.getElementById('workspace-switcher'))?.focus();
-    }
+    document.getElementById('command-palette-trigger')?.focus();
   };
 
   const requestClose = async (kind: CloseRequest['kind'], id: string) => {
@@ -367,6 +426,10 @@ const createWorkspaceTabs = () => {
     desktopAddress,
     allSavedEntries,
     openQuickDesktop,
+    openSavedConnection,
+    tunnelPrompt,
+    connectRequiredSshTunnel,
+    editTunnel,
     focusWorkspace,
     showWorkspace,
     selectPane,

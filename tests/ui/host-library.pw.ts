@@ -133,8 +133,7 @@ test('import preview, pending recovery, editing, and export use the Home actions
   await expect(page.getByText('Imported 1 host.')).toBeVisible();
   expect(await importedIds(page)).toEqual(['imported']);
 
-  await page.getByRole('button', { name: 'Actions for host Build runner' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Build runner' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await editor.getByRole('tab', { name: 'Options', exact: true }).click();
   await expect(editor.getByLabel('SSH keepalive interval (seconds)')).toHaveValue('45');
@@ -213,8 +212,7 @@ test('creating and editing hosts start with the name and leave SSH config unread
   await page.getByRole('menuitem', { name: 'Add host' }).click();
   for (const name of ['Add host', 'Edit host']) {
     if (name === 'Edit host') {
-      await page.getByRole('button', { name: 'Actions for host Example host' }).click();
-      await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+      await page.getByRole('button', { name: 'Open details for Example host' }).click();
     }
     const editor = page.getByRole('dialog', { name });
     await expect(editor.locator('#conn-name')).toBeFocused();
@@ -640,6 +638,12 @@ test('host summaries follow SSH state and a closed transport is never counted as
   await expect(status).toHaveText('Connected');
   expect(await card.boundingBox()).toEqual(pending);
   await expect(ssh).toHaveAccessibleDescription('Connected');
+  await expect(status.locator('.sr-only')).toHaveText('Connected');
+  await expect(ssh.locator('.proto-dot')).toHaveCount(0);
+  await expect(ssh.locator('svg')).toBeVisible();
+  expect(await ssh.locator('svg').evaluate(icon => getComputedStyle(icon).color)).toBe(
+    await status.evaluate(element => getComputedStyle(element).color),
+  );
   await page.evaluate(() => window.anytermFixture.emitSessionEvent('ssh-closed', 0));
   await expect(status).toHaveText('Disconnected');
   await expect(ssh).toHaveAccessibleDescription('Disconnected');

@@ -46,7 +46,6 @@
             !compactShell && showWindowControls && !rightPane.config.value.open
           "
           @palette="togglePalette"
-          @local-shell="openLocalShell"
         >
           <template #leading><WorkspaceBar v-if="!showWorkspaceLock" /></template>
         </AppMainBar>
@@ -66,7 +65,8 @@
           v-show="!showWorkspaceLock"
           ref="viewport"
           class="app-main-body"
-          :inert="showWorkspaceLock"
+          :class="{ 'app-main-body--chat': assistant.fullPage.value }"
+          :inert="showWorkspaceLock || assistant.overlay.value"
         >
           <RouterView v-slot="{ Component }">
             <KeepAlive :include="cachedViews">
@@ -74,6 +74,7 @@
             </KeepAlive>
           </RouterView>
         </div>
+        <AssistantWorkspace @connect="openSavedConnection" />
       </main>
       <aside
         v-show="rightPane.rendered.value"
@@ -82,12 +83,22 @@
         :aria-hidden="!rightPane.config.value.open"
         :inert="!rightPane.config.value.open"
       >
-        <div id="app-right-pane" class="app-right-pane-surface" />
+        <div
+          v-show="!assistant.dockOpen.value"
+          id="app-right-pane"
+          class="app-right-pane-surface"
+        />
+        <div v-show="assistant.dockOpen.value" id="assistant-pane" class="app-right-pane-surface" />
       </aside>
     </div>
     <LinuxResizeHandles v-if="!sandboxed" />
     <VaultSetup />
     <CommandPalette v-if="!showWorkspaceLock" ref="palette" :actions="actions" />
+    <QuickSshDialog
+      v-if="!showWorkspaceLock"
+      ref="quickSsh"
+      @connect="host => openSavedConnection(host, host.connections[0], true)"
+    />
     <ShortcutsDialog
       v-if="!showWorkspaceLock"
       v-model:open="shortcutsOpen"
@@ -107,6 +118,7 @@ import { Button } from '@/components/ui/button';
 import { AppMainBar, LinuxResizeHandles } from '@/components/layout';
 import type { VaultStatus } from '@/common/vault';
 import VaultSetup from '@/views/setting/components/vault-setup.vue';
+import { useMonitoringStore } from '@/store/monitoringStore';
 import { useVaultStore } from '@/store/vaultStore';
 import {
   provideShellRightPane,
@@ -115,31 +127,31 @@ import {
   useWindowControls,
 } from '@/composables';
 import LockedWorkspace from './components/locked-workspace.vue';
+import AssistantWorkspace from '@/components/assistant/AssistantWorkspace.vue';
+import { provideAssistantWorkspace } from '@/composables/useAssistantWorkspace';
 import AppSidebar from './components/the-aside.vue';
 import {
   isDesktopSession,
+  MAX_WORKSPACE_SESSIONS,
+  terminalPanes,
   useAppStore,
   useConnectionStore,
   useSecretStore,
   useSessionStore,
 } from '@/store';
-import {
-  buildTargetSummary,
-  type ConnectionRecord,
-  type HostRecord,
-  type HostSystemUpdate,
-} from '@/common/hosts';
-import { launchSavedConnection } from '@/common/sessionLauncher';
+import { buildTargetSummary, type HostSystemUpdate } from '@/common/hosts';
+import { openSessionsForConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
+import { useUpdateStore } from '@/store/updateStore';
 import WorkspaceBar from '@/components/terminal/workspace-bar.vue';
 import { provideWorkspaceTabs } from '@/components/terminal/workspaceTabs';
+import QuickSshDialog from '@/components/terminal/quick-ssh-dialog.vue';
 import CommandPalette from '@/components/terminal/command-palette.vue';
 import ShortcutsDialog from '@/components/terminal/shortcuts-dialog.vue';
 import {
   beforeTerminalPaletteOpen,
-  openTerminalShortcuts,
   terminalPaletteActions,
   type PaletteAction,
 } from '@/components/terminal/paletteActions';
@@ -147,6 +159,7 @@ import {
   defaultLocalShell,
   localShellName,
   localShells,
+  localShellsPending,
   refreshLocalShells,
   type LocalShell,
 } from '@/common/localShells';
@@ -165,6 +178,10 @@ const app = useAppStore();
 const route = useRoute();
 const router = useRouter();
 const { t } = useLang();
+
+// Detached remote desktops have their own app instance and skip this layout.
+const updater = useUpdateStore();
+onMounted(() => void updater.check());
 const hostStore = useConnectionStore();
 const secretStore = useSecretStore();
 const sessions = useSessionStore();
@@ -242,7 +259,8 @@ const pageTitle = computed(() =>
 const showWindowControlsInPane = computed(
   () => !compactShell.value && showWindowControls.value && rightPane.config.value.open,
 );
-const rightPane = provideShellRightPane(showWindowControlsInPane);
+const assistant = provideAssistantWorkspace();
+const rightPane = provideShellRightPane(showWindowControlsInPane, assistant.pane);
 const mainTrack = ref<HTMLElement>();
 const shellReady = ref(false);
 const suppressPaneTransition = ref(false);
@@ -315,7 +333,7 @@ provide(terminalPaletteActions, terminalActions);
 const beforePaletteOpen = shallowRef<() => void>();
 provide(beforeTerminalPaletteOpen, beforePaletteOpen);
 const togglePalette = () => {
-  if (showWorkspaceLock.value) return;
+  if (showWorkspaceLock.value || palette.value?.closing) return;
   if (!palette.value?.open) {
     beforePaletteOpen.value?.();
     void refreshLocalShells();
@@ -323,6 +341,7 @@ const togglePalette = () => {
   palette.value?.toggle();
 };
 
+const quickSsh = useTemplateRef<InstanceType<typeof QuickSshDialog>>('quickSsh');
 const shortcutsOpen = ref(false);
 let shortcutsOpener: HTMLElement | null = null;
 let editOnClose = false;
@@ -349,68 +368,160 @@ const restoreShortcutFocus = async (event: Event) => {
     document.getElementById('terminal-shortcuts')?.focus();
   } else opener?.focus();
 };
-provide(openTerminalShortcuts, showShortcuts);
 
 const openHost = (host: (typeof hostStore.connections)[number]) => {
-  if (sessions.open(host)) void router.push({ name: 'Terminal' });
+  if (sessions.open(host, true)) void workspace.showWorkspace();
   else toast.error(t('sessions.limit'));
 };
-const openSavedConnection = (host: HostRecord, conn: ConnectionRecord) => {
-  const result = launchSavedConnection(host, conn, {
-    allHosts: hostStore.hostRecords,
-    secrets: secretStore.secrets,
-  });
-  if (result.kind === 'opened' || result.kind === 'focused' || result.kind === 'duplicate') {
-    void router.push({ name: 'Terminal' });
-  } else if (result.kind === 'limit_reached') {
-    toast.error(t('sessions.limit'));
-  } else if (result.kind === 'repair_required') {
-    toast.error(t('home.repairHelp', { issue: result.issue }));
-  } else if (result.kind === 'ssh_tunnel_required') {
-    toast.error(t('desktop.errors.VNC_SSH'));
-  }
-};
+const { openSavedConnection } = workspace;
 const openLocalShell = (shell: LocalShell) => {
   if (showWorkspaceLock.value) return;
-  if (sessions.openLocal(shell)) void router.push({ name: 'Terminal' });
+  if (sessions.openLocal(shell)) void workspace.showWorkspace();
   else toast.error(t('sessions.limit'));
 };
-const hostPaletteActions = computed<PaletteAction[]>(() => {
+const hostPalette = computed(() => {
+  const aliases = new Map<string, string>();
+  const openIds = new Set([
+    ...sessions.sshSessions.map(session => session.connection.id),
+    ...sessions.desktopSessions.map(session => session.connectionId),
+  ]);
+  const launchLabel = (isOpen: boolean, name: string) =>
+    t(isOpen ? 'terminalExperience.anotherSession' : 'terminalExperience.openHost', {
+      name,
+    });
   if (hostStore.hostRecords.length) {
-    return hostStore.hostRecords.flatMap(host =>
+    const actions = hostStore.hostRecords.flatMap(host =>
       host.connections.map(conn => {
+        const matches = openIds.has(conn.id)
+          ? openSessionsForConnection(host, conn, {
+              allHosts: hostStore.hostRecords,
+              secrets: secretStore.secrets,
+            })
+          : [];
         const summary = buildTargetSummary(host, conn, hostStore.hostRecords, secretStore.secrets);
         const labelSuffix = conn.label.trim() ? ` · ${conn.label.trim()}` : '';
         const name = `${host.name}${labelSuffix} (${conn.protocol.toUpperCase()})`;
+        for (const session of matches) aliases.set(session.id, launchLabel(false, name));
         return {
           id: `host-${conn.id}`,
-          label: t('terminalExperience.openHost', { name }),
+          label: launchLabel(matches.length > 0, name),
+          disabled:
+            conn.protocol === 'ssh'
+              ? !sessions.canOpenTerminal
+              : sessions.sessions.length >= MAX_WORKSPACE_SESSIONS,
           detail: [host.environment, summary.effectiveEndpoint, summary.routeSummary]
             .filter(Boolean)
             .join(' · '),
-          run: () => openSavedConnection(host, conn),
+          run: () => openSavedConnection(host, conn, matches.length > 0),
         };
       }),
     );
+    return { actions, aliases };
   }
-  return hostStore.connections.map(host => ({
+  const actions = hostStore.connections.map(host => ({
     id: `host-${host.id}`,
-    label: t('terminalExperience.openHost', { name: host.name }),
+    label: launchLabel(openIds.has(host.id ?? ''), host.name),
+    disabled: !sessions.canOpenTerminal,
     detail: host.host,
     run: () => openHost(host),
   }));
+  for (const session of sessions.sshSessions)
+    aliases.set(session.id, launchLabel(false, workspace.sessionName(session)));
+  return { actions, aliases };
 });
+const tabActions = computed<PaletteAction[]>(() =>
+  workspace.tabViews.value.flatMap((tab, index) => {
+    const source = sessions.tabs[index];
+    const panes = terminalPanes(source.tree);
+    const protocol =
+      tab.icon === 'local'
+        ? t('localTerminal.title')
+        : tab.icon === 'files'
+          ? 'SFTP'
+          : tab.icon.toUpperCase();
+    const tabNumber = '#' + (index + 1);
+    // The focused pane and its tab are the same destination.
+    return panes.flatMap<PaletteAction>((pane, i) => {
+      const alias = hostPalette.value.aliases.get(pane.id);
+      const focused = pane.id === tab.focusedId;
+      if (!focused && !alias) return [];
+      const session = sessions.sessions.find(s => s.id === pane.id);
+      const detail = [
+        focused ? protocol : session?.kind.toUpperCase(),
+        tabNumber,
+        panes.length > 1 ? t('terminalExperience.pane', { number: i + 1 }) : tab.address,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      return [
+        {
+          id: focused ? 'tab-' + tab.id : 'pane-' + pane.id,
+          label: focused ? t('sessions.switchTo', { name: tab.name }) : alias!,
+          alias: focused ? alias : undefined,
+          detail,
+          searchOnly: !focused || route.name === 'Terminal',
+          run: () => workspace.selectPane(pane.id),
+        },
+      ];
+    });
+  }),
+);
 const actions = computed<PaletteAction[]>(() => [
+  ...tabActions.value,
   {
-    id: 'new-connection',
-    label: t('terminalExperience.newConnection'),
+    id: 'quick-ssh',
+    label: t('sessions.quickConnect') + ' · SSH',
+    disabled: !sessions.canOpenTerminal,
+    run: () => quickSsh.value?.open(),
+  },
+  {
+    id: 'desktop',
+    label: t('desktop.open'),
+    disabled: sessions.sessions.length >= MAX_WORKSPACE_SESSIONS,
+    run: () => workspace.openQuickDesktop(),
+  },
+  ...(!supportsLocalShell
+    ? []
+    : [
+        {
+          id: 'new-local-terminal',
+          label: t('localTerminal.openDefault'),
+          disabled: !sessions.canOpenTerminal,
+          run: () => openLocalShell(defaultLocalShell),
+        },
+        ...localShells.value.map(shell => ({
+          id: `local-${shell.id}`,
+          label: t('localTerminal.openShell', { name: localShellName(shell, t) }),
+          disabled: !sessions.canOpenTerminal,
+          run: () => openLocalShell(shell),
+        })),
+        {
+          id: 'refresh-shells',
+          label: t(localShellsPending.value ? 'localTerminal.refreshing' : 'localTerminal.refresh'),
+          pending: localShellsPending.value,
+          keepOpen: true,
+          run: refreshLocalShells,
+        },
+      ]),
+  ...terminalActions.value.map(action => ({
+    ...action,
+    searchOnly: action.id !== 'session-activity' && action.id !== 'ask-ai-selection',
+  })),
+  {
+    id: 'add-host',
+    searchOnly: true,
+    label: t('home.addHost'),
+    alias: t('terminalExperience.newConnection'),
     run: () => router.push({ name: 'Home', query: { addHost: '1' } }),
   },
-  ...(['Home', 'Monitoring', 'Agents', 'Settings'] as const).map(name => ({
-    id: `view-${name}`,
-    label: t(`navigation.${name.toLowerCase()}`),
-    run: () => router.push({ name }),
-  })),
+  ...(['Home', 'Monitoring', 'Agents', 'Settings'] as const)
+    .filter(name => name !== route.name)
+    .map(name => ({
+      id: `view-${name}`,
+      searchOnly: true,
+      label: t(`navigation.${name.toLowerCase()}`),
+      run: () => router.push({ name }),
+    })),
   {
     id: 'theme',
     label: t('terminalExperience.toggleTheme'),
@@ -422,40 +533,26 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => router.push({ name: 'Settings', query: { section: 'terminal' } }),
   },
   { id: 'keyboard-shortcuts', label: t('terminalExperience.shortcuts'), run: showShortcuts },
-  ...workspace.tabViews.value.map((tab, index) => ({
-    id: 'tab-' + tab.id,
-    label: t('sessions.switchTo', { name: tab.name }),
-    detail: [
-      tab.icon === 'local'
-        ? t('localTerminal.title')
-        : tab.icon === 'files'
-          ? 'SFTP'
-          : tab.icon.toUpperCase(),
-      '#' + (index + 1),
-    ].join(' · '),
-    run: () => workspace.selectPane(tab.focusedId),
-  })),
-  ...terminalActions.value,
-  { id: 'desktop', label: t('desktop.open'), run: () => workspace.openQuickDesktop() },
-  ...(!supportsLocalShell
+  ...hostPalette.value.actions,
+  ...(route.name === 'Terminal'
     ? []
-    : [
-        {
-          id: 'new-local-terminal',
-          label: t('localTerminal.openDefault'),
-          run: () => openLocalShell(defaultLocalShell),
-        },
-        ...localShells.value.map(shell => ({
-          id: `local-${shell.id}`,
-          label: t('localTerminal.openShell', { name: localShellName(shell, t) }),
-          run: () => openLocalShell(shell),
-        })),
-      ]),
-  ...hostPaletteActions.value,
+    : workspace.tabViews.value.map(tab => ({
+        id: 'close-' + tab.id,
+        requiresTerm: t('common.close'),
+        label: tab.closeLabel,
+        disabled: workspace.closing.has(tab.id),
+        run: () => workspace.requestCloseTab(tab.id),
+      }))),
 ]);
 
 const onShortcut = (event: KeyboardEvent) => {
-  if (showWorkspaceLock.value || event.defaultPrevented || ignoreShortcutEvent(event)) return;
+  if (
+    palette.value?.closing ||
+    showWorkspaceLock.value ||
+    event.defaultPrevented ||
+    ignoreShortcutEvent(event)
+  )
+    return;
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (target?.closest('[data-shortcut-input]')) return;
   if (
@@ -534,6 +631,23 @@ onMounted(() => {
   }
 });
 const vault = useVaultStore();
+const monitoring = useMonitoringStore();
+// The layout outlives routed views, including deactivated KeepAlive pages.
+const dashboardTargets = computed(() => {
+  if (vault.workspaceLocked || vault.status?.locked) return [];
+  const saved = new Set(
+    hostStore.connections.filter(host => !host.repairIssue).map(host => host.id),
+  );
+  const watched = new Set(monitoring.watched);
+  return monitoring.runningIds
+    .filter(id => saved.has(id) && watched.has(id))
+    .map(connectionId => ({ connectionId, interval: monitoring.dashboardInterval }));
+});
+watch(dashboardTargets, targets => monitoring.setTargets('dashboard', targets), {
+  immediate: true,
+  flush: 'sync',
+});
+onScopeDispose(() => monitoring.setTargets('dashboard', []));
 const showWorkspaceLock = computed(
   () => vault.workspaceLocked && route.name === 'Terminal' && sessions.tabs.length > 0,
 );
@@ -782,6 +896,9 @@ onBeforeUnmount(() => {
   overflow: auto;
 }
 
+.app-main-body--chat {
+  flex: none;
+}
 .app-right-pane {
   grid-column: 3;
   display: flex;

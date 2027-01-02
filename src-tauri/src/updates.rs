@@ -1,21 +1,10 @@
 use reqwest::redirect::Policy;
 use std::time::Duration;
 use tauri::{ipc::Channel, AppHandle, Manager, Resource, ResourceId, Url, Webview};
-use tauri_plugin_log::{Target, TargetKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Mutex;
 
 const FEED: &str = "https://github.com/geek-fun/AnyTerm/releases/latest/download/latest.json";
-const LOG_TARGET: &str = "anyterm::updates";
-
-pub fn diagnostic_logger() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    tauri_plugin_log::Builder::new()
-        .targets([Target::new(TargetKind::LogDir {
-            file_name: Some("updates".into()),
-        })])
-        .filter(|metadata| metadata.target() == LOG_TARGET)
-        .build()
-}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,7 +53,6 @@ fn is_release_url(url: &Url) -> bool {
 pub async fn check_app_update(
     app: AppHandle,
     webview: Webview,
-    diagnostics: bool,
 ) -> Result<Option<UpdateInfo>, String> {
     let has_verification_key = app
         .config()
@@ -98,10 +86,6 @@ pub async fn check_app_update(
         })
         .build()
         .map_err(|error| error.to_string())?;
-
-    if diagnostics {
-        log::info!(target: LOG_TARGET, "GET {FEED}");
-    }
 
     let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
         return Ok(None);

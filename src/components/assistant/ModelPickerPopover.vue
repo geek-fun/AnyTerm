@@ -3,15 +3,22 @@
     <PopoverTrigger as-child>
       <button
         type="button"
-        class="model-pill ui-pressable"
+        class="model-trigger ui-pressable"
         :disabled="disabled"
         :aria-label="$t('assistant.chooseModel')"
+        :title="selectionLabel"
+        :aria-description="selectionLabel"
       >
-        <span class="model-pill__name">{{ activeModelLabel }}</span>
-        <span v-if="showReasoningSuffix" class="model-pill__effort">
+        <ProviderIcon :kind="activeProvider?.kind" />
+        <span class="model-trigger__name">{{ activeModelLabel }}</span>
+        <span v-if="showReasoningSuffix" class="model-trigger__effort">
           {{ $t(reasoningEffortLabelKey(effectiveReasoning)) }}
         </span>
-        <ChevronDown :size="13" class="shrink-0 opacity-65" aria-hidden="true" />
+        <ChevronDown
+          :size="12"
+          class="model-trigger__arrow shrink-0 opacity-65"
+          aria-hidden="true"
+        />
       </button>
     </PopoverTrigger>
     <PopoverContent
@@ -60,7 +67,10 @@
             }"
             @click="choose(item.provider.id, item.model.name)"
           >
-            <span class="truncate">{{ item.model.displayName || item.model.name }}</span>
+            <ProviderIcon :kind="item.provider.kind" />
+            <span class="min-w-0 flex-1 truncate">{{
+              item.model.displayName || item.model.name
+            }}</span>
             <span class="model-popover__item-meta">
               <span class="truncate text-[11px] text-muted-foreground">{{
                 item.provider.name
@@ -83,11 +93,13 @@
             type="button"
             role="option"
             :aria-selected="isSelected(group.provider.id, item.name)"
+            :aria-description="group.provider.name"
             class="model-popover__item ui-pressable"
             :class="{ 'model-popover__item--active': isSelected(group.provider.id, item.name) }"
             @click="choose(group.provider.id, item.name)"
           >
-            <span class="truncate">{{ item.displayName || item.name }}</span>
+            <ProviderIcon :kind="group.provider.kind" />
+            <span class="min-w-0 flex-1 truncate">{{ item.displayName || item.name }}</span>
             <Check
               v-if="isSelected(group.provider.id, item.name)"
               :size="14"
@@ -98,7 +110,7 @@
         </template>
 
         <p
-          v-if="!groupedProviders.length"
+          v-if="!groupedProviders.length && (search.trim() || !recentEntries.length)"
           class="px-3 py-4 text-center text-xs text-muted-foreground"
         >
           {{ $t('assistant.noMatchingModels') }}
@@ -147,6 +159,7 @@ import { Check, ChevronDown, ChevronRight, RotateCcw, Search } from 'lucide-vue-
 import { computed, ref, watch } from 'vue';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import ProviderIcon from './ProviderIcon.vue';
 import ReasoningEffortSlider from './ReasoningEffortSlider.vue';
 import {
   assistantProviders,
@@ -185,17 +198,15 @@ const enabledProviders = computed(() =>
   assistantProviders.value.filter(provider => provider.enabled),
 );
 
-const activeProvider = computed(
-  () =>
-    enabledProviders.value.find(provider => provider.id === props.providerId) ??
-    enabledProviders.value.find(provider => provider.isDefault) ??
-    enabledProviders.value[0] ??
-    null,
+const activeProvider = computed(() =>
+  props.providerId
+    ? enabledProviders.value.find(provider => provider.id === props.providerId)
+    : (enabledProviders.value.find(provider => provider.isDefault) ?? enabledProviders.value[0]),
 );
 
 const providerModels = (provider: AssistantProviderProfile): AssistantModelEntry[] => {
   const enabled = provider.models.filter(item => item.enabled);
-  if (enabled.length) return enabled;
+  if (provider.models.length) return enabled;
   if (!provider.selectedModel) return [];
   return [
     {
@@ -221,9 +232,14 @@ const activeModelEntry = computed(() => {
 const activeModelLabel = computed(
   () =>
     activeModelEntry.value?.displayName ||
-    props.model ||
-    activeProvider.value?.selectedModel ||
+    activeModelEntry.value?.name ||
     t('assistant.chooseModel'),
+);
+
+const selectionLabel = computed(() =>
+  activeProvider.value
+    ? [activeProvider.value.name, activeModelLabel.value].join(' · ')
+    : activeModelLabel.value,
 );
 
 const activeReasoningStops = computed<ReasoningEffort[]>(
@@ -243,7 +259,10 @@ const groupedProviders = computed(() => {
   return enabledProviders.value
     .map(provider => {
       const models = providerModels(provider).filter(item => {
-        if (!query) return true;
+        if (!query)
+          return !recentEntries.value.some(
+            recent => recent.provider.id === provider.id && recent.model.name === item.name,
+          );
         return (
           item.name.toLowerCase().includes(query) ||
           (item.displayName?.toLowerCase().includes(query) ?? false) ||
@@ -273,7 +292,8 @@ const isSelected = (providerId: string, modelName: string) =>
 const choose = (providerId: string, modelName: string) => {
   const provider = enabledProviders.value.find(p => p.id === providerId);
   const entry = provider ? providerModels(provider).find(m => m.name === modelName) : null;
-  const nextStops = entry?.reasoningStops ?? [];
+  if (!entry) return;
+  const nextStops = entry.reasoningStops ?? [];
   const baseEffort =
     props.reasoningEffort !== 'auto'
       ? snapReasoningEffort(props.reasoningEffort, nextStops)
@@ -293,41 +313,53 @@ watch(open, isOpen => {
 </script>
 
 <style scoped>
-.model-pill {
+.model-trigger {
   display: inline-flex;
-  max-width: 100%;
-  min-height: 26px;
+  min-width: 0;
+  max-width: 36%;
+  height: var(--action-size);
+  flex: 0 0 auto;
   align-items: center;
-  gap: 5px;
-  border-radius: 9999px;
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--surface));
-  padding: 2px 9px;
-  font-size: 12px;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 8px;
+  padding-inline: 6px;
   color: hsl(var(--foreground));
 }
-
-.model-pill:hover:not(:disabled) {
-  background: hsl(var(--accent));
+.model-trigger:hover:not(:disabled) {
+  background: var(--list-hover-bg);
 }
-
-.model-pill:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 1px;
+.model-trigger:disabled {
+  opacity: 0.55;
 }
-
-.model-pill__name {
-  max-width: 160px;
+.model-trigger__name {
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
 }
-
-.model-pill__effort {
-  color: hsl(var(--primary-text));
-  font-weight: 550;
+.model-trigger__effort {
+  color: hsl(var(--muted-foreground));
   white-space: nowrap;
+}
+@container assistant (max-width: 519px) {
+  .model-trigger {
+    max-width: min(30%, 88px);
+    padding-inline: 4px;
+  }
+  .model-trigger__effort {
+    display: none;
+  }
+}
+@container assistant (max-width: 339px) {
+  .model-trigger {
+    width: var(--action-size);
+  }
+  .model-trigger__name,
+  .model-trigger__arrow {
+    display: none;
+  }
 }
 
 .model-popover {
@@ -385,6 +417,7 @@ watch(open, isOpen => {
 }
 
 .model-popover__group-label {
+  overflow-wrap: anywhere;
   padding: 6px 8px 3px;
   font-size: 11px;
   font-weight: 600;

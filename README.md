@@ -62,7 +62,7 @@ All supported features are available without signing in to GEEKFUN or purchasing
 - **Direct protocol actions** open SSH, RDP or VNC from each card. Choose between accounts or open sessions when a protocol has several. Click the host name to inspect details without connecting.
 - Work across SSH, local shells, SFTP Files, RDP, and VNC in a shared tab strip and resizable split trees (`SSH + RDP`, `SSH + Files`, `Desktop + Files`). You can swap panes, move them between tabs, maximize them, or detach them without disconnecting.
 
-Use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
+Select **Import hosts** on an empty Hosts page or use **Hosts → + → Import hosts** to preview an AnyTerm JSON file (v1 or unified v2), named OpenSSH aliases, saved PuTTY sessions from the Windows Registry, or a PuTTY `.reg` export. Select individual hosts or use **Select all**. When filtering a long list, **Select all matches** keeps your other selections. Include any jump hosts required by the selected routes.
 
 Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **OpenSSH · ~/.ssh/config** in **Import hosts** and click **Preview**. Keep passwords and private keys in AnyTerm Keychains. OpenSSH imports the address, user, port, first usable identity path, and supported keepalive interval. Static includes in the configuration directory are read, and unsupported directives are kept as text. Inline commands and environment assignments are skipped because they can contain credentials.
 
@@ -70,17 +70,28 @@ Adding or editing a host leaves `~/.ssh/config` untouched. To read it, choose **
 
 ### Sessions & Terminal
 
+- Use the **Command palette** to start a local shell, connect over SSH, open a remote desktop or find keyboard shortcuts. Outside the terminal, the palette lists your open tabs first. Select a tab to resume it or choose **Open another session** for a separate connection.
 - Every xterm.js terminal and SFTP pane identifies its active account, environment, endpoint, and route. SFTP Files always displays its actual file destination and warns on shell gateway or container mismatches before writes.
 
-Open **Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
+Open **Command palette → Session activity** in an SSH pane to review command output, attach to a remote tmux session or track an approved background job. **Settings** in this panel lets you choose shell hooks, directory following and tmux discovery per host. See [Shell integration and session recovery](docs/session-activity.md) for setup and recovery limits.
+
+### Monitoring
+
+Open **Monitoring → Add hosts** to search saved SSH connections, choose accounts and start sampling. You can also choose **Monitor** on a host card. Select a row to inspect CPU, memory, root disk usage, network traffic, uptime and SSH latency. Collection requires Linux system metrics and permission to run read-only commands over SSH.
+
+Sampling continues across pages and while the desktop window is minimized. Use **Pause** for one connection or the entire watchlist. A locked vault, system sleep or mobile app suspension can interrupt collection. AnyTerm keeps up to 720 samples per connection in memory for charts covering the last hour. The watchlist survives a restart. Choose **Start monitoring** to resume.
+
+Open **Monitor** in a terminal for a live view of that SSH connection. Closing the panel leaves any running watchlist entry active.
 
 ### Remote desktop
 
-Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **New session → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
+Add RDP or VNC directly to any host in **Hosts**, or open a quick connection from **Command palette → Remote desktop**. Connect directly or bind to a saved SSH connection to reach loopback desktops without falling back to direct connections. Features include native **View only** enforcement, **Mini window** (always-on-top), independent **Move to window**, **Separate display windows**, monitor recovery, lightweight diagnostics (`Latency`, `Transfer`, `FPS`), and same-host shortcuts (`SSH`, `Files`, `Monitoring`) without interrupting the live desktop. See [remote desktop setup and security](docs/remote-desktop.md) for certificate verification, clipboard sharing, safe local-takeover handling, and supported authentication methods.
 
 ### Assistant and MCP
 
-- Configure a model in **Settings → Assistant**. Open a connected terminal to chat with the assistant. You can preview redacted terminal output before attaching it. A proposed command can be copied or inserted into a shell with bracketed paste.
+- Configure a model in **Settings → Assistant**. Open the Assistant in the top right or go to **Agents → Chat**. Both views share conversations, tools and approvals. Search chat history by title or connection. You can read past chats after closing a terminal.
+- Select a terminal by the message box to run commands or work with files. The sidebar picks up the current terminal, the SSH session behind Files or a single matching session in Monitoring. Without a terminal you can ask questions, get command suggestions and approve a request to list available connections.
+- Preview redacted terminal output before attaching it. You can copy a proposed command or insert it into a shell with bracketed paste. Review past decisions in **Agents → Audit log**.
 - **Compact context** summarizes earlier messages for the model. The token count in the assistant panel shows the current context usage.
 - Add blocked command patterns in **Settings → Assistant → Command safety**. They apply to assistant suggestions and MCP command requests.
 - Enable the bridge in **Agents → Client access** and grant specific capabilities per saved host. Grant terminal output access to individual tabs. Approve or deny requests to open a terminal or run a command in **Agents → Activity**.
@@ -196,7 +207,7 @@ Yes. AnyTerm is free and open source under the Apache 2.0 license.
 <details>
 <summary><strong>Does AnyTerm phone home?</strong></summary>
 
-No. AnyTerm collects no telemetry. Desktop update checks are off by default and run only if you enable them in **Settings → About**. It connects only to the remote hosts and optional AI model providers you configure, and your connections and credentials stay on your machine.
+No. AnyTerm collects no telemetry. Desktop builds with a verification key check GitHub Releases at startup and when you select **Check for updates** in **Settings → About**. Downloads and installation require your approval. Connections and credentials stay on your machine.
 </details>
 
 <details>

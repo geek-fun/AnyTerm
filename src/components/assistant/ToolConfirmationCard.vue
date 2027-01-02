@@ -17,11 +17,17 @@
         <Badge :variant="riskVariant">{{ $t(riskLabelKey) }}</Badge>
       </div>
     </div>
-    <div class="confirmation-target">
+    <p v-if="listingConnections" class="confirmation-explanation">
+      {{ $t('assistant.shareConnectionNames') }}
+    </p>
+    <div v-else class="confirmation-target">
       <span class="confirmation-target-label">{{ $t('assistant.targetHost') }}</span>
       <code>{{ request.targetLabel }}</code>
     </div>
-    <p v-if="request.target" class="text-xs text-muted-foreground break-words">
+    <p
+      v-if="request.target && !listingConnections"
+      class="text-xs text-muted-foreground break-words"
+    >
       {{ $t('tasks.route') }} · {{ targetRoute(request.target) || $t('tasks.direct') }} ·
       {{ request.requestId?.slice(0, 8) }}
     </p>
@@ -142,11 +148,13 @@ const emit = defineEmits<{
   decide: [decision: ConfirmationDecision];
 }>();
 
+const listingConnections = computed(() => props.request.toolName === 'anyterm__list_connections');
 const commandText = computed(() =>
   typeof props.request.arguments.command === 'string' ? props.request.arguments.command : '',
 );
 
 const previewText = computed(() => {
+  if (listingConnections.value) return '';
   if (commandText.value) return commandText.value;
   if (typeof props.request.arguments.path === 'string') {
     return `${props.request.toolName} ${props.request.arguments.path}`;

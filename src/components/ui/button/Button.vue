@@ -54,16 +54,13 @@ const delegatedProps = computed(() => {
 
 .button-labels > span {
   grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .button-labels > [data-hidden='true'] {
   visibility: hidden;
-}
-
-.pending-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .pending-icon {

@@ -24,11 +24,17 @@
           <a
             :href="href"
             class="ui-pressable relative z-10"
+            :aria-label="$t(section.title)"
             :aria-current="activeSection.id === section.id ? 'page' : undefined"
             @click="navigate"
           >
             <component :is="section.icon" :size="16" aria-hidden="true" />
-            {{ $t(section.title) }}
+            <span :class="{ 'settings-full-label': section.shortTitle }">{{
+              $t(section.title)
+            }}</span>
+            <span v-if="section.shortTitle" class="settings-short-label">{{
+              $t(section.shortTitle)
+            }}</span>
           </a>
         </RouterLink>
       </nav>
@@ -40,72 +46,77 @@
       aria-labelledby="settings-section-heading"
     >
       <header class="settings-panel-header">
-        <h2 id="settings-section-heading">{{ $t(activeSection.title) }}</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="settings-section-heading">{{ $t(activeSection.title) }}</h2>
+          <RouterLink
+            v-if="activeSection.id === 'assistant' && route.query.from === 'chat'"
+            class="text-sm underline"
+            :to="{ name: 'Agents' }"
+            >{{ $t('assistant.returnToChat') }}</RouterLink
+          >
+        </div>
         <p v-if="activeSection.showDescription">{{ $t(activeSection.description) }}</p>
       </header>
 
-      <div v-if="activeSection.id === 'general'" class="setting-row">
-        <div class="setting-label">
-          <Label for="settings-language">{{ $t('setting.language') }}</Label>
-          <p id="settings-language-help" class="sr-only">{{ $t('setting.languageHelp') }}</p>
+      <template v-if="activeSection.id === 'general'">
+        <div class="setting-row">
+          <div class="setting-label">
+            <Label for="settings-language">{{ $t('setting.language') }}</Label>
+            <p id="settings-language-help" class="sr-only">{{ $t('setting.languageHelp') }}</p>
+          </div>
+          <Select :model-value="app.languageType" @update:model-value="setLanguage">
+            <SelectTrigger
+              id="settings-language"
+              class="language-select"
+              aria-describedby="settings-language-help"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{{ $t('setting.auto') }}</SelectItem>
+              <SelectItem value="enUS">English</SelectItem>
+              <SelectItem value="zhCN">简体中文</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-        <Select :model-value="app.languageType" @update:model-value="setLanguage">
-          <SelectTrigger
-            id="settings-language"
-            class="language-select"
-            aria-describedby="settings-language-help"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">{{ $t('setting.auto') }}</SelectItem>
-            <SelectItem value="enUS">English</SelectItem>
-            <SelectItem value="zhCN">简体中文</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
 
-      <div v-else-if="activeSection.id === 'appearance'" class="setting-row theme-setting">
-        <div class="setting-label">
-          <h3 id="settings-theme-label">{{ $t('setting.theme') }}</h3>
-          <p id="settings-theme-help" class="sr-only">{{ $t('setting.themeHelp') }}</p>
+        <div class="setting-row theme-setting">
+          <div class="setting-label">
+            <h3 id="settings-theme-label">{{ $t('setting.theme') }}</h3>
+            <p id="settings-theme-help" class="sr-only">{{ $t('setting.themeHelp') }}</p>
+          </div>
+          <RadioGroup
+            :model-value="String(app.themeType)"
+            class="theme-options"
+            orientation="horizontal"
+            aria-labelledby="settings-theme-label"
+            aria-describedby="settings-theme-help"
+            @update:model-value="setTheme"
+          >
+            <RadioGroupItem
+              v-for="theme in themes"
+              :key="theme.value"
+              :value="theme.value"
+              class="theme-option ui-pressable"
+            >
+              <ThemePreview :mode="theme.preview" />
+              <span class="theme-caption">
+                {{ $t(theme.label) }}
+                <RadioGroupIndicator as-child
+                  ><Check :size="15" aria-hidden="true"
+                /></RadioGroupIndicator>
+              </span>
+            </RadioGroupItem>
+          </RadioGroup>
         </div>
-        <RadioGroup
-          :model-value="String(app.themeType)"
-          class="theme-options"
-          orientation="horizontal"
-          aria-labelledby="settings-theme-label"
-          aria-describedby="settings-theme-help"
-          @update:model-value="setTheme"
-        >
-          <RadioGroupItem
-            v-for="theme in themes"
-            :key="theme.value"
-            :value="theme.value"
-            class="theme-option ui-pressable"
-          >
-            <ThemePreview :mode="theme.preview" />
-            <span class="theme-caption">
-              {{ $t(theme.label) }}
-              <RadioGroupIndicator as-child
-                ><Check :size="15" aria-hidden="true"
-              /></RadioGroupIndicator>
-            </span>
-          </RadioGroupItem>
-        </RadioGroup>
-      </div>
-
+      </template>
       <TerminalSettings v-else-if="activeSection.id === 'terminal'" />
       <AssistantProvider v-else-if="activeSection.id === 'assistant'" />
       <VaultSettings v-else-if="activeSection.id === 'vault'" />
       <AccountSettings v-else-if="PLATFORM_ACCOUNT_ENABLED && activeSection.id === 'account'" />
 
       <template v-else>
-        <div class="setting-row">
-          <h3>{{ $t('setting.version') }}</h3>
-          <span class="setting-value">{{ appVersion }}</span>
-        </div>
-        <AppUpdates v-if="!sandboxed" />
+        <AppUpdates :version="appVersion" />
         <div class="setting-row">
           <h3>{{ $t('setting.license') }}</h3>
           <span class="setting-value">Apache 2.0</span>
@@ -156,12 +167,11 @@ import {
   MessageSquare,
   ShieldCheck,
   SlidersHorizontal,
-  SunMoon,
   Terminal,
   UserRound,
 } from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
-import { isOhos, touchTerminal, sandboxed } from '@/composables/usePlatform';
+import { isOhos, touchTerminal } from '@/composables/usePlatform';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button } from '@/components/ui/button';
@@ -200,6 +210,7 @@ onMounted(async () => {
 const sections: readonly {
   id: string;
   title: string;
+  shortTitle?: string;
   description: string;
   showDescription?: boolean;
   icon: unknown;
@@ -211,14 +222,9 @@ const sections: readonly {
     icon: SlidersHorizontal,
   },
   {
-    id: 'appearance',
-    title: 'setting.appearance',
-    description: 'setting.appearanceDescription',
-    icon: SunMoon,
-  },
-  {
     id: 'terminal',
     title: 'terminalExperience.settings',
+    shortTitle: 'setting.terminalShort',
     description: 'terminalExperience.settingsDescription',
     icon: Terminal,
   },
@@ -232,6 +238,7 @@ const sections: readonly {
   {
     id: 'vault',
     title: 'vault.title',
+    shortTitle: 'setting.vaultShort',
     description: 'vault.description',
     showDescription: true,
     icon: ShieldCheck,
@@ -264,6 +271,17 @@ const {
     settingsNavRef.value?.querySelector<HTMLElement>('a[aria-current="page"]') ?? null,
   watchSources: [() => activeSection.value.id],
 });
+
+watch(
+  [settingsNavRef, activeSection],
+  () => {
+    const nav = settingsNavRef.value;
+    const current = nav?.querySelector<HTMLElement>('a[aria-current="page"]');
+    if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
+    nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
+  },
+  { flush: 'post' },
+);
 
 const themes = [
   { value: '0', label: 'setting.auto', preview: 'system' },
@@ -344,6 +362,10 @@ const openLink = async (target: AboutLink) => {
   box-shadow: var(--liquid-sheen);
 }
 
+.settings-short-label {
+  display: none;
+}
+
 .settings-sidebar a:hover:not([aria-current='page']) {
   background: var(--list-hover-bg);
   color: hsl(var(--foreground));
@@ -392,8 +414,7 @@ const openLink = async (target: AboutLink) => {
 }
 
 .settings-panel-header p,
-.setting-row p,
-.setting-value {
+.setting-row p {
   color: hsl(var(--muted-foreground));
 }
 
@@ -489,16 +510,49 @@ const openLink = async (target: AboutLink) => {
   .settings-sidebar {
     border-inline-end: 0;
     border-block-end: 1px solid hsl(var(--border));
-    padding-block: 12px 8px;
-  }
-
-  .settings-sidebar h1 {
-    margin-block-end: 8px;
+    padding-block: 4px;
+    min-width: 0;
   }
 
   .settings-sidebar nav {
     display: flex;
-    flex-wrap: wrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    padding-block: 3px;
+    scrollbar-width: thin;
+  }
+
+  .settings-sidebar a {
+    flex-shrink: 0;
+    white-space: nowrap;
+    flex-grow: 1;
+    justify-content: center;
+    padding-inline: 5px;
+  }
+
+  .settings-short-label {
+    display: inline;
+  }
+  .settings-full-label {
+    display: none;
+  }
+
+  .setting-label:has(label[for='settings-language']) {
+    flex: 1 1 auto;
+  }
+}
+@media (max-width: 460px) {
+  .settings-sidebar a :deep(svg) {
+    display: none;
+  }
+  .settings-sidebar {
+    padding-inline: 4px;
+  }
+  .settings-sidebar nav {
+    gap: 1px;
+  }
+  .settings-sidebar a {
+    font-size: 12px;
   }
 }
 </style>

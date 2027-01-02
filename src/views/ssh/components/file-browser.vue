@@ -76,7 +76,8 @@ const staging = ref(false);
 const bookmarking = ref(false);
 const editPath = ref('');
 const editorEnabled = ref(false);
-const attemptedPath = ref<string>();
+const listingFailure = ref<{ target?: string; message: string }>();
+const bookmarksUnavailable = ref(false);
 const path = computed(() => directory.value?.path);
 const saved = computed(() => !!path.value && bookmarks.value.includes(path.value));
 const breadcrumbs = computed(() => {
@@ -105,18 +106,30 @@ const args = computed(() => ({ tab: props.tab.id }));
 
 const browse = async (target?: string) => {
   if (blocked.value || pending.value) return;
-  attemptedPath.value = target;
+  listingFailure.value = undefined;
   pending.value = true;
   error.value = '';
   try {
     directory.value = await invoke<RemoteDirectory>('sftp_list', { ...args.value, path: target });
   } catch (cause) {
-    error.value = describe(cause);
+    listingFailure.value = { target, message: describe(cause) };
   } finally {
     pending.value = false;
   }
 };
 
+const loadBookmarks = async () => {
+  if (!props.tab.hostId || bookmarking.value) return;
+  bookmarking.value = true;
+  try {
+    bookmarks.value = await invoke<string[]>('sftp_bookmarks', { hostId: props.tab.hostId });
+    bookmarksUnavailable.value = false;
+  } catch {
+    bookmarksUnavailable.value = true;
+  } finally {
+    bookmarking.value = false;
+  }
+};
 const toggleBookmark = async () => {
   if (!path.value || bookmarking.value) return;
   if (!props.tab.hostId) {
@@ -380,11 +393,7 @@ const listenForFiles = () => {
 onMounted(async () => {
   followed = isMismatch.value || isUnknownContext.value ? '' : (props.cwd ?? '');
   void browse(followed || undefined);
-  if (props.tab.hostId) {
-    void invoke<string[]>('sftp_bookmarks', { hostId: props.tab.hostId })
-      .then(result => (bookmarks.value = result))
-      .catch(cause => (error.value = describe(cause)));
-  }
+  void loadBookmarks();
   const stop = await Promise.resolve()
     .then(listenForFiles)
     .catch(() => undefined);
@@ -520,7 +529,10 @@ onUnmounted(() => {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="max-w-[min(380px,85vw)] max-h-70 overflow-auto">
-            <DropdownMenuItem :disabled="!path || pending || bookmarking" @select="toggleBookmark">
+            <DropdownMenuItem
+              :disabled="!path || pending || bookmarking || bookmarksUnavailable"
+              @select="toggleBookmark"
+            >
               {{ t(saved ? 'files.removeBookmark' : 'files.addBookmark') }}
             </DropdownMenuItem>
             <DropdownMenuItem
@@ -554,7 +566,10 @@ onUnmounted(() => {
         </Button>
       </div>
     </div>
-    <div v-if="pending || staging || drag || error" class="file-feedback">
+    <div
+      v-if="pending || staging || drag || error || listingFailure || bookmarksUnavailable"
+      class="file-feedback"
+    >
       <span role="status">{{
         pending
           ? t('common.loading')
@@ -564,13 +579,24 @@ onUnmounted(() => {
               ? t('files.dropFiles')
               : ''
       }}</span>
-      <div v-if="error" role="alert" class="text-destructive-text">
-        {{ error }}
+      <div v-if="error" role="alert" class="text-destructive-text">{{ error }}</div>
+      <div v-if="listingFailure" role="alert" class="text-destructive-text">
+        {{ listingFailure.message }}
         <Button
-          v-if="!path || attemptedPath !== path"
           variant="ghost"
           size="sm"
-          @click="browse(attemptedPath)"
+          :disabled="pending || blocked"
+          @click="browse(listingFailure.target)"
+          >{{ t('common.retry') }}</Button
+        >
+      </div>
+      <div v-if="bookmarksUnavailable" role="alert" class="text-destructive-text">
+        {{ t('files.bookmarksUnavailable') }}
+        <Button
+          variant="ghost"
+          size="sm"
+          :disabled="bookmarking || blocked"
+          @click="loadBookmarks"
           >{{ t('common.retry') }}</Button
         >
       </div>

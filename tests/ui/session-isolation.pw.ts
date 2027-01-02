@@ -1,3 +1,4 @@
+import { chooseCommand } from './palette';
 import { expect, test, type Page } from '@playwright/test';
 import { installDesktopFixture } from './desktop-fixture';
 import { installFileFixture, replaceRemoteEditorText } from './sftp-fixture';
@@ -30,8 +31,7 @@ const start = async (page: Page) => {
 };
 const newSsh = async (page: Page) => {
   const count = (await sshIds(page)).length;
-  await page.locator('#new-session').click();
-  await page.getByRole('menuitem', { name: /Example host/ }).click();
+  await chooseCommand(page, /^Open .*Example host/);
   await expect.poll(() => sshIds(page)).toHaveLength(count + 1);
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 };
@@ -100,6 +100,7 @@ test('opening a hidden pane from Hosts restores the split and routes input to th
   await expect(page.locator('.terminal-pane:visible')).toHaveCount(1);
   await page.getByRole('link', { name: 'Hosts', exact: true }).click();
   await page.getByRole('button', { name: 'Choose SSH connection for Example host' }).click();
+  await expect(page.locator('.conn-picker').getByRole('button')).toHaveCount(2);
   await page.getByRole('button', { name: /Open #1/ }).click();
   await expect(page.locator('.terminal-pane:visible')).toHaveCount(2);
   await expect(focused(page)).toBeFocused();
@@ -406,8 +407,7 @@ test('two pending splits of the same desktop keep separate tunnels, input and li
   await launchHosts(page, true);
   await page.locator('#host-launch-Studio-ssh').click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-  await page.locator('#new-session').click();
-  await page.getByRole('menuitem', { name: /Studio.*ssh/i }).click();
+  await chooseCommand(page, /^Open another session for Studio.*\(SSH\)/);
   await expect.poll(() => sshIds(page)).toHaveLength(2);
   const [first, second] = await sshIds(page);
   await defer(page, 'desktop_open');
@@ -457,8 +457,7 @@ test('a quick desktop follows the selected SSH route instead of the tab it was l
   await start(page);
   await newSsh(page);
   const [selected, origin] = await sshIds(page);
-  await page.locator('#new-session').click();
-  await page.getByRole('menuitem', { name: 'Remote desktop', exact: true }).click();
+  await chooseCommand(page, 'Remote desktop');
   const setup = page.locator('.setup:visible');
   await setup.getByRole('combobox').first().selectOption(selected);
   await setup.getByRole('button', { name: 'Use keychain' }).click();
@@ -496,8 +495,7 @@ test.describe('phone workspace', () => {
     await start(page);
     const draft = page.getByRole('textbox', { name: 'Command draft' });
     await draft.fill('echo first');
-    await page.locator('#new-session').tap();
-    await page.getByRole('menuitem', { name: /Example host/ }).tap();
+    await chooseCommand(page, /^Open .*Example host/, true);
     await expect.poll(() => sshIds(page)).toHaveLength(2);
     const [first] = await sshIds(page);
     await draft.fill('echo second');
@@ -510,7 +508,8 @@ test.describe('phone workspace', () => {
     await draft.fill('echo still editing');
     await settle(page, dependent);
     await expect.poll(() => calls(page, 'ssh_disconnect')).toEqual([{ sessionId: first }]);
-    await expect(page.locator('#workspace-switcher')).toHaveAccessibleName('Open tabs (1)');
+    await expect(page.locator('#workspace-switcher')).toHaveCount(0);
+    await expect(page.locator('.phone-title')).toHaveText('Example host');
     await expect(draft).toHaveValue('echo still editing');
     expect(await calls(page, 'ssh_write')).toHaveLength(0);
   });
@@ -622,6 +621,34 @@ test('tmux reconnect preserves the SFTP draft through a failed attachment and re
     .poll(() => calls(page, 'sftp_save_text'))
     .toEqual([expect.objectContaining({ text: 'preserve this change', revision: 'original' })]);
 });
+test('a saved host search opens the edited endpoint while its old tabs remain available', async ({
+  page,
+}) => {
+  await start(page);
+  await newSsh(page);
+  await page.getByRole('link', { name: 'Hosts', exact: true }).click();
+  await page.getByRole('button', { name: 'Open details for Example host' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit host' });
+  await edit.locator('#host-address').fill('replacement.example.test');
+  await edit.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(edit).toBeHidden();
+  await page.getByRole('button', { name: 'Choose SSH connection for Example host' }).click();
+  await expect(
+    page.locator('.conn-picker').getByRole('button', { name: 'Connect', exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Command palette' }).click();
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(palette.getByRole('option', { name: /^Switch to Example host/ })).toHaveCount(2);
+  await palette.getByRole('combobox').fill('open host example');
+  await expect(palette.getByRole('option', { selected: true })).toContainText(
+    'replacement.example.test',
+  );
+  await page.keyboard.press('Enter');
+  await expect.poll(() => sshIds(page)).toHaveLength(3);
+  await expect(page.locator('.session-target-endpoint')).toContainText('replacement.example.test');
+});
+
 test('a new split uses the edited address and the first pane keeps its original address', async ({
   page,
 }) => {
@@ -632,7 +659,7 @@ test('a new split uses the edited address and the first pane keeps its original 
   await edit.locator('#host-address').fill('new.example.test');
   await edit.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(edit).toBeHidden();
-  await tabs(page).click();
+  await chooseCommand(page, /^Switch to /);
   await split(page);
   await expect.poll(() => sshIds(page)).toHaveLength(2);
   await expect(page.locator('.session-target-endpoint')).toContainText('new.example.test');

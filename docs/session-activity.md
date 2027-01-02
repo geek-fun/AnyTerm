@@ -1,12 +1,17 @@
 # Shell integration and session recovery
 
-Open **Session activity** beside Find in an SSH terminal. The Commands view follows the selected pane. **Agent jobs** follows the same terminal. Open [Agents](agent-activity.md) for tasks across hosts, review deadlines and takeover controls.
+In an SSH terminal, open **Command palette → Session activity**. The Commands view follows the selected pane. **Agent jobs** follows the same terminal. Open [Agents](agent-activity.md) for tasks across hosts, review deadlines and takeover controls.
 
 ## Choose how the host reports commands
 
-**Settings → Shell on this host** starts in **Automatic**. AnyTerm keeps the host's login shell and reads existing OSC 7, 133 and 633 markers. Ordinary terminal input works without markers. A host that reports only its working directory enables directory following without command timing.
+**Session activity → Settings → Shell on this host** defaults to **Automatic · detect shell**. Open a new regular SSH tab or split to apply a change.
 
-If the Commands view stays empty, select **Bash 4.4+**, **Zsh**, **Fish** or **PowerShell 7+** and open a new regular SSH tab or split. The server must allow SSH exec requests and have the selected shell installed. These modes start interactive, non-login shells with temporary hooks. Login-only settings such as PATH changes in `.bash_profile`, `.zprofile` or Fish `status is-login` blocks may be missing. Choose Automatic to keep the normal login environment. The hooks leave startup files unchanged. Zsh uses a private temporary startup directory with cleanup on exit or hangup. PowerShell uses `pwsh`, keeps the profile prompt and uses PSReadLine when available. Its exit marker records success or failure. Windows paths are display-only. Choose **Off** to stop processing markers, suggestions and path links for this host. Open a new session to return to the normal login shell. tmux discovery has a separate switch.
+- **Automatic** checks the interpreter on a separate SSH channel with a 1.5-second timeout. It recognizes Bash 4.4+, Zsh 5+, Fish 3+ and standard PowerShell 7 installations. Temporary hooks report the user and directory at the prompt. If detection fails or the server rejects the launch request, AnyTerm requests an ordinary shell. Bash reads login profiles in order, but programs that check for a login shell may behave differently. Zsh and Fish start in login mode.
+- **Existing markers only** keeps the ordinary login shell and reads OSC 7, 133 and 633 markers that the host already emits. Choose this for custom startup environments. A host that reports only its directory enables directory following without command timing.
+- **Bash**, **Zsh**, **Fish** and **PowerShell** explicitly request an installed interactive shell using SSH exec. These modes can omit login-only settings. The hooks leave startup files unchanged. Zsh uses a temporary startup directory. PowerShell keeps the profile prompt and uses PSReadLine when available. Its exit marker records success or failure. Windows paths are display-only.
+- **Off** disables marker processing, suggestions and path links. Ordinary terminal input works without markers. tmux discovery has a separate switch.
+
+## Use shell reports
 
 - **Commands** keeps up to 100 blocks per open pane, with elapsed time, exit code when reported, and a bounded excerpt of recent visible output. Full-screen programs and multiplexers may suppress markers. Some edited, hidden or multiline commands have no title.
 - **Review with AI** prepares a redacted excerpt for a failed command. Inspect it, remove any remaining sensitive data and send it when ready. The Assistant keeps an existing draft. Nothing is sent automatically.
@@ -15,7 +20,7 @@ If the Commands view stays empty, select **Bash 4.4+**, **Zsh**, **Fish** or **P
 
 ## Read the target before acting
 
-The login endpoint identifies the SSH connection. Open **Connection details** in the terminal header to see its full address, environment and the focused pane’s reported user and working directory. The shell can report a different user after a switch. A reported root account or UID zero is highlighted. **Unknown** means the terminal has no current account report. **Unverified** indicates a possible jump such as `ssh`, `sudo -i` or `docker exec`. A command may fail, use an alias or enter a shell that sends no markers. Verify the current context before sensitive actions.
+The login endpoint identifies the SSH connection. Open **Connection details** in the terminal header to see its full address, environment and the focused pane’s reported user and working directory. The shell can report a different user after a switch. A reported root account or UID zero is highlighted. If a report is missing, the details omit that field and point to shell settings. **Unverified** indicates a possible jump such as `ssh`, `sudo -i` or `docker exec`. A command may fail, use an alias or enter a shell that sends no markers. Verify the current context before sensitive actions.
 
 Reports from a remote terminal are advisory. They cannot grant access, transfer an agent approval or change the underlying SSH or SFTP target. Check the actual file target in Files. A conflicting or uncertain target pauses directory following and requires confirmation before writes.
 

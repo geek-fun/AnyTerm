@@ -25,17 +25,21 @@
       </RouterLink>
     </p>
 
-    <Tabs v-model="activeTab" class="grid gap-4">
-      <TabsList class="w-fit">
-        <TabsTrigger value="providers">{{ $t('assistant.tabProviders') }}</TabsTrigger>
-        <TabsTrigger value="behavior">{{ $t('assistant.tabBehavior') }}</TabsTrigger>
-      </TabsList>
-
-      <TabsContent value="providers" class="grid gap-5">
+    <p v-if="loadingSettings" role="status">{{ $t('common.loading') }}</p>
+    <Button v-else-if="settingsUnavailable" variant="outline" @click="loadSettings">{{
+      $t('common.retry')
+    }}</Button>
+    <template v-else>
+      <div class="grid min-w-0 gap-5">
         <section class="grid gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-sm font-semibold">{{ $t('assistant.modelProviders') }}</h3>
-            <Button type="button" size="sm" @click="providerDialog?.openCreate()">
+            <Button
+              v-if="assistantProviders.length"
+              type="button"
+              size="sm"
+              @click="providerDialog?.openCreate()"
+            >
               <Plus :size="14" aria-hidden="true" />
               {{ $t('assistant.addProvider') }}
             </Button>
@@ -59,19 +63,19 @@
               :key="provider.id"
               class="provider-card"
               :class="{ 'provider-card--selected': selectedProviderId === provider.id }"
-              @click="selectedProviderId = provider.id"
             >
-              <div class="grid min-w-0 gap-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span
-                    class="h-2 w-2 shrink-0 rounded-full"
-                    :class="
-                      provider.isDefault && provider.enabled
-                        ? 'bg-[hsl(var(--status-success))]'
-                        : 'bg-border'
-                    "
-                    aria-hidden="true"
-                  />
+              <button
+                type="button"
+                class="ui-pressable grid min-w-0 flex-1 gap-1 text-start"
+                :aria-pressed="selectedProviderId === provider.id"
+                :aria-label="$t('assistant.modelsFor', { name: provider.name })"
+                :disabled="
+                  addingModelPending || probingAll || probingModels.size > 0 || syncingModels
+                "
+                @click="selectedProviderId = provider.id"
+              >
+                <span class="flex flex-wrap items-center gap-2">
+                  <ProviderIcon :kind="provider.kind" />
                   <span class="truncate text-sm font-semibold">{{ provider.name }}</span>
                   <Badge v-if="provider.isDefault && provider.enabled" variant="accent">
                     {{ $t('assistant.active') }}
@@ -84,11 +88,11 @@
                     {{ $t('assistant.modelCount', { count: provider.models.length }) }}
                     <template v-if="provider.hasKey"> · {{ $t('assistant.vaultSaved') }}</template>
                   </span>
-                </div>
-                <p class="truncate font-mono text-xs text-muted-foreground">
+                </span>
+                <span class="truncate font-mono text-xs text-muted-foreground">
                   {{ provider.baseUrl }}
-                </p>
-                <p
+                </span>
+                <span
                   v-if="providerTestResults[provider.id]"
                   role="status"
                   class="text-xs"
@@ -109,10 +113,10 @@
                   <template v-else>
                     ✗ {{ $t(errorCategoryKey(providerTestResults[provider.id].errorCategory)) }}
                   </template>
-                </p>
-              </div>
+                </span>
+              </button>
 
-              <div class="flex shrink-0 flex-wrap items-center gap-1.5" @click.stop>
+              <div class="provider-actions flex flex-wrap items-center gap-1.5">
                 <Button
                   v-if="!provider.isDefault && provider.enabled"
                   type="button"
@@ -128,6 +132,7 @@
                   size="sm"
                   variant="ghost"
                   class="h-7 px-2 text-xs"
+                  :disabled="!!testingProviderId"
                   :pending="testingProviderId === provider.id"
                   :pending-label="$t('assistant.testing')"
                   @click="testSavedProvider(provider)"
@@ -185,12 +190,12 @@
                 {{ $t('assistant.stop') }}
               </Button>
               <Button
-                v-else
+                v-else-if="filteredModels.filter(model => model.enabled).length > 1"
                 type="button"
                 size="sm"
                 variant="outline"
                 class="h-7 px-2.5 text-xs"
-                :disabled="!selectedProvider.models.length || syncingModels"
+                :disabled="!selectedProvider.enabled || syncingModels || probingModels.size > 0"
                 @click="probeAllModels"
               >
                 {{ $t('assistant.testAll') }}
@@ -200,7 +205,7 @@
                 size="sm"
                 variant="outline"
                 class="h-7 px-2.5 text-xs"
-                :disabled="syncingModels"
+                :disabled="syncingModels || probingModels.size > 0 || probingAll"
                 :pending="syncingModels"
                 :pending-label="$t('assistant.syncing')"
                 @click="syncModels"
@@ -209,11 +214,13 @@
                 {{ $t('assistant.syncModels') }}
               </Button>
               <Button
+                v-if="!addingModel"
+                id="assistant-add-model"
                 type="button"
                 size="sm"
                 variant="ghost"
                 class="h-7 px-2 text-xs"
-                @click="addingModel = !addingModel"
+                @click="beginAddModel"
               >
                 <Plus :size="13" aria-hidden="true" />
                 {{ $t('assistant.addModel') }}
@@ -227,7 +234,9 @@
             @submit.prevent="submitManualModel"
           >
             <Input
+              id="assistant-new-model"
               v-model="manualModelName"
+              :disabled="addingModelPending"
               class="min-w-44 flex-1"
               maxlength="200"
               required
@@ -235,30 +244,63 @@
               :aria-label="$t('assistant.model')"
               spellcheck="false"
             />
-            <Button type="submit" size="sm" :disabled="!manualModelName.trim()">
+            <Button
+              type="submit"
+              size="sm"
+              :pending="addingModelPending"
+              :disabled="addingModelPending || !manualModelName.trim()"
+            >
               {{ $t('assistant.addModel') }}
             </Button>
-            <Button type="button" size="sm" variant="ghost" @click="addingModel = false">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              :disabled="addingModelPending"
+              @click="endAddModel"
+            >
               {{ $t('dialogOps.cancel') }}
             </Button>
           </form>
 
           <div
-            v-if="selectedProvider.models.length > 5"
+            v-if="
+              selectedProvider.models.length > modelPreviewLimit ||
+              modelSearch ||
+              modelFilter !== 'all'
+            "
             class="flex flex-wrap items-center justify-between gap-2"
           >
             <Input
               v-model="modelSearch"
               type="search"
-              class="max-w-xs"
+              class="min-w-44 max-w-xs flex-1"
               :placeholder="$t('assistant.searchModels')"
               :aria-label="$t('assistant.searchModels')"
             />
-            <SegmentedControl
-              v-model="modelFilter"
-              :options="modelFilterOptions"
-              :aria-label="$t('assistant.filterModels')"
-            />
+            <div class="flex flex-wrap items-center gap-2">
+              <SegmentedControl
+                v-model="modelFilter"
+                :options="modelFilterOptions"
+                :aria-label="$t('assistant.filterModels')"
+              />
+              <Button
+                v-if="filteredModels.length > modelPreviewLimit"
+                aria-controls="assistant-model-list"
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="h-7 min-w-28 text-xs"
+                :aria-expanded="showAllModels"
+                @click="showAllModels = !showAllModels"
+              >
+                {{
+                  showAllModels
+                    ? $t('assistant.showFewerModels')
+                    : $t('assistant.showAllModels', { count: filteredModels.length })
+                }}
+              </Button>
+            </div>
           </div>
 
           <div
@@ -272,7 +314,11 @@
             }}
           </div>
 
-          <div v-else class="overflow-hidden rounded-lg border border-border bg-card">
+          <div
+            v-else
+            id="assistant-model-list"
+            class="overflow-hidden rounded-lg border border-border bg-card"
+          >
             <div v-for="model in visibleModels" :key="model.name" class="model-row">
               <div class="flex min-w-0 items-center gap-2">
                 <button
@@ -280,6 +326,11 @@
                   class="ui-pressable inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent"
                   :class="{ 'text-primary-text': isDefaultModel(selectedProvider, model.name) }"
                   :aria-label="$t('assistant.setActiveModel', { name: model.name })"
+                  :disabled="
+                    !model.enabled ||
+                    !selectedProvider.enabled ||
+                    isDefaultModel(selectedProvider, model.name)
+                  "
                   @click="selectDefaultModel(selectedProvider, model.name)"
                 >
                   <Star
@@ -290,8 +341,11 @@
                 </button>
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="truncate font-mono text-xs font-medium">
-                      {{ model.displayName || model.name }}
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <ProviderIcon :kind="selectedProvider.kind" />
+                      <span class="truncate font-mono text-xs font-medium">
+                        {{ model.displayName || model.name }}
+                      </span>
                     </span>
                     <Badge v-if="isDefaultModel(selectedProvider, model.name)" variant="accent">
                       {{ $t('assistant.active') }}
@@ -303,7 +357,7 @@
                 </div>
               </div>
 
-              <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <div class="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
                 <Popover v-if="model.reasoningStops.length">
                   <PopoverTrigger as-child>
                     <button
@@ -397,57 +451,56 @@
                   ✗ {{ $t('assistant.probeFailed') }}
                 </Badge>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  class="h-6 px-2 text-xs"
-                  :pending="probingModels.has(model.name)"
-                  :pending-label="$t('assistant.testing')"
-                  @click="probeSingleModel(selectedProvider.id, model.name)"
-                >
-                  {{ $t('assistant.test') }}
-                </Button>
+                <div class="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    class="h-7 min-w-11 px-1.5 text-xs"
+                    :disabled="
+                      !model.enabled ||
+                      !selectedProvider.enabled ||
+                      probingModels.has(model.name) ||
+                      probingAll ||
+                      syncingModels
+                    "
+                    :aria-label="$t('assistant.testModel', { name: model.name })"
+                    :pending="probingModels.has(model.name)"
+                    @click="probeSingleModel(selectedProvider.id, model.name)"
+                  >
+                    <Spinner v-if="probingModels.has(model.name)" size="sm" />
+                    <span v-else>{{ $t('assistant.test') }}</span>
+                  </Button>
 
-                <Switch
-                  :checked="model.enabled"
-                  :aria-label="$t('assistant.toggleModel', { name: model.name })"
-                  @update:checked="val => toggleModelEnabled(selectedProvider.id, model.name, val)"
-                />
+                  <Switch
+                    :checked="model.enabled"
+                    :disabled="probingModels.has(model.name) || probingAll || syncingModels"
+                    :aria-label="$t('assistant.toggleModel', { name: model.name })"
+                    @update:checked="
+                      val => toggleModelEnabled(selectedProvider.id, model.name, val)
+                    "
+                  />
 
-                <Button
-                  v-if="model.manual"
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  :aria-label="$t('assistant.removeModel', { name: model.name })"
-                  @click="removeModel(selectedProvider.id, model.name)"
-                >
-                  <X :size="13" aria-hidden="true" />
-                </Button>
+                  <Button
+                    v-if="model.manual"
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    :disabled="probingModels.has(model.name) || probingAll || syncingModels"
+                    :aria-label="$t('assistant.removeModel', { name: model.name })"
+                    @click="removeModel(selectedProvider.id, model.name)"
+                  >
+                    <X :size="13" aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
-            </div>
-
-            <div
-              v-if="filteredModels.length > 8 && !showAllModels"
-              class="border-t border-border bg-surface/50 px-3 py-2 text-center"
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                class="h-7 text-xs"
-                @click="showAllModels = true"
-              >
-                {{ $t('assistant.showAllModels', { count: filteredModels.length }) }}
-              </Button>
             </div>
           </div>
         </section>
-      </TabsContent>
+      </div>
 
-      <TabsContent value="behavior" class="grid gap-5">
-        <section class="grid gap-2.5 rounded-lg border border-border bg-card p-4">
+      <div class="assistant-defaults grid min-w-0 gap-5">
+        <section class="grid gap-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="grid gap-0.5">
               <h3 class="text-sm font-semibold">{{ $t('assistant.globalSystemPrompt') }}</h3>
@@ -476,12 +529,9 @@
           >
             {{ configDraft.systemPrompt }}
           </p>
-          <p v-else class="text-xs text-muted-foreground">
-            {{ $t('assistant.noGlobalPrompt') }}
-          </p>
         </section>
 
-        <section class="grid gap-3 rounded-lg border border-border bg-card p-4">
+        <section class="grid gap-3">
           <div class="grid gap-0.5">
             <h3 class="text-sm font-semibold">{{ $t('assistant.defaultPermissions') }}</h3>
             <p class="text-xs text-muted-foreground">
@@ -507,7 +557,7 @@
                 id="assistant-command-rules"
                 v-model="blockedPatterns"
                 class="ui-field rules-textarea"
-                :disabled="savingRules"
+                :disabled="savingRules || !rulesLoaded"
                 aria-describedby="assistant-rules-help"
                 maxlength="6432"
                 rows="4"
@@ -525,6 +575,17 @@
                 {{ $t('assistant.commandRulesSaved') }}
               </p>
               <Button
+                v-if="!rulesLoaded"
+                type="button"
+                size="sm"
+                class="justify-self-start"
+                variant="outline"
+                :disabled="savingRules"
+                @click="loadRules"
+                >{{ $t('common.retry') }}</Button
+              >
+              <Button
+                v-else
                 type="submit"
                 size="sm"
                 variant="outline"
@@ -539,7 +600,7 @@
           </details>
         </section>
 
-        <section class="grid gap-4 rounded-lg border border-border bg-card p-4">
+        <section class="grid gap-4">
           <h3 class="text-sm font-semibold">{{ $t('assistant.contextAndPrivacy') }}</h3>
 
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -671,8 +732,8 @@
             {{ $t(configStatus) }}
           </p>
         </section>
-      </TabsContent>
-    </Tabs>
+      </div>
+    </template>
 
     <ProviderFormDialog ref="providerDialog" @saved="onProviderSaved" />
 
@@ -746,8 +807,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, Plus, RefreshCw, RotateCcw, Star, Trash2, X } from 'lucide-vue-next';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { AccessLevelPicker, ReasoningEffortSlider } from '@/components/assistant';
+import { AccessLevelPicker, ProviderIcon, ReasoningEffortSlider } from '@/components/assistant';
 import { Badge } from '@/components/ui/badge';
+import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog';
 import {
@@ -763,7 +825,6 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ProviderFormDialog from './provider-form-dialog.vue';
 import {
   addAssistantModel,
@@ -775,6 +836,7 @@ import {
   deleteAssistantModel,
   deleteAssistantProviderProfile,
   errorCategoryKey,
+  isUsableModel,
   loadAssistantProvider,
   probeAssistantModel,
   reasoningEffortLabelKey,
@@ -798,7 +860,6 @@ import { useVaultStore } from '@/store/vaultStore';
 const { t } = useLang();
 const vault = useVaultStore();
 
-const activeTab = ref('providers');
 const providerDialog = ref<InstanceType<typeof ProviderFormDialog> | null>(null);
 const selectedProviderId = ref('');
 const globalError = ref('');
@@ -813,6 +874,8 @@ const addingModel = ref(false);
 const manualModelName = ref('');
 const modelSearch = ref('');
 const modelFilter = ref<'all' | 'enabled'>('all');
+const modelPreviewLimit = 3;
+const recentlyAddedModel = ref('');
 const showAllModels = ref(false);
 const probingModels = reactive(new Set<string>());
 const probingAll = ref(false);
@@ -858,9 +921,21 @@ const filteredModels = computed(() => {
   });
 });
 
-const visibleModels = computed(() =>
-  showAllModels.value ? filteredModels.value : filteredModels.value.slice(0, 8),
-);
+const visibleModels = computed(() => {
+  const matches = filteredModels.value;
+  if (showAllModels.value || matches.length <= modelPreviewLimit) return matches;
+  const pinned = matches.filter(
+    model =>
+      model.name === selectedProvider.value?.selectedModel ||
+      model.name === recentlyAddedModel.value,
+  );
+  const preview = new Set(pinned);
+  for (const model of matches) {
+    if (preview.size >= modelPreviewLimit) break;
+    preview.add(model);
+  }
+  return matches.filter(model => preview.has(model));
+});
 
 const modelFilterOptions = computed(() => [
   { id: 'all', label: t('assistant.filterAll') },
@@ -880,7 +955,7 @@ const protocolLabel = (style: ApiStyle) => {
 };
 
 const isDefaultModel = (provider: AssistantProviderProfile, modelName: string) =>
-  provider.selectedModel === modelName;
+  provider.isDefault && provider.selectedModel === modelName && isUsableModel(provider, modelName);
 
 const latencyBadgeVariant = (ms: number) => {
   if (ms < 800) return 'success';
@@ -907,47 +982,66 @@ const syncSelection = () => {
   }
 };
 
-onMounted(async () => {
+const settingsUnavailable = ref(false);
+const loadingSettings = ref(false);
+const rulesLoaded = ref(false);
+const loadSettings = async () => {
+  if (loadingSettings.value) return;
+  loadingSettings.value = true;
+  globalError.value = '';
   try {
     await loadAssistantProvider();
     configDraft.value = { ...defaultAssistantConfig(), ...assistantConfig.value };
     syncSelection();
+    settingsUnavailable.value = false;
   } catch (failure) {
-    globalError.value = assistantErrorKey(failure);
+    settingsUnavailable.value = true;
+    globalError.value =
+      assistantErrorKey(failure) === 'vault.lockedHelp'
+        ? 'vault.lockedHelp'
+        : 'assistant.loadSettingsFailed';
+  } finally {
+    loadingSettings.value = false;
   }
-});
+};
+onMounted(loadSettings);
 
-onMounted(async () => {
+const loadRules = async () => {
+  if (savingRules.value) return;
+  rulesError.value = '';
   savingRules.value = true;
   try {
     blockedPatterns.value = (await invoke<string[]>('get_assistant_command_rules')).join('\n');
+    rulesLoaded.value = true;
   } catch {
     rulesError.value = 'assistant.commandRulesUnavailable';
   } finally {
     savingRules.value = false;
   }
-});
+};
+onMounted(loadRules);
 
 watch(
   () => vault.status?.locked,
   (locked, wasLocked) => {
     if (wasLocked && locked === false && globalError.value === 'vault.lockedHelp') {
-      globalError.value = '';
-      void loadAssistantProvider()
-        .then(syncSelection)
-        .catch(() => {});
+      void loadSettings();
+      if (!rulesLoaded.value) void loadRules();
     }
   },
 );
 
 watch(selectedProviderId, () => {
   modelSearch.value = '';
+  recentlyAddedModel.value = '';
   modelFilter.value = 'all';
   showAllModels.value = false;
+  manualModelName.value = '';
   addingModel.value = false;
 });
 
 const onProviderSaved = (profile: AssistantProviderProfile) => {
+  delete providerTestResults[profile.id];
   selectedProviderId.value = profile.id;
   globalError.value = '';
 };
@@ -1027,17 +1121,38 @@ const syncModels = async () => {
   }
 };
 
+const addingModelPending = ref(false);
+const beginAddModel = async () => {
+  addingModel.value = true;
+  await nextTick();
+  document.getElementById('assistant-new-model')?.focus();
+};
+const endAddModel = async () => {
+  addingModel.value = false;
+  manualModelName.value = '';
+  await nextTick();
+  document.getElementById('assistant-add-model')?.focus();
+};
 const submitManualModel = async () => {
   const provider = selectedProvider.value;
   const name = manualModelName.value.trim();
-  if (!provider || !name) return;
+  if (!provider || !name || addingModelPending.value) return;
+  addingModelPending.value = true;
   globalError.value = '';
   try {
     await addAssistantModel(provider.id, name);
-    manualModelName.value = '';
-    addingModel.value = false;
+    if (selectedProvider.value?.id === provider.id) {
+      recentlyAddedModel.value = name;
+      if (!filteredModels.value.some(model => model.name === name)) {
+        modelFilter.value = 'all';
+        modelSearch.value = '';
+      }
+      await endAddModel();
+    }
   } catch (failure) {
     globalError.value = assistantErrorKey(failure);
+  } finally {
+    addingModelPending.value = false;
   }
 };
 
@@ -1161,6 +1276,7 @@ const saveCurrentConfig = async () => {
     configStatus.value = 'assistant.configSaved';
     return true;
   } catch (failure) {
+    configDraft.value = { ...defaultAssistantConfig(), ...assistantConfig.value };
     globalError.value = assistantErrorKey(failure);
   } finally {
     savingConfig.value = false;
@@ -1168,6 +1284,7 @@ const saveCurrentConfig = async () => {
 };
 
 const patchConfig = (patch: Partial<AssistantConfig>) => {
+  if (savingConfig.value) return;
   configDraft.value = { ...configDraft.value, ...patch };
   void saveCurrentConfig();
 };
@@ -1211,7 +1328,7 @@ const runClearHistory = async () => {
 };
 
 const saveRules = async () => {
-  if (savingRules.value) return;
+  if (!rulesLoaded.value || savingRules.value) return;
   rulesError.value = '';
   rulesSaved.value = false;
   savingRules.value = true;
@@ -1238,7 +1355,22 @@ const saveRules = async () => {
 <style scoped>
 .assistant-settings {
   display: grid;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+.assistant-defaults > section {
+  border-block-start: 1px solid hsl(var(--border));
+  padding-block-start: 16px;
+}
+.assistant-settings section {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.provider-card > button {
+  flex-basis: 168px;
+}
+.provider-actions {
+  min-width: 0;
 }
 
 .provider-card {
@@ -1249,7 +1381,6 @@ const saveRules = async () => {
   gap: 10px 14px;
   border-bottom: 1px solid hsl(var(--border));
   padding: 12px 14px;
-  cursor: pointer;
 }
 
 .provider-card:last-child {
@@ -1319,6 +1450,9 @@ const saveRules = async () => {
 }
 
 .provider-notice {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;

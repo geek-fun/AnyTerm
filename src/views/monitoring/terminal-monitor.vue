@@ -1,25 +1,12 @@
 <template>
-  <aside id="terminal-monitor" class="terminal-monitor" aria-labelledby="terminal-monitor-heading">
-    <header class="flex items-center justify-between gap-2">
-      <div class="min-w-0">
-        <h2 id="terminal-monitor-heading">{{ $t('monitoring.monitorHost') }}</h2>
-        <p
-          v-if="endpointLabel"
-          class="truncate text-xs text-muted-foreground"
-          :title="endpointLabel"
-        >
-          {{ endpointLabel }}
-        </p>
-      </div>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        :aria-label="$t('common.close')"
-        @click="emit('close')"
-      >
-        <X :size="15" aria-hidden="true" />
-      </Button>
-    </header>
+  <section
+    id="terminal-monitor"
+    class="terminal-monitor"
+    :aria-label="$t('monitoring.monitorHost')"
+  >
+    <p v-if="endpointLabel" class="truncate text-xs text-muted-foreground" :title="endpointLabel">
+      {{ endpointLabel }}
+    </p>
     <div class="monitor-toolbar">
       <span class="status" :data-tone="statusTone(status)" role="status">
         {{ $t(`monitoring.${status}`) }}
@@ -31,19 +18,16 @@
       {{ $t('monitoring.lastSample') }} <time>{{ sampleTime(sample?.at) }}</time>
     </p>
     <p v-if="reading?.error" class="monitor-error" role="status">{{ errorLabel(reading.error) }}</p>
-  </aside>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { X } from 'lucide-vue-next';
-import { Button } from '@/components/ui/button';
 import { latestSample, useMonitoringStore } from '@/store/monitoringStore';
 import { statusTone, useMetricLabels } from './metrics';
 import MonitorInterval from './monitor-interval.vue';
 import MonitorMetrics from './monitor-metrics.vue';
 
 const props = defineProps<{ connectionId: string; connected: boolean; endpointLabel?: string }>();
-const emit = defineEmits<{ close: [] }>();
 const monitoring = useMonitoringStore();
 const reading = computed(() => monitoring.readings[props.connectionId]);
 const status = computed(() =>
@@ -60,13 +44,7 @@ const { sampleTime, errorLabel } = useMetricLabels();
   min-width: 0;
   overflow: auto;
   padding: 10px 12px;
-  border-inline-start: 1px solid hsl(var(--border));
   background: hsl(var(--surface));
-}
-.terminal-monitor h2 {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
 }
 .monitor-toolbar {
   display: flex;
