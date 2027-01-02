@@ -1083,6 +1083,7 @@ const riskLabelKey = (risk: ToolStepItem['riskLevel']) => {
 
 const toolLabel = (name: string) => {
   const keys: Record<string, string> = {
+    anyterm__list_connections: 'mcp.listHosts',
     anyterm__command_job: 'continuity.job',
     anyterm__run_command: 'assistant.toolRunCommand',
     anyterm__read_terminal_output: 'assistant.toolReadOutput',

@@ -1496,6 +1496,8 @@ export const enUS = {
     approvalModeAutoHelp:
       'Auto mode: permitted reads and elevated changes run automatically; destructive commands still require confirmation.',
     confirmationTitle: 'Approval required',
+    shareConnectionNames:
+      'Share the names and IDs of permitted SSH connections with the model? This does not open a connection or share credentials.',
     targetHost: 'Target',
     destructiveAlwaysConfirm:
       'Destructive commands always require explicit per-command approval and cannot be auto-approved.',

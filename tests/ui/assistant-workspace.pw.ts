@@ -161,10 +161,26 @@ test('compact Chinese chat uses the window bar for history and keeps a single co
   await page.goto('/');
   await page.locator('#terminal-assistant-toggle').click();
   const input = page.locator('.assistant-textarea:visible');
+  await page.evaluate(() =>
+    window.anytermFixture.configureAssistantTurn({
+      confirmTool: {
+        toolName: 'anyterm__list_connections',
+        command: '',
+        arguments: {},
+        riskLevel: 'safe',
+        explanation: '',
+      },
+    }),
+  );
   await input.fill('查找主机');
   await page.locator('.terminal-dock-header a').click();
   await expect(input).toHaveValue('查找主机');
   await input.press('Enter');
+  await expect(page.getByText('列出已授权主机', { exact: true })).toBeVisible();
+  await expect(page.getByText(/允许向模型提供已授权的 SSH 连接名称和 ID/)).toBeVisible();
+  await expect(page.getByText('{}', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '允许一次', exact: true }).click();
+  await expect(input).toBeEnabled();
   const history = page.getByRole('banner').getByRole('button', { name: '聊天记录' });
   await history.click();
   await expect(page.getByRole('option', { name: /查找主机/ })).toBeVisible();

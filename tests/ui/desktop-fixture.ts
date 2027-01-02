@@ -1992,6 +1992,7 @@ export const installDesktopFixture = ({
               confirmNextToolCall = null;
               const toolCallId = `tc-${now}`;
               const needsConfirm =
+                cfg.toolName === 'anyterm__list_connections' ||
                 cfg.riskLevel === 'destructive' ||
                 (cfg.riskLevel === 'elevated' && req.approvalMode !== 'Auto');
               emitEv({

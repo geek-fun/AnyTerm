@@ -1428,6 +1428,8 @@ export const zhCN = {
     approvalModeAskHelp: '询问模式：已允许的只读诊断自动执行，变更类操作需确认。',
     approvalModeAutoHelp: '自动模式：已允许的只读和常规变更自动执行，高危命令仍需逐次确认。',
     confirmationTitle: '需要确认操作',
+    shareConnectionNames:
+      '允许向模型提供已授权的 SSH 连接名称和 ID 吗？此操作不会连接主机或发送凭据。',
     targetHost: '目标',
     destructiveAlwaysConfirm: '高危命令始终需要逐次手动确认，无法自动放行。',
     allowOnce: '允许一次',
