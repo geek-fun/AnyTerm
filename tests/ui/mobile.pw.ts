@@ -1281,8 +1281,9 @@ test('mobile About opens exact repository and legal links with pending and failu
   await launch(page);
   await page.locator('.sidebar-footer a').tap();
   await page.getByRole('link', { name: 'About', exact: true }).tap();
-  await expect(page.getByRole('button', { name: 'Check now' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check for updates' })).toHaveCount(0);
 
+  expect(await page.evaluate(() => window.anytermFixture.calls)).not.toContain('check_app_update');
   const privacy = page.getByRole('button', { name: 'Privacy Policy' });
   await expect(privacy).toBeVisible();
   await page.evaluate(() => window.anytermFixture.defer('plugin:opener|open_url'));

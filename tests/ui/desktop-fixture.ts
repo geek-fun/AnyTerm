@@ -3,7 +3,6 @@ type Fixture = {
   setReview: (_items: unknown[]) => void;
   androidBack: () => void;
   calls: string[];
-  updateChecks: boolean[];
   setUpdate: (_update: { rid: number; version: string; notes: string } | null) => void;
   arguments: [string, unknown][];
   defer: (_command: string) => void;
@@ -40,6 +39,7 @@ declare global {
 
 export const installDesktopFixture = ({
   failInitialHostLoad = false,
+  deferStartupUpdate = false,
   assistant = false,
   directReviewTtl = 300000,
   assistantConfig = undefined as
@@ -374,7 +374,6 @@ export const installDesktopFixture = ({
     ],
   ]);
   const calls: string[] = [];
-  const updateChecks: boolean[] = [];
   let update: { rid: number; version: string; notes: string } | null = null;
   const argumentsList: [string, unknown][] = [];
   const deferred = new Map<string, Promise<void>>();
@@ -679,7 +678,6 @@ export const installDesktopFixture = ({
       });
     },
     calls,
-    updateChecks,
     setUpdate: value => {
       update = value;
     },
@@ -843,7 +841,6 @@ export const installDesktopFixture = ({
           input?: Record<string, unknown>;
           config?: typeof assistantBehaviorConfig;
           patterns?: string[];
-          diagnostics?: boolean;
           handler?: number;
           channelId?: number;
           event?: string;
@@ -2285,7 +2282,6 @@ export const installDesktopFixture = ({
             announceMcp();
             return;
           case 'check_app_update':
-            updateChecks.push(args.diagnostics === true);
             return update;
           case 'install_app_update':
           case 'plugin:resources|close':
@@ -2333,4 +2329,5 @@ export const installDesktopFixture = ({
       },
     },
   });
+  if (deferStartupUpdate) window.anytermFixture.defer('check_app_update');
 };

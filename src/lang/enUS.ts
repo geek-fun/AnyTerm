@@ -1710,16 +1710,11 @@ export const enUS = {
     legal: 'Legal',
   },
   updates: {
-    heading: 'Check for updates at startup',
-    checkHelp:
-      'Checks GitHub Releases when AnyTerm starts. Updates require your approval to install.',
-    diagnostics: 'Update diagnostics',
-    diagnosticsHelp: 'Record update checks in a log on this device.',
-    check: 'Check now',
+    check: 'Check for updates',
     checking: 'Checking…',
     upToDate: 'You’re up to date.',
     checkFailed: 'Couldn’t check for updates. Check your connection and try again.',
-    unavailable: 'This build has no update verification key.',
+    unavailable: 'Updates are unavailable in this build.',
     available: 'AnyTerm {version} is available',
     view: 'View update',
     noNotes: 'No release notes were provided.',

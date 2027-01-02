@@ -4,6 +4,10 @@ All notable changes to AnyTerm are recorded here.
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop builds check for signed updates at startup. Review and install updates in Settings → About.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

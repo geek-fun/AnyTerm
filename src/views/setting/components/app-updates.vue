@@ -1,59 +1,29 @@
 <template>
-  <section v-if="updater.supported" class="updates" aria-labelledby="updates-heading">
-    <div class="update-row">
-      <div>
-        <h3 id="updates-heading">{{ $t('updates.heading') }}</h3>
-        <p id="updates-check-help" class="sr-only">{{ $t('updates.checkHelp') }}</p>
+  <section class="updates" aria-labelledby="app-version">
+    <div class="version-row">
+      <div class="version-info">
+        <h3 id="app-version">{{ $t('setting.version') }}</h3>
+        <span>{{ version }}</span>
       </div>
-      <SwitchRoot
-        class="update-switch ui-pressable"
-        :checked="app.updateChecksEnabled"
-        :disabled="updater.installing || updater.restarting"
-        aria-labelledby="updates-heading"
-        aria-describedby="updates-check-help"
-        @update:checked="app.setUpdateChecksEnabled"
-      >
-        <SwitchThumb class="update-switch-thumb" />
-      </SwitchRoot>
-    </div>
-
-    <div class="update-row">
-      <div>
-        <h4 id="updates-diagnostics">{{ $t('updates.diagnostics') }}</h4>
-        <p id="updates-diagnostics-help" class="sr-only">{{ $t('updates.diagnosticsHelp') }}</p>
-      </div>
-      <SwitchRoot
-        class="update-switch ui-pressable"
-        :checked="app.updateDiagnosticsEnabled"
-        aria-labelledby="updates-diagnostics"
-        aria-describedby="updates-diagnostics-help"
-        @update:checked="app.setUpdateDiagnosticsEnabled"
-      >
-        <SwitchThumb class="update-switch-thumb" />
-      </SwitchRoot>
-    </div>
-
-    <div class="check-row">
-      <Button
-        variant="outline"
-        :pending="updater.status === 'checking'"
-        :pending-label="$t('updates.checking')"
-        :disabled="
-          !app.updateChecksEnabled ||
-          updater.status === 'checking' ||
-          updater.installing ||
-          updater.installed
-        "
-        @click="updater.check"
-      >
-        {{ $t('updates.check') }}
-      </Button>
-      <p role="status">
-        <span v-if="updater.status === 'checking'" class="sr-only">{{
-          $t('updates.checking')
+      <div v-if="updater.supported && !updater.installed" class="check-row">
+        <span v-if="updater.status === 'unavailable'" role="status">{{
+          $t('updates.unavailable')
         }}</span>
-        <span v-else-if="updater.status === 'upToDate'">{{ $t('updates.upToDate') }}</span>
-      </p>
+        <template v-else>
+          <span v-if="updater.status === 'upToDate'" role="status">{{
+            $t('updates.upToDate')
+          }}</span>
+          <Button
+            variant="outline"
+            :pending="updater.checking"
+            :pending-label="$t('updates.checking')"
+            :disabled="updater.checking || updater.installing"
+            @click="updater.check"
+          >
+            {{ $t('updates.check') }}
+          </Button>
+        </template>
+      </div>
     </div>
 
     <div v-if="updater.update" class="update-detail">
@@ -66,7 +36,7 @@
         <Button
           :pending="updater.installing"
           :pending-label="$t('updates.working')"
-          :disabled="updater.installing || updater.status === 'checking'"
+          :disabled="updater.installing || updater.checking"
           @click="updater.install"
         >
           {{ $t('updates.install') }}
@@ -92,15 +62,13 @@
 </template>
 
 <script setup lang="ts">
-import { SwitchRoot, SwitchThumb } from 'radix-vue';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Button } from '@/components/ui/button';
-import { useAppStore } from '@/store';
 import { useUpdateStore } from '@/store/updateStore';
 
+defineProps<{ version: string }>();
 const { t } = useI18n();
-const app = useAppStore();
 const updater = useUpdateStore();
 const progressMessage = computed(() => {
   const progress = updater.progress;
@@ -112,7 +80,6 @@ const progressMessage = computed(() => {
 });
 const errors = {
   checkFailed: 'updates.checkFailed',
-  unavailable: 'updates.unavailable',
   installFailed: 'updates.installFailed',
   restartFailed: 'updates.restartFailed',
 } as const;
@@ -129,19 +96,18 @@ const errorMessage = computed(() =>
   padding-block: 14px;
 }
 
-.update-row,
+.version-row,
+.version-info,
 .check-row {
   display: flex;
   align-items: center;
-  gap: 8px 16px;
-}
-
-.update-row {
-  justify-content: space-between;
-}
-
-.check-row {
   flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.version-row {
+  min-height: 35px;
+  justify-content: space-between;
 }
 
 .updates h3,
@@ -149,53 +115,11 @@ const errorMessage = computed(() =>
   font-weight: 600;
 }
 
-.updates p {
+.updates p,
+.version-info span,
+.check-row > span {
   color: hsl(var(--muted-foreground));
   font-size: 13px;
-}
-
-.update-row :deep(.update-switch) {
-  display: inline-flex;
-  width: 40px;
-  height: 24px;
-  flex-shrink: 0;
-  align-items: center;
-  border: 1px solid hsl(var(--muted-foreground));
-  border-radius: 999px;
-  background: hsl(var(--muted));
-  padding: 3px;
-}
-
-.update-row :deep(.update-switch[data-state='checked']) {
-  background: hsl(var(--foreground));
-}
-
-.update-row :deep(.update-switch:disabled) {
-  opacity: 0.55;
-}
-
-.update-switch-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: hsl(var(--muted-foreground));
-}
-
-.update-switch-thumb[data-state='checked'] {
-  transform: translateX(16px);
-  background: hsl(var(--background));
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .update-row :deep(.update-switch) {
-    transition: background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
-  }
-
-  .update-switch-thumb {
-    transition:
-      transform var(--motion-fast, 150ms) var(--motion-ease-out, ease-out),
-      background-color var(--motion-fast, 150ms) var(--motion-ease-out, ease-out);
-  }
 }
 
 .update-detail {

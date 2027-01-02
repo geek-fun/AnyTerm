@@ -99,7 +99,7 @@ test('HarmonyOS About uses system links and keeps a failed launch retryable', as
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Account' })).toHaveCount(0);
   await page.getByRole('link', { name: 'About', exact: true }).press('Enter');
-  await expect(page.getByRole('button', { name: 'Check now' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check for updates' })).toHaveCount(0);
   const privacy = page.getByRole('button', { name: 'Privacy Policy' });
   await page.evaluate(() => window.anytermFixture.defer('open_ohos_link'));
   await privacy.hover();

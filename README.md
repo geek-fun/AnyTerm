@@ -207,7 +207,7 @@ Yes. AnyTerm is free and open source under the Apache 2.0 license.
 <details>
 <summary><strong>Does AnyTerm phone home?</strong></summary>
 
-No. AnyTerm collects no telemetry. Desktop update checks are off by default and run only if you enable them in **Settings → About**. It connects only to the remote hosts and optional AI model providers you configure, and your connections and credentials stay on your machine.
+No. AnyTerm collects no telemetry. Desktop builds with a verification key check GitHub Releases at startup and when you select **Check for updates** in **Settings → About**. Downloads and installation require your approval. Connections and credentials stay on your machine.
 </details>
 
 <details>

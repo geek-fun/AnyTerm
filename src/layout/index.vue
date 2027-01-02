@@ -144,6 +144,7 @@ import { openSessionsForConnection } from '@/common/sessionLauncher';
 import { useJobEvents } from '@/common/terminalJobs';
 import { useLang } from '@/lang';
 import { toast } from 'vue-sonner';
+import { useUpdateStore } from '@/store/updateStore';
 import WorkspaceBar from '@/components/terminal/workspace-bar.vue';
 import { provideWorkspaceTabs } from '@/components/terminal/workspaceTabs';
 import QuickSshDialog from '@/components/terminal/quick-ssh-dialog.vue';
@@ -177,6 +178,10 @@ const app = useAppStore();
 const route = useRoute();
 const router = useRouter();
 const { t } = useLang();
+
+// Detached remote desktops have their own app instance and skip this layout.
+const updater = useUpdateStore();
+onMounted(() => void updater.check());
 const hostStore = useConnectionStore();
 const secretStore = useSecretStore();
 const sessions = useSessionStore();

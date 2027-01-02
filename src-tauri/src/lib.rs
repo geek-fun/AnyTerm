@@ -867,7 +867,6 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(updates::diagnostic_logger())
         .manage(terminal_clipboard::TerminalClipboard::default());
     #[cfg(any(desktop, target_env = "ohos"))]
     let builder = builder

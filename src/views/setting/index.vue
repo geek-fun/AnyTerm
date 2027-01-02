@@ -116,11 +116,7 @@
       <AccountSettings v-else-if="PLATFORM_ACCOUNT_ENABLED && activeSection.id === 'account'" />
 
       <template v-else>
-        <div class="setting-row">
-          <h3>{{ $t('setting.version') }}</h3>
-          <span class="setting-value">{{ appVersion }}</span>
-        </div>
-        <AppUpdates v-if="!sandboxed" />
+        <AppUpdates :version="appVersion" />
         <div class="setting-row">
           <h3>{{ $t('setting.license') }}</h3>
           <span class="setting-value">Apache 2.0</span>
@@ -175,7 +171,7 @@ import {
   UserRound,
 } from 'lucide-vue-next';
 import { getVersion } from '@tauri-apps/api/app';
-import { isOhos, touchTerminal, sandboxed } from '@/composables/usePlatform';
+import { isOhos, touchTerminal } from '@/composables/usePlatform';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button } from '@/components/ui/button';
@@ -418,8 +414,7 @@ const openLink = async (target: AboutLink) => {
 }
 
 .settings-panel-header p,
-.setting-row p,
-.setting-value {
+.setting-row p {
   color: hsl(var(--muted-foreground));
 }
 

@@ -556,8 +556,7 @@ test('enabled clickable controls use pointer cursor on hover and disabled contro
   const aboutLink = page.getByRole('link', { name: 'About', exact: true });
   await expectPointer(aboutLink);
   await aboutLink.click();
-  await expectPointer(page.getByRole('switch', { name: 'Check for updates at startup' }));
-  await expect(page.getByRole('button', { name: 'Check now' })).not.toHaveCSS('cursor', 'pointer');
+  await expectPointer(page.getByRole('button', { name: 'Check for updates', exact: true }));
 });
 
 test('keychain type is a single choice and only the visible credential is submitted', async ({
